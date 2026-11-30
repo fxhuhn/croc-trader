@@ -64,28 +64,10 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
             TradeTransition | None: Computed transition if entry occurred.
         """
         # 1. Regime Check
-        regime_mode = self.configuration.regime_mode
-        qqq_regime = self._get_context_value(trade, "qqq_regime")
-        breadth_regime = self._get_context_value(trade, "breadth_regime")
         symbol = trade.get("symbol")
-
-        if regime_mode == "combined":
-            if qqq_regime != "BULL" or breadth_regime != "BULL":
-                return self._reject_setup(
-                    trade,
-                    str(candle["date"]),
-                    f"Combined Regime: QQQ={qqq_regime}, Breadth={breadth_regime}",
-                )
-        elif regime_mode == "breadth_only":
-            if breadth_regime != "BULL":
-                return self._reject_setup(
-                    trade, str(candle["date"]), f"Breadth Regime: {breadth_regime}"
-                )
-        elif regime_mode == "qqq_only":
-            if qqq_regime != "BULL":
-                return self._reject_setup(
-                    trade, str(candle["date"]), f"QQQ Regime: {qqq_regime}"
-                )
+        regime_rejection = self._evaluate_regime_rejection_reason(trade)
+        if regime_rejection is not None:
+            return self._reject_setup(trade, str(candle["date"]), regime_rejection)
 
         # 2. Duplicate Check (Active positions in the same strategy)
         if active_symbols and symbol in active_symbols:
@@ -254,6 +236,30 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
             )
         return None
 
+    def _evaluate_regime_rejection_reason(self, trade: TradeData) -> str | None:
+        """Evaluates whether the trade fails the configured market regime filter.
+
+        Returns a rejection reason when the regime gate blocks entry, or None
+        when entry is permitted.
+        """
+        regime_mode = self.configuration.regime_mode
+        if regime_mode == "none":
+            return None
+
+        qqq_regime = self._get_context_value(trade, "qqq_regime")
+        breadth_regime = self._get_context_value(trade, "breadth_regime")
+
+        if regime_mode == "combined":
+            if qqq_regime != "BULL" or breadth_regime != "BULL":
+                return f"Combined Regime: QQQ={qqq_regime}, Breadth={breadth_regime}"
+        elif regime_mode == "breadth_only":
+            if breadth_regime != "BULL":
+                return f"Breadth Regime: {breadth_regime}"
+        elif qqq_regime != "BULL":
+            return f"QQQ Regime: {qqq_regime}"
+
+        return None
+
     @override
     def _generate_entry_order(
         self,
@@ -264,6 +270,16 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
         reference_date: str | None = None,
     ) -> Order | None:
         symbol = trade.get("symbol", "UNKNOWN")
+
+        regime_rejection = self._evaluate_regime_rejection_reason(trade)
+        if regime_rejection is not None:
+            logger.info(
+                "[%s] Skipping entry order for %s (%s)",
+                self.name,
+                symbol,
+                regime_rejection,
+            )
+            return None
 
         # Determine specific budget for this position
         trade_budget = self._get_strategy_budget(trade, budget)

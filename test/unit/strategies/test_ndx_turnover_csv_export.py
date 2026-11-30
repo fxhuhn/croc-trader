@@ -71,6 +71,7 @@ def test_ndx_momentum_e2e_csv_order_export(tmp_path: Path) -> None:
             "strategy": Strategies.NDXMomentum.value,
             "status": TradeStatus.CREATED.value,
             "budget": 10000.0,
+            "signal_context": '{"qqq_regime": "BULL"}',
         }
         df_entry = pd.DataFrame([{"date": pd.Timestamp("2026-08-31"), "close": 500.0}])
         entry_order = strategy.generate_orders(

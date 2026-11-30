@@ -5,6 +5,10 @@ import pandas as pd
 import pytest
 
 from app.database.repositories.trade import TradeRepository
+from app.services.screener.strategies.ndx_momentum import (
+    NDXMomentumConfiguration,
+    RegimeFilterMode,
+)
 from app.services.trade_manager.strategies.ndx_momentum import NDXMomentumTradeStrategy
 from app.types import TradeStatus
 
@@ -165,7 +169,11 @@ def test_manage_active_month_switch_keep_leader(strategy, mock_trade_repo):
 
 def test_generate_orders(strategy, mock_trade_repo):
     """Tests order generation for rebalance."""
-    trade = {"symbol": "AAPL", "budget": 2000.0}
+    trade = {
+        "symbol": "AAPL",
+        "budget": 2000.0,
+        "signal_context": '{"qqq_regime": "BULL"}',
+    }
     df = pd.DataFrame({"close": [100.0]})
 
     orders = strategy.generate_orders(trade, df, 2000.0, mock_trade_repo)
@@ -174,6 +182,82 @@ def test_generate_orders(strategy, mock_trade_repo):
     assert orders.quantity == 20
     assert orders.entry.type == "MKT"
     assert orders.entry.time_in_force == "OPG"
+
+
+@pytest.mark.parametrize(
+    ("regime_mode", "signal_context", "expected_order"),
+    [
+        ("qqq_only", '{"qqq_regime": "BULL", "breadth_regime": "BEAR"}', True),
+        ("qqq_only", '{"qqq_regime": "BEAR", "breadth_regime": "BULL"}', False),
+        ("qqq_only", None, False),
+        ("qqq_only", "{}", False),
+        ("breadth_only", '{"qqq_regime": "BEAR", "breadth_regime": "BULL"}', True),
+        ("breadth_only", '{"qqq_regime": "BULL", "breadth_regime": "BEAR"}', False),
+        ("breadth_only", None, False),
+        ("combined", '{"qqq_regime": "BULL", "breadth_regime": "BULL"}', True),
+        ("combined", '{"qqq_regime": "BULL", "breadth_regime": "BEAR"}', False),
+        ("combined", '{"qqq_regime": "BEAR", "breadth_regime": "BULL"}', False),
+        ("combined", None, False),
+        ("none", '{"qqq_regime": "BEAR", "breadth_regime": "BEAR"}', True),
+        ("none", None, True),
+    ],
+)
+def test_generate_entry_order_regime_gate(
+    regime_mode: RegimeFilterMode,
+    signal_context: str | None,
+    expected_order: bool,
+) -> None:
+    """Verifies fail-closed regime gating in entry order generation across all modes."""
+    configured_strategy = NDXMomentumTradeStrategy(
+        configuration=NDXMomentumConfiguration(regime_mode=regime_mode)
+    )
+    trade: dict[str, object] = {
+        "symbol": "AAPL",
+        "status": TradeStatus.CREATED.value,
+        "budget": 2000.0,
+    }
+    if signal_context is not None:
+        trade["signal_context"] = signal_context
+    price_history = pd.DataFrame({"close": [100.0]})
+
+    order = configured_strategy.generate_orders(trade, price_history, 2000.0)
+
+    if expected_order:
+        assert order is not None
+        assert order.quantity == 20
+        assert order.entry is not None
+        assert order.entry.type == "MKT"
+        assert order.entry.time_in_force == "OPG"
+    else:
+        assert order is None
+
+
+def test_generate_exit_order_ignores_bear_regime(strategy) -> None:
+    """Verifies active positions still exit on month switch during BEAR regime."""
+    trade = {
+        "status": TradeStatus.ACTIVE.value,
+        "symbol": "AAPL",
+        "current_size": 50,
+        "strategy": "ndx_momentum",
+        "signal_context": '{"qqq_regime": "BEAR", "breadth_regime": "BEAR"}',
+    }
+    price_history = pd.DataFrame(
+        {"date": [pd.Timestamp("2026-06-29"), pd.Timestamp("2026-06-30")]}
+    )
+
+    order = strategy.generate_orders(
+        trade=trade,
+        dataframe_history=price_history,
+        budget=10000.0,
+        created_symbols={"MSFT", "GOOG"},
+        reference_date="2026-07-01",
+    )
+
+    assert order is not None
+    assert order.mode == "Exit"
+    assert order.quantity == 50
+    assert order.exits[0].type == "MKT"
+    assert order.exits[0].time_in_force == "OPG"
 
 
 def test_generate_orders_exit_on_month_switch(strategy):

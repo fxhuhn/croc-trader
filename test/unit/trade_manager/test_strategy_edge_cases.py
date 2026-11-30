@@ -303,12 +303,20 @@ def test_ndx_momentum_strategy_edge_cases() -> None:
     # _generate_entry_order edge cases (empty history or zero closing price)
     df_empty = pd.DataFrame()
     assert (
-        strategy._generate_entry_order({"entry_price": 0.0}, df_empty, budget=1000.0)
+        strategy._generate_entry_order(
+            {"entry_price": 0.0, "signal_context": {"qqq_regime": "BULL"}},
+            df_empty,
+            budget=1000.0,
+        )
         is None
     )
     zero_price_df = pd.DataFrame([{"close": 0.0}])
     assert (
-        strategy._generate_entry_order({"symbol": "AAPL"}, zero_price_df, budget=1000.0)
+        strategy._generate_entry_order(
+            {"symbol": "AAPL", "signal_context": {"qqq_regime": "BULL"}},
+            zero_price_df,
+            budget=1000.0,
+        )
         is None
     )
 
