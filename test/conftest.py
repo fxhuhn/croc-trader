@@ -3,8 +3,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.resolve()))
 
+from collections.abc import Generator
 from unittest.mock import MagicMock
 
+import pytest
+
+from app.routes.errors import _rate_limiter
 from app.services.trade_manager.strategies.dip_buyer import DipBuyerStrategy
 from app.services.trade_manager.strategies.hold_target import HoldTargetStrategy
 from app.services.trade_manager.strategies.ndx_momentum import (
@@ -266,3 +270,11 @@ def wrap_strategy_methods():
 
 
 wrap_strategy_methods()
+
+
+@pytest.fixture(autouse=True)
+def _reset_missing_route_rate_limiter() -> Generator[None]:
+    """Resets the global 404 rate limiter before and after each test."""
+    _rate_limiter._ip_records.clear()
+    yield
+    _rate_limiter._ip_records.clear()
