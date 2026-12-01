@@ -6,6 +6,7 @@ exceptions under realistic runtime conditions.
 """
 
 from collections.abc import Generator
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,6 +14,10 @@ from flask import Flask
 from flask.testing import FlaskClient
 
 from app import create_app
+from app.database.repositories.market import MarketRepository
+from app.database.repositories.signal import SignalRepository
+from app.database.repositories.trade import TradeRepository
+from app.database.session import DatabaseSession
 from app.tasks import _prewarm_target_routes
 
 TARGET_SMOKE_ROUTES: tuple[str, ...] = (
@@ -38,14 +43,27 @@ TARGET_SMOKE_ROUTES: tuple[str, ...] = (
 
 
 @pytest.fixture(name="smoke_app")
-def fixture_smoke_app() -> Generator[Flask]:
+def fixture_smoke_app(tmp_path: Path) -> Generator[Flask]:
     """Provides an isolated Flask application instance configured for smoke testing."""
+    signals_db = str(tmp_path / "signals.db")
+    stocks_db = str(tmp_path / "stocks.db")
+    trading_db = str(tmp_path / "trading.db")
+
+    signals_session = DatabaseSession(signals_db)
+    TradeRepository(signals_session).init_schema()
+    SignalRepository(signals_session).init_schema()
+    MarketRepository(DatabaseSession(stocks_db)).init_schema()
+
     application_instance = create_app()
     application_instance.config["TESTING"] = True
     application_instance.config["APP_CONFIG"] = MagicMock()
     application_instance.config["APP_CONFIG"].app.security.whitelist = ["127.0.0.1"]
     application_instance.config["APP_CONFIG"].app.security.mode = "block"
-    application_instance.config["APP_CONFIG"].get_db_path.return_value = ":memory:"
+    application_instance.config["APP_CONFIG"].get_db_path.side_effect = lambda name: {
+        "signals": signals_db,
+        "stocks": stocks_db,
+        "trading": trading_db,
+    }.get(name, str(tmp_path / f"{name}.db"))
 
     yield application_instance
 

@@ -5,7 +5,8 @@ executions, and settlements, mapping rows to structured TypedDict records.
 """
 
 import logging
-from typing import NotRequired, TypedDict, cast
+import sqlite3
+from typing import Any, NotRequired, TypedDict, cast, override
 
 from ...const import Strategies
 from .base import BaseRepository
@@ -131,7 +132,37 @@ class BrokerRepository(BaseRepository):
     """Handles read-only queries against the TWS trading.db database.
 
     All methods use synchronous SQL execution via DatabaseSession.
+    Missing database files or uninitialized TWS tables degrade gracefully
+    at this read-only boundary so UI views remain available without TWS.
     """
+
+    @override
+    def fetch_one(
+        self,
+        sql: str,
+        params: tuple[Any, ...] = (),
+        connection: sqlite3.Connection | None = None,
+    ) -> sqlite3.Row | None:
+        """Fetches a single row, degrading gracefully if trading.db is unavailable."""
+        try:
+            return super().fetch_one(sql, params, connection)
+        except sqlite3.OperationalError as error:
+            logger.warning("Broker DB fetch_one unavailable: %s", error)
+            return None
+
+    @override
+    def fetch_all(
+        self,
+        sql: str,
+        params: tuple[Any, ...] = (),
+        connection: sqlite3.Connection | None = None,
+    ) -> list[sqlite3.Row]:
+        """Fetches all matching rows, degrading gracefully if trading.db is unavailable."""
+        try:
+            return super().fetch_all(sql, params, connection)
+        except sqlite3.OperationalError as error:
+            logger.warning("Broker DB fetch_all unavailable: %s", error)
+            return []
 
     def get_orders_by_status(self, status: str) -> list[OrderRecord]:
         """Retrieves orders filtered by their current lifecycle status.

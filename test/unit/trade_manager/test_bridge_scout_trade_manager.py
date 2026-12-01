@@ -124,6 +124,53 @@ def test_generate_exit_order(
     )
 
 
+@pytest.mark.parametrize(
+    ("entry_date", "last_candle_date", "reference_date", "expected_order"),
+    [
+        ("2026-08-27", "2026-08-27", "2026-08-28", False),
+        ("2026-08-27", "2026-08-28", "2026-08-31", False),
+        ("2026-08-27", "2026-08-31", "2026-09-01", True),
+        ("2026-12-29", "2026-12-31", "2027-01-04", True),
+        (None, "2026-08-31", "2026-09-01", False),
+        ("2026-08-27", "2026-08-28", None, False),
+        ("2026-08-27", "2026-08-31", None, True),
+    ],
+)
+def test_generate_exit_order_month_switch_guard(
+    strategy: BridgeScoutTradeStrategy,
+    entry_date: str | None,
+    last_candle_date: str,
+    reference_date: str | None,
+    expected_order: bool,
+) -> None:
+    """Verifies SELL MOC exit orders are emitted only on a new calendar month."""
+    trade: dict[str, object] = {
+        "id": 102,
+        "symbol": "QQQ",
+        "strategy": Strategies.BridgeScout,
+        "status": TradeStatus.ACTIVE.value,
+        "current_size": 20,
+    }
+    if entry_date is not None:
+        trade["entry_date"] = entry_date
+
+    history = pd.DataFrame([{"date": last_candle_date, "open": 495.0, "close": 500.0}])
+
+    order = strategy._generate_exit_order(
+        trade=trade,
+        dataframe_history=history,
+        budget=10000.0,
+        reference_date=reference_date,
+    )
+
+    if expected_order:
+        assert order is not None
+        assert order.exits[0].type == "MOC"
+        assert order.exits[0].time_in_force == "DAY"
+    else:
+        assert order is None
+
+
 def test_check_entry(
     strategy: BridgeScoutTradeStrategy,
     sample_trade: dict,

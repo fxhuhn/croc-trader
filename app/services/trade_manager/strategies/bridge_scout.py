@@ -17,6 +17,8 @@ import pandas as pd
 
 from ....const import ExitReason, Strategies
 from ....models import Order
+from ....tools.market_holidays import MarketHolidayChecker
+from ....tools.trading_calendar import get_next_trading_day
 from ....types import TradeData
 from ...screener.strategies.bridge_scout import BridgeScoutConfiguration
 from ..types import TradeTransition
@@ -37,10 +39,15 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
     STRATEGY_IDENTIFIER = Strategies.BridgeScout
     name = Strategies.BridgeScout
 
-    def __init__(self, configuration: BridgeScoutConfiguration | None = None) -> None:
+    def __init__(
+        self,
+        configuration: BridgeScoutConfiguration | None = None,
+        holiday_checker: MarketHolidayChecker | None = None,
+    ) -> None:
         """Initializes Bridge Scout trade strategy with optional configuration."""
         super().__init__()
         self.configuration = configuration or BridgeScoutConfiguration()
+        self.holiday_checker = holiday_checker or MarketHolidayChecker()
 
     @override
     def _generate_entry_order(
@@ -75,6 +82,47 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
             ),
         )
 
+    def _is_new_calendar_month_session(
+        self,
+        entry_date_raw: object,
+        dataframe_history: pd.DataFrame,
+        reference_date: str | None,
+    ) -> bool:
+        """Checks whether the upcoming execution session is in a new calendar month.
+
+        ``reference_date`` represents the target execution date. When omitted, the
+        next trading day after the latest historical candle is used.
+        """
+        if not entry_date_raw or dataframe_history.empty:
+            return False
+
+        try:
+            entry_date = pd.Timestamp(str(entry_date_raw)).date()
+        except (ValueError, TypeError):
+            return False
+
+        try:
+            if reference_date:
+                execution_date = pd.Timestamp(reference_date).date()
+            else:
+                last_candle_date = pd.Timestamp(
+                    dataframe_history.iloc[-1]["date"]
+                ).date()
+                execution_date = get_next_trading_day(
+                    last_candle_date, holiday_checker=self.holiday_checker
+                )
+        except (ValueError, TypeError, KeyError) as error:
+            logger.warning(
+                "Failed to resolve execution date for Bridge Scout exit check: %s",
+                error,
+            )
+            return False
+
+        return (execution_date.year, execution_date.month) != (
+            entry_date.year,
+            entry_date.month,
+        )
+
     @override
     def _generate_exit_order(
         self,
@@ -84,7 +132,12 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
         created_symbols: set[str] | None = None,
         reference_date: str | None = None,
     ) -> Order | None:
-        """Generates MOC exit orders for ACTIVE trades."""
+        """Generates MOC exit orders for ACTIVE trades only on a new calendar month."""
+        if not self._is_new_calendar_month_session(
+            trade.get("entry_date"), dataframe_history, reference_date
+        ):
+            return None
+
         return self._generate_standard_exit_order(
             trade=trade,
             dataframe_history=dataframe_history,

@@ -405,12 +405,21 @@ class TradeRepository(BaseRepository):
                 if existing_trade:
                     trade_id, current_status = existing_trade
 
-                    # If the trade is already ACTIVE, we don't want to reset it!
-                    if current_status == "ACTIVE":
+                    # Do not reset ACTIVE or terminal (CLOSED/INVALIDATED) trades on re-run
+                    protected_statuses = frozenset(
+                        {
+                            TradeStatus.ACTIVE.value,
+                            TradeStatus.CLOSED.value,
+                            TradeStatus.INVALIDATED.value,
+                            TradeStatus.INVALID.value,
+                        }
+                    )
+                    if current_status in protected_statuses:
                         logger.debug(
-                            "Trade %d for %s is already ACTIVE. Skipping reset.",
+                            "Trade %d for %s has protected status %s. Skipping reset.",
                             trade_id,
                             symbol,
+                            current_status,
                         )
                         return trade_id
 

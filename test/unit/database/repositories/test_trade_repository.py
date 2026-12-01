@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -241,3 +242,48 @@ def test_get_by_status_invalidated_includes_legacy_invalid(
     # Explicit legacy query still isolates INVALID rows
     legacy_only = repo.get_by_status(TradeStatus.INVALID)
     assert {t["symbol"] for t in legacy_only} == {"AMD"}
+
+
+@pytest.mark.parametrize(
+    "terminal_status",
+    [TradeStatus.CLOSED, TradeStatus.INVALIDATED, TradeStatus.INVALID],
+)
+def test_create_trade_does_not_reset_terminal_states(
+    trade_session: DatabaseSession,
+    terminal_status: TradeStatus,
+) -> None:
+    """Verifies re-running create_trade never resets CLOSED/INVALIDATED trades."""
+    repo = TradeRepository(trade_session)
+    context = {"date": "2026-08-01", "setup_score": 90}
+    trade_id = repo.create_trade("AAPL", "dip_buyer", 50, 200.0, 190.0, 220.0, context)
+    repo.update_trade(
+        trade_id,
+        {
+            "status": terminal_status,
+            "exit_price": 215.0,
+            "exit_date": "2026-08-05",
+            "realized_pnl": 750.0,
+        },
+    )
+
+    rerun_id = repo.create_trade("AAPL", "dip_buyer", 80, 210.0, 195.0, 230.0, context)
+    assert rerun_id == trade_id
+
+    persisted = repo.get_trade(trade_id)
+    assert persisted is not None
+    assert persisted["status"] == terminal_status.value
+    assert persisted["initial_size"] == 50
+    assert persisted["exit_price"] == 215.0
+    assert persisted["realized_pnl"] == 750.0
+
+
+def test_base_repository_propagates_operational_error(tmp_path: Path) -> None:
+    """Verifies BaseRepository.fetch_one/fetch_all fail closed on OperationalError."""
+    uninitialized_session = DatabaseSession(str(tmp_path / "empty.db"))
+    repo = TradeRepository(uninitialized_session)
+
+    with pytest.raises(sqlite3.OperationalError):
+        repo.get_by_status(TradeStatus.ACTIVE)
+
+    with pytest.raises(sqlite3.OperationalError):
+        repo.get_trade(1)

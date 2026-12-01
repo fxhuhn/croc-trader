@@ -7,6 +7,9 @@ from unittest.mock import MagicMock
 import pytest
 from flask import Flask
 
+from app.database.repositories.market import MarketRepository
+from app.database.repositories.trade import TradeRepository
+from app.database.session import DatabaseSession
 from app.mcp.tools.system import get_strategy_list, get_system_health, get_system_logs
 
 
@@ -21,9 +24,10 @@ def system_app(tmp_path: Path) -> Flask:
     trading_db = str(tmp_path / "trading.db")
     log_file = str(tmp_path / "test_app.log")
 
-    for db_path in (signals_db, stocks_db, trading_db):
-        with sqlite3.connect(db_path) as conn:
-            conn.execute("CREATE TABLE dummy (id INT)")
+    TradeRepository(DatabaseSession(signals_db)).init_schema()
+    MarketRepository(DatabaseSession(stocks_db)).init_schema()
+    with sqlite3.connect(trading_db) as conn:
+        conn.execute("CREATE TABLE dummy (id INT)")
 
     with open(log_file, "w", encoding="utf-8") as f:
         f.write("21:29:16 [INFO] root: Croc-Trader App initialized.\n")

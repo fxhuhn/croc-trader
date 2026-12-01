@@ -343,3 +343,14 @@ def test_get_account_metrics(broker_session: DatabaseSession) -> None:
     assert latest["maint_margin_req"] == 26736.74
     assert latest["cushion_pct"] == 69.24
     assert latest["buying_power"] == 379832.17
+
+
+def test_broker_repository_degrades_gracefully_when_tables_missing(
+    tmp_path: Path,
+) -> None:
+    """Verifies BrokerRepository degrades gracefully when optional trading.db lacks tables."""
+    empty_session = DatabaseSession(str(tmp_path / "missing_trading.db"))
+    repo = BrokerRepository(empty_session)
+
+    assert repo.get_all_orders() == []
+    assert repo.get_account_metrics() is None
