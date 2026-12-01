@@ -6,6 +6,7 @@ PRAGMA configuration, row_factory setup, and transaction handling.
 
 import logging
 import sqlite3
+import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,9 @@ logger = logging.getLogger(__name__)
 _PRAGMA_BUSY_TIMEOUT = "PRAGMA busy_timeout = 30000;"
 _PRAGMA_JOURNAL_MODE = "PRAGMA journal_mode = WAL;"
 _PRAGMA_SYNCHRONOUS = "PRAGMA synchronous = NORMAL;"
+
+_WAL_INITIALIZED_PATHS: set[str] = set()
+_WAL_LOCK = threading.Lock()
 
 
 class DatabaseSession:
@@ -35,7 +39,15 @@ class DatabaseSession:
         if self.read_only:
             return
         try:
-            connection.execute(_PRAGMA_JOURNAL_MODE)
+            if self.db_path == ":memory:":
+                connection.execute(_PRAGMA_JOURNAL_MODE)
+            else:
+                resolved_key = str(Path(self.db_path).resolve())
+                if resolved_key not in _WAL_INITIALIZED_PATHS:
+                    with _WAL_LOCK:
+                        if resolved_key not in _WAL_INITIALIZED_PATHS:
+                            connection.execute(_PRAGMA_JOURNAL_MODE)
+                            _WAL_INITIALIZED_PATHS.add(resolved_key)
             connection.execute(_PRAGMA_SYNCHRONOUS)
         except sqlite3.OperationalError as operational_error:
             logger.error(

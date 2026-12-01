@@ -23,6 +23,8 @@ def baseline_app() -> Flask:
     mock_config = MagicMock()
     mock_config.get_path.side_effect = lambda name: f"/mock/path/{name}.db"
     mock_config.get_db_path.side_effect = lambda name: f"/mock/path/{name}.db"
+    mock_config.app.security.whitelist = ["127.0.0.1"]
+    mock_config.app.security.mode = "block"
     app.config["APP_CONFIG"] = mock_config
 
     app.register_blueprint(api_blueprint, url_prefix="/api")
@@ -230,7 +232,20 @@ def test_trades_backfill_server_error_returns_500(
     assert response.status_code == 500
     data = response.get_json()
     assert data["status"] == "error"
-    assert "Database disk failure" in data["message"]
+    assert data["message"] == "Internal Server Error"
+    assert data.get("error_id")
+
+
+@pytest.mark.parametrize("bad_budget", ["abc", "nan", "inf", "-100", "0"])
+def test_trades_backfill_invalid_budget_returns_400(
+    baseline_app: Flask,
+    bad_budget: str,
+) -> None:
+    """Verifies non-finite, non-numeric, or non-positive budgets return HTTP 400."""
+    client = baseline_app.test_client()
+    response = client.post(f"/api/trades/backfill/tgim?budget={bad_budget}")
+    assert response.status_code == 400
+    assert response.get_json()["status"] == "error"
 
 
 # ==============================================================================

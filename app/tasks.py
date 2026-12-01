@@ -1,9 +1,14 @@
+import fcntl
 import logging
 import os
 import sys
+import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from flask import Flask, current_app, has_app_context
 
@@ -17,80 +22,209 @@ from .services.market.updater import MarketDataUpdater
 from .services.telegram import TelegramBot
 from .tools.market_holidays import MarketHolidayChecker
 from .tools.symbol_lists import ExchangeSymbol, IndexDiff, SymbolRefreshResult
-from .tools.trading_calendar import get_last_completed_trading_day
+from .tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_last_completed_trading_day,
+)
 
 logger = logging.getLogger(__name__)
 
 HTTP_OK: int = 200
+SATURDAY_WEEKDAY: int = 5
+_EOD_PIPELINE_THREAD_LOCK = threading.Lock()
 
 
-def run_daily_eod_pipeline(app: Flask) -> dict[str, Any]:
+@contextmanager
+def eod_pipeline_lock(lock_path: Path | None = None) -> Generator[bool]:
+    """Acquires an exclusive non-blocking process- and thread-safe EOD pipeline lock.
+
+    Yields True when acquired, or False if another EOD pipeline run is already active.
+    """
+    if not _EOD_PIPELINE_THREAD_LOCK.acquire(blocking=False):
+        yield False
+        return
+
+    resolved_lock_path = lock_path or Path("data") / ".eod_pipeline.lock"
+    file_handle = None
+    acquired_file_lock = False
+    try:
+        resolved_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handle = resolved_lock_path.open("a+", encoding="utf-8")
+        try:
+            fcntl.flock(file_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquired_file_lock = True
+        except BlockingIOError:
+            acquired_file_lock = False
+        yield acquired_file_lock
+    finally:
+        if file_handle is not None:
+            if acquired_file_lock:
+                fcntl.flock(file_handle.fileno(), fcntl.LOCK_UN)
+            file_handle.close()
+        _EOD_PIPELINE_THREAD_LOCK.release()
+
+
+def _resolve_pipeline_lock_path(app: Flask) -> Path:
+    """Resolves the EOD pipeline lock file path within the configured data directory."""
+    app_config = app.config.get("APP_CONFIG")
+    if app_config is not None:
+        try:
+            signals_db = app_config.get_db_path("signals")
+            if isinstance(signals_db, str | Path) and str(signals_db) != ":memory:":
+                return Path(signals_db).parent / ".eod_pipeline.lock"
+        except Exception as error:
+            logger.debug("Falling back to default pipeline lock path: %s", error)
+    return Path("data") / ".eod_pipeline.lock"
+
+
+def _run_pipeline_trade_manager_step(
+    app: Flask, trade_manager: Any, summary: dict[str, Any]
+) -> bool:
+    """Executes TradeManager step in fail-fast mode; returns False on failure."""
+    try:
+        logger.info("🚀 Pipeline Step 1/4: Running TradeManager...")
+        trade_manager.run_daily_process()
+        summary["trade_manager"] = "completed"
+        return True
+    except Exception as error:
+        logger.error("TradeManager pipeline error: %s", error, exc_info=True)
+        summary["trade_manager"] = f"error: {error}"
+        summary["status"] = "error"
+        _notify_telegram_failure(
+            app.extensions.get("telegram"),
+            f"🚨 **[Croc-Trader] EOD-Pipeline abgebrochen (TradeManager):**\n`{error}`",
+        )
+        return False
+
+
+def _run_pipeline_screener_step(
+    app: Flask, screener_engine: Any, summary: dict[str, Any]
+) -> bool:
+    """Executes market-data cutoff check and Screener in fail-fast mode."""
+    try:
+        logger.info("🚀 Pipeline Step 2/4: Running Screener Engine...")
+        _verify_screener_market_cutoff(app)
+        screener_stats = screener_engine.run_all(days=0)
+        summary["screener"] = screener_stats
+        return True
+    except Exception as error:
+        logger.error("Screener pipeline error: %s", error, exc_info=True)
+        summary["screener"] = f"error: {error}"
+        summary["status"] = "error"
+        _notify_telegram_failure(
+            app.extensions.get("telegram"),
+            f"🚨 **[Croc-Trader] EOD-Pipeline abgebrochen (Screener):**\n`{error}`",
+        )
+        return False
+
+
+def _run_pipeline_orders_step(
+    app: Flask, trade_manager: Any, summary: dict[str, Any]
+) -> bool:
+    """Executes Order Generation step; alerts via Telegram on failure."""
+    try:
+        logger.info("🚀 Pipeline Step 3/4: Generating Orders...")
+        order_path = trade_manager.generate_daily_orders()
+        summary["orders"] = str(order_path) if order_path else "none"
+        return True
+    except Exception as error:
+        logger.error("Order generation pipeline error: %s", error, exc_info=True)
+        summary["orders"] = f"error: {error}"
+        summary["status"] = "error"
+        _notify_telegram_failure(
+            app.extensions.get("telegram"),
+            f"🚨 **[Croc-Trader] EOD-Pipeline abgebrochen (OrderGen):**\n`{error}`",
+        )
+        return False
+
+
+def run_daily_eod_pipeline(
+    app: Flask,
+    *,
+    run_screener_and_orders: bool = True,
+    include_preflight: bool = False,
+) -> dict[str, Any]:
     """Orchestrates the synchronous End-of-Day (EOD) processing pipeline.
 
-    Sequential Execution Order:
-    1. TradeManager (evaluates last EOD market candle against active positions and pending setups)
-    2. Screener Engine (scans for new trade setups with clean state)
-    3. Order Generation (creates CSV order exports for entries and exits)
+    Fail-Fast Sequential Execution Order (guarded by process/thread lock):
+    0. Optional Pre-Flight Market Data Sync (for scheduled morning runs)
+    1. TradeManager (evaluates last EOD market candle against active/pending trades)
+    2. Screener Engine (cutoff verification + scans for new setups; mon-fri)
+    3. Order Generation (creates CSV order exports for entries and exits; mon-fri)
     4. Cache Pre-warming (refreshes UI caches)
 
     Args:
         app: The Flask application instance.
+        run_screener_and_orders: When False (e.g. Saturday settlement), skips
+            Screener and Order Generation while still running TradeManager.
+        include_preflight: When True, runs active-positions market sync first.
 
     Returns:
         dict[str, Any]: Summary status of pipeline execution.
     """
-    with app.app_context():
-        logger.info("🚀 Pipeline: Starting daily EOD execution pipeline...")
-        summary: dict[str, Any] = {
-            "status": "success",
-            "trade_manager": None,
-            "screener": None,
-            "orders": None,
-        }
+    lock_path = _resolve_pipeline_lock_path(app)
+    with eod_pipeline_lock(lock_path) as acquired:
+        if not acquired:
+            logger.warning("Pipeline skipped: another EOD pipeline run is active.")
+            return {"status": "skipped", "reason": "pipeline_already_running"}
 
-        # 1. TradeManager
-        trade_manager = app.extensions.get("trade_manager")
-        if trade_manager:
-            try:
-                logger.info("🚀 Pipeline Step 1/4: Running TradeManager...")
-                trade_manager.run_daily_process()
-                summary["trade_manager"] = "completed"
-            except Exception as error:
-                logger.error("TradeManager pipeline error: %s", error, exc_info=True)
-                summary["trade_manager"] = f"error: {error}"
+        with app.app_context():
+            logger.info("🚀 Pipeline: Starting daily EOD execution pipeline...")
+            summary: dict[str, Any] = {
+                "status": "success",
+                "trade_manager": None,
+                "screener": None,
+                "orders": None,
+            }
 
-        # 2. Screener Engine
-        screener_engine = app.extensions.get("screener_engine")
-        if screener_engine:
-            try:
-                logger.info("🚀 Pipeline Step 2/4: Running Screener Engine...")
-                screener_stats = screener_engine.run_all(days=0)
-                summary["screener"] = screener_stats
-            except Exception as error:
-                logger.error("Screener pipeline error: %s", error, exc_info=True)
-                summary["screener"] = f"error: {error}"
-
-        # 3. Order Generation
-        if trade_manager:
-            try:
-                logger.info("🚀 Pipeline Step 3/4: Generating Orders...")
-                order_path = trade_manager.generate_daily_orders()
-                summary["orders"] = str(order_path) if order_path else "none"
-            except Exception as error:
-                logger.error(
-                    "Order generation pipeline error: %s", error, exc_info=True
+            if include_preflight:
+                app_config = app.config.get("APP_CONFIG")
+                stocks_db = (
+                    Path(app_config.get_db_path("stocks"))
+                    if app_config is not None
+                    else Path("data") / "stocks.db"
                 )
-                summary["orders"] = f"error: {error}"
+                run_active_positions_market_sync(stocks_db)
 
-        # 4. Cache Pre-warming
-        try:
-            logger.info("🚀 Pipeline Step 4/4: Pre-warming Cache...")
-            _clear_and_prewarm_cache(app)
-        except Exception as error:
-            logger.error("Cache pre-warming pipeline error: %s", error)
+            trade_manager = app.extensions.get("trade_manager")
+            if trade_manager and not _run_pipeline_trade_manager_step(
+                app, trade_manager, summary
+            ):
+                return summary
 
-        logger.info("✅ Pipeline: Daily EOD execution completed.")
-        return summary
+            if run_screener_and_orders:
+                screener_engine = app.extensions.get("screener_engine")
+                if screener_engine and not _run_pipeline_screener_step(
+                    app, screener_engine, summary
+                ):
+                    return summary
+
+                if trade_manager:
+                    _run_pipeline_orders_step(app, trade_manager, summary)
+
+            try:
+                logger.info("🚀 Pipeline Step 4/4: Pre-warming Cache...")
+                _clear_and_prewarm_cache(app)
+            except Exception as error:
+                logger.error("Cache pre-warming pipeline error: %s", error)
+
+            logger.info("✅ Pipeline: Daily EOD execution completed.")
+            return summary
+
+
+def run_scheduled_morning_eod_pipeline(app: Flask) -> dict[str, Any]:
+    """Scheduled morning EOD entrypoint (mon-sat 06:15 Europe/Berlin).
+
+    Runs full pipeline Mon-Fri; runs settlement-only (Pre-Flight + TradeManager +
+    Cache) on Saturday morning to process Friday's US market close.
+    """
+    berlin_weekday = datetime.now(ZoneInfo("Europe/Berlin")).weekday()
+    is_saturday = berlin_weekday == SATURDAY_WEEKDAY
+    return run_daily_eod_pipeline(
+        app,
+        run_screener_and_orders=not is_saturday,
+        include_preflight=True,
+    )
 
 
 def _notify_telegram_failure(telegram_bot: TelegramBot | None, message: str) -> None:
@@ -111,7 +245,7 @@ def _verify_screener_market_cutoff(app: Flask) -> None:
 
     holiday_checker = app.extensions.get("holiday_checker") or MarketHolidayChecker()
     expected_date = get_last_completed_trading_day(
-        datetime.now().date(), holiday_checker
+        get_current_us_trading_date(), holiday_checker
     ).strftime("%Y-%m-%d")
     latest_date = market_data_provider.get_latest_date()
     if not latest_date or str(latest_date) < expected_date:
@@ -520,6 +654,7 @@ def _prewarm_target_routes(app: Flask) -> None:
         "/trades/tgim",
         "/trades/bridge-scout",
         "/trades/bounce-bandit",
+        "/trades/wounded-bull-sprint",
         "/screener",
         "/screener/dip-buyer",
         "/screener/turnover",
@@ -528,6 +663,7 @@ def _prewarm_target_routes(app: Flask) -> None:
         "/screener/tgim",
         "/screener/bridge-scout",
         "/screener/bounce-bandit",
+        "/screener/wounded-bull-sprint",
     ]
 
     logger.info("🔥 Starting pre-warming of registered routes...")

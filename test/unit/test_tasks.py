@@ -301,7 +301,7 @@ def test_run_daily_eod_pipeline_success() -> None:
 
 
 def test_run_daily_eod_pipeline_handles_errors() -> None:
-    """Verifies that run_daily_eod_pipeline catches errors without crashing."""
+    """Verifies that run_daily_eod_pipeline fails fast when TradeManager fails."""
     app = Flask(__name__)
     mock_tm = MagicMock()
     mock_tm.run_daily_process.side_effect = RuntimeError("TM failed")
@@ -317,10 +317,28 @@ def test_run_daily_eod_pipeline_handles_errors() -> None:
     ):
         summary = run_daily_eod_pipeline(app)
 
-    assert summary["status"] == "success"
+    assert summary["status"] == "error"
     assert "error: TM failed" in summary["trade_manager"]
-    assert "error: Screener failed" in summary["screener"]
-    assert "error: Order gen failed" in summary["orders"]
+    mock_engine.run_all.assert_not_called()
+    mock_tm.generate_daily_orders.assert_not_called()
+
+
+def test_run_daily_eod_pipeline_skips_when_locked(tmp_path: Path) -> None:
+    """Verifies concurrent EOD pipeline execution is skipped when lock is held."""
+    from app.tasks import eod_pipeline_lock
+
+    app = Flask(__name__)
+    mock_config = MagicMock()
+    mock_config.get_db_path.return_value = str(tmp_path / "signals.db")
+    app.config["APP_CONFIG"] = mock_config
+
+    lock_file = tmp_path / ".eod_pipeline.lock"
+    with eod_pipeline_lock(lock_file) as acquired:
+        assert acquired is True
+        summary = run_daily_eod_pipeline(app)
+
+    assert summary["status"] == "skipped"
+    assert summary["reason"] == "pipeline_already_running"
 
 
 def test_format_index_diff_message() -> None:

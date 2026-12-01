@@ -161,9 +161,32 @@ class ScreenerEngine:
         Returns:
             dict[str, int]: A mapping of strategy names to their respective signal hits.
         """
-        results: dict[str, int] = {}
         global_analysis_date = self._resolve_analysis_date(days, expected_min_date)
 
+        run_cache_scope = getattr(self.data_provider, "run_cache_scope", None)
+        if days == 0 and callable(run_cache_scope):
+            with run_cache_scope(days=650):
+                return self._execute_registered_strategies(
+                    days=days,
+                    strategy_filter=strategy_filter,
+                    global_analysis_date=global_analysis_date,
+                )
+
+        return self._execute_registered_strategies(
+            days=days,
+            strategy_filter=strategy_filter,
+            global_analysis_date=global_analysis_date,
+        )
+
+    def _execute_registered_strategies(
+        self,
+        *,
+        days: int,
+        strategy_filter: str | None,
+        global_analysis_date: str | None,
+    ) -> dict[str, int]:
+        """Runs all matching strategies and returns their hit counts."""
+        results: dict[str, int] = {}
         for strategy in self.active_strategies:
             if not self._matches_strategy_filter(strategy, strategy_filter):
                 continue

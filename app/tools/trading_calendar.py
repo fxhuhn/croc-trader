@@ -7,6 +7,7 @@ month-end trading windows.
 
 import datetime
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -27,6 +28,18 @@ FRIDAY: int = 4
 SATURDAY: int = 5
 SUNDAY: int = 6
 DECEMBER_MONTH: int = 12
+US_MARKET_TIMEZONE: str = "America/New_York"
+
+
+def get_current_us_trading_date(
+    timezone_name: str = US_MARKET_TIMEZONE,
+) -> datetime.date:
+    """Returns the current calendar date in the explicit US market timezone.
+
+    Avoids relying on an uncontrolled local system clock for EOD cutoff
+    and trading-day calculations.
+    """
+    return datetime.datetime.now(ZoneInfo(timezone_name)).date()
 
 
 def is_trading_day(

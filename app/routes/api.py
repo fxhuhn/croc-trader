@@ -1,6 +1,7 @@
 """REST API routes and webhook ingestion handlers."""
 
 import logging
+import math
 import uuid
 import warnings
 from threading import Lock, Thread
@@ -176,8 +177,24 @@ def ingest_webhook() -> ApiResponse:
 # --- SCREENER & TRADING ---
 
 
+def _internal_error_response(context: str, error: Exception) -> ApiResponse:
+    """Logs an unexpected error with a correlation ID and returns a generic HTTP 500."""
+    error_id = uuid.uuid4().hex[:8]
+    logger.exception("[%s] %s: %s", error_id, context, error)
+    return (
+        jsonify(
+            {
+                "status": "error",
+                "message": "Internal Server Error",
+                "error_id": error_id,
+            }
+        ),
+        500,
+    )
+
+
 @api_blueprint.route("/pipeline/run", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def trigger_eod_pipeline() -> ApiResponse:
     """Triggers a synchronous End-of-Day (EOD) pipeline run.
 
@@ -193,12 +210,11 @@ def trigger_eod_pipeline() -> ApiResponse:
         summary = run_daily_eod_pipeline(app_instance)
         return jsonify(summary), 200
     except Exception as error:
-        logger.exception("Error during EOD pipeline run: %s", error)
-        return jsonify({"status": "error", "error": str(error)}), 500
+        return _internal_error_response("Error during EOD pipeline run", error)
 
 
 @api_blueprint.route("/screener/run", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def trigger_screener() -> ApiResponse:
     """Triggers a manual run of all active screeners.
 
@@ -272,7 +288,7 @@ def _get_active_strategy(
 
 
 @api_blueprint.route("/screener/run/<strategy_name>", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def run_strategy_screener(strategy_name: str) -> ApiResponse:
     """Executes screening for a specific strategy by strategy_name parameter.
 
@@ -504,7 +520,7 @@ def debug_strategy(strategy_name: str) -> ApiResponse:
 
 
 @api_blueprint.route("/orders/generate", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def trigger_orders() -> ApiResponse:
     """Triggers the daily order generation process.
 
@@ -529,7 +545,7 @@ def trigger_orders() -> ApiResponse:
 
 
 @api_blueprint.route("/trades/backfill", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def trigger_trades_backfill() -> ApiResponse:
     """Triggers a backfill or retry of trade processing.
 
@@ -561,7 +577,7 @@ def trigger_trades_backfill() -> ApiResponse:
 
 
 @api_blueprint.route("/trades/backfill/<strategy_name>", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def execute_strategy_backfill(strategy_name: str) -> ApiResponse:
     """Executes historical backfill simulation for a given strategy_name.
 
@@ -576,7 +592,29 @@ def execute_strategy_backfill(strategy_name: str) -> ApiResponse:
         request.args.get("start_date") or request.args.get("start") or "2025-01-01"
     )
     end_date = request.args.get("end_date") or request.args.get("end")
-    budget = float(request.args.get("budget") or 10000.0)
+    raw_budget = request.args.get("budget")
+    try:
+        budget = float(raw_budget) if raw_budget is not None else 10000.0
+    except ValueError:
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "message": "Invalid budget: must be a positive number",
+                }
+            ),
+            400,
+        )
+    if not math.isfinite(budget) or budget <= 0:
+        return (
+            jsonify(
+                {
+                    "status": "error",
+                    "message": "Invalid budget: must be a positive number",
+                }
+            ),
+            400,
+        )
     raw_clear = request.args.get("clear_existing") or request.args.get("clear")
     clear_existing = _parse_boolean_parameter(raw_clear, default_value=True)
 
@@ -610,8 +648,9 @@ def execute_strategy_backfill(strategy_name: str) -> ApiResponse:
         )
         return jsonify({"status": "error", "message": str(validation_error)}), 400
     except Exception as error:
-        logger.error("Strategy '%s' backfill failed: %s", strategy_name, error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response(
+            f"Strategy '{strategy_name}' backfill failed", error
+        )
 
 
 # --- MARKET DATA ---
@@ -636,7 +675,7 @@ def _parse_market_update_params() -> tuple[str, bool]:
 
 
 @api_blueprint.route("/market/sync", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def sync_market_data() -> ApiResponse:
     """Triggers background market data synchronization.
 
@@ -698,7 +737,7 @@ def sync_market_data() -> ApiResponse:
 
 
 @api_blueprint.route("/market/reload", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def reload_market_data() -> ApiResponse:
     """Triggers a full manual reload of market data in the background.
 
@@ -760,7 +799,7 @@ def reload_market_data() -> ApiResponse:
 
 
 @api_blueprint.route("/symbols/reload", methods=["POST"])
-@require_ip_whitelist
+@require_ip_whitelist(strict=True)
 def reload_symbol_universe() -> ApiResponse:
     """Refreshes equity index constituents from Wikipedia on demand.
 

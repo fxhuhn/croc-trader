@@ -5,6 +5,8 @@ for quantitative screeners and backtesting modules.
 """
 
 import logging
+from collections.abc import Generator
+from contextlib import contextmanager
 
 import pandas as pd
 
@@ -67,6 +69,88 @@ class MarketDataProvider:
             "ORDER BY date ASC"
         )
         return query_str
+
+    @contextmanager
+    def run_cache_scope(self, days: int = 650) -> Generator[None]:
+        """Loads market data for the duration of a single batch run and releases RAM on exit.
+
+        Propagates MarketDataLoadError on database failure (fail-closed).
+        """
+        self.clear_cache()
+        try:
+            start_date = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime(
+                "%Y-%m-%d"
+            )
+            with self.session.connect() as connection:
+                query = self._build_ranked_query("date >= ?")
+                dataframe = pd.read_sql_query(query, connection, params=(start_date,))
+        except Exception as error:
+            logger.error("[MarketData] Scoped cache preload failed: %s", error)
+            raise MarketDataLoadError(
+                f"Failed to preload daily market data: {error}"
+            ) from error
+
+        if not dataframe.empty:
+            self._in_memory_cache = self._pivot_data(dataframe)
+            self._cache_lookback = days
+            logger.info(
+                "[MarketData] Scoped cache warm (%d rows, lookback=%dd).",
+                len(dataframe),
+                days,
+            )
+
+        try:
+            yield
+        finally:
+            self.clear_cache()
+
+    def _slice_batch_from_cache(
+        self,
+        symbols: list[str],
+        start_date: str,
+        end_date: str,
+    ) -> dict[str, pd.DataFrame] | None:
+        """Slices per-symbol OHLCV DataFrames from the warm in-memory cache when available."""
+        if not self._in_memory_cache:
+            return None
+
+        close_matrix = self._in_memory_cache.get("close")
+        if close_matrix is None or close_matrix.empty:
+            return None
+
+        start_ts = pd.Timestamp(start_date)
+        end_ts = pd.Timestamp(end_date)
+        date_mask = (close_matrix.index >= start_ts) & (close_matrix.index <= end_ts)
+        sliced_dates = close_matrix.index[date_mask]
+        if sliced_dates.empty:
+            return {}
+
+        result_dict: dict[str, pd.DataFrame] = {}
+        for symbol in symbols:
+            if symbol not in close_matrix.columns:
+                continue
+            symbol_frame = pd.DataFrame(
+                {
+                    "date": sliced_dates,
+                    "open": self._in_memory_cache["open"]
+                    .loc[sliced_dates, symbol]
+                    .values,
+                    "high": self._in_memory_cache["high"]
+                    .loc[sliced_dates, symbol]
+                    .values,
+                    "low": self._in_memory_cache["low"]
+                    .loc[sliced_dates, symbol]
+                    .values,
+                    "close": close_matrix.loc[sliced_dates, symbol].values,
+                    "volume": self._in_memory_cache["volume"]
+                    .loc[sliced_dates, symbol]
+                    .values,
+                }
+            ).dropna(subset=["close"])
+            if not symbol_frame.empty:
+                symbol_frame["symbol"] = symbol
+                result_dict[symbol] = symbol_frame
+        return result_dict
 
     def preload_all_data(self, days: int = 1000) -> None:
         """Loads all market price data into memory for high-speed analysis.
@@ -315,20 +399,26 @@ class MarketDataProvider:
         if not symbols:
             return {}
 
-        with self.session.connect() as connection:
-            if not end_date:
-                end_date = pd.Timestamp.now().strftime("%Y-%m-%d")
-            start_date = (pd.Timestamp(end_date) - pd.Timedelta(days=days)).strftime(
-                "%Y-%m-%d"
-            )
+        resolved_end_date = end_date or pd.Timestamp.now().strftime("%Y-%m-%d")
+        start_date = (
+            pd.Timestamp(resolved_end_date) - pd.Timedelta(days=days)
+        ).strftime("%Y-%m-%d")
 
+        if self._in_memory_cache and days <= self._cache_lookback:
+            cached_batch = self._slice_batch_from_cache(
+                symbols, start_date, resolved_end_date
+            )
+            if cached_batch is not None:
+                return cached_batch
+
+        with self.session.connect() as connection:
             placeholders = ",".join("?" for _ in symbols)
             query = self._build_ranked_query(  # nosec B608
                 f"symbol IN ({placeholders}) AND date >= ? AND date <= ?"
             )
 
             dataframe = pd.read_sql(
-                query, connection, params=symbols + [start_date, end_date]
+                query, connection, params=symbols + [start_date, resolved_end_date]
             )
 
         result_dict: dict[str, pd.DataFrame] = {}

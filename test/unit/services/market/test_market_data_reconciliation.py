@@ -160,4 +160,4 @@ def test_configure_scheduler_registers_preflight_job() -> None:
         job_ids = [
             call.kwargs.get("id") for call in mock_scheduler.add_job.call_args_list
         ]
-        assert "market_data_preflight_active_positions" in job_ids
+        assert "morning_eod_pipeline" in job_ids

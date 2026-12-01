@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -68,6 +69,16 @@ _SINGLE_POSITION_STRATEGIES: frozenset[Strategies] = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class TradeManagerDependencies:
+    """Optional shared singletons injected into TradeManager to avoid duplicate sessions."""
+
+    market_data_provider: MarketDataProvider | None = None
+    trade_repository: TradeRepository | None = None
+    holiday_checker: MarketHolidayChecker | None = None
+    symbol_filter: SymbolFilter | None = None
+
+
 class TradeManager:
     """
     Manages the lifecycle of trades, including entry, exit, and order generation.
@@ -82,6 +93,8 @@ class TradeManager:
         stocks_db_path: Path,
         telegram_bot: TelegramBot | None = None,
         ibkr_account_id: str | None = None,
+        *,
+        dependencies: TradeManagerDependencies | None = None,
     ) -> None:
         """Initializes repositories and strategy registry.
 
@@ -91,7 +104,9 @@ class TradeManager:
             telegram_bot: Optional Telegram notification client.
             ibkr_account_id: IBKR account identifier for CSV order export.
                 Falls back to settings if not provided.
+            dependencies: Optional shared infrastructure singletons.
         """
+        deps = dependencies or TradeManagerDependencies()
         self.db_path = db_path
         self.stocks_db_path = stocks_db_path
         self.telegram = telegram_bot
@@ -106,15 +121,28 @@ class TradeManager:
         else:
             logger.info("TradeManager initialized: IBKR Account found.")
 
-        self.stocks_session = DatabaseSession(str(stocks_db_path))
+        self.stocks_session = (
+            deps.market_data_provider.session
+            if deps.market_data_provider is not None
+            else DatabaseSession(str(stocks_db_path))
+        )
         self.market_repository = MarketRepository(self.stocks_session)
-        self.market_data_provider = MarketDataProvider(self.stocks_session)
+        self.market_data_provider = deps.market_data_provider or MarketDataProvider(
+            self.stocks_session
+        )
         self.exchange_symbols = ExchangeSymbol()
+        self.symbol_filter = deps.symbol_filter or SymbolFilter()
         self._wbs_run_cache: dict[datetime.date, set[str]] = {}
 
-        self.signals_session = DatabaseSession(str(db_path))
-        self.trade_repository = TradeRepository(self.signals_session)
-        self.holiday_checker = MarketHolidayChecker()
+        self.signals_session = (
+            deps.trade_repository.session
+            if deps.trade_repository is not None
+            else DatabaseSession(str(db_path))
+        )
+        self.trade_repository = deps.trade_repository or TradeRepository(
+            self.signals_session
+        )
+        self.holiday_checker = deps.holiday_checker or MarketHolidayChecker()
 
         self.strategies: dict[Strategies, BaseTradeStrategy] = {
             Strategies.DipBuyer: DipBuyerStrategy(),
@@ -126,7 +154,9 @@ class TradeManager:
             Strategies.TwoPercent: TwoPercentStrategy(),
             Strategies.NDXMomentum: NDXMomentumTradeStrategy(),
             Strategies.TGIM: TGIMTradeStrategy(holiday_checker=self.holiday_checker),
-            Strategies.BridgeScout: BridgeScoutTradeStrategy(),
+            Strategies.BridgeScout: BridgeScoutTradeStrategy(
+                holiday_checker=self.holiday_checker
+            ),
             Strategies.BounceBandit: BounceBanditTradeStrategy(),
             Strategies.WoundedBullSprint: WoundedBullSprintTradeStrategy(),
         }
@@ -846,7 +876,7 @@ class TradeManager:
             return False
 
         if resolved_strategy == Strategies.WoundedBullSprint:
-            related_symbols = SymbolFilter().get_related_symbols(symbol)
+            related_symbols = self.symbol_filter.get_related_symbols(symbol)
             if related_symbols & effective_wbs_active:
                 logger.info(
                     "Skipping entry order for [%s] (%s) - position or share class already active.",

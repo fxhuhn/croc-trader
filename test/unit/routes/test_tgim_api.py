@@ -16,6 +16,8 @@ def app() -> Flask:
 
     mock_config = MagicMock()
     mock_config.get_path.side_effect = lambda name: f"mock_{name}.db"
+    mock_config.app.security.whitelist = ["127.0.0.1"]
+    mock_config.app.security.mode = "block"
     test_app.config["APP_CONFIG"] = mock_config
 
     test_app.register_blueprint(api_blueprint, url_prefix="/api")

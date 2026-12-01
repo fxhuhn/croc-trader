@@ -22,17 +22,16 @@ from ..services.screener.engine import ScreenerConfiguration
 from ..services.screener.protocols import StrategyProtocol
 from ..services.telegram import TelegramBot
 from ..services.trade_manager import TradeManager
+from ..services.trade_manager.manager import TradeManagerDependencies
 
 # Tasks importieren
 from ..tasks import (
-    run_active_positions_market_sync,
     run_cache_prewarm,
-    run_daily_strategy_check,
     run_db_backup,
     run_db_maintenance,
     run_ignored_symbols_check,
     run_market_data_update,
-    run_order_generation,
+    run_scheduled_morning_eod_pipeline,
     run_symbol_universe_update,
 )
 from ..tools.market_holidays import MarketHolidayChecker
@@ -170,9 +169,17 @@ def register_services(app: "Flask", config: "ConfigManager") -> None:
     )
     app.extensions["screener_engine"] = screener
 
-    # 6. Trade Manager
+    # 6. Trade Manager (shares MarketDataProvider, TradeRepository, and calendar singletons)
     tm = TradeManager(
-        db_path=db_signals, stocks_db_path=db_stocks, telegram_bot=telegram
+        db_path=db_signals,
+        stocks_db_path=db_stocks,
+        telegram_bot=telegram,
+        dependencies=TradeManagerDependencies(
+            market_data_provider=md_provider,
+            trade_repository=trade_repository,
+            holiday_checker=holiday_checker,
+            symbol_filter=symbol_filter,
+        ),
     )
     app.extensions["trade_manager"] = tm
 
@@ -211,23 +218,33 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
     )
 
     # --- JOB 1: Market Data Update (Twice daily) ---
-    # a) 17:00 NY Time (EOD US)
+    # a) 17:00 NY Time (EOD US, Mon-Fri)
     scheduler.add_job(
         func=run_market_data_update,
         args=[db_stocks],
         trigger=CronTrigger(
-            hour=17, minute=0, timezone=pytz.timezone("America/New_York")
+            day_of_week="mon-fri",
+            hour=17,
+            minute=0,
+            timezone=pytz.timezone("America/New_York"),
         ),
         id="market_data_update_ny",
+        max_instances=1,
         replace_existing=True,
     )
 
-    # b) 05:15 Berlin Time (Sanitary Check / Early EU)
+    # b) 05:15 Berlin Time (Sanitary Check / Early EU, Mon-Sat for Friday US Close)
     scheduler.add_job(
         func=run_market_data_update,
         args=[db_stocks],
-        trigger=CronTrigger(hour=5, minute=15, timezone=pytz.timezone("Europe/Berlin")),
+        trigger=CronTrigger(
+            day_of_week="mon-sat",
+            hour=5,
+            minute=15,
+            timezone=pytz.timezone("Europe/Berlin"),
+        ),
         id="market_data_update_berlin",
+        max_instances=1,
         replace_existing=True,
     )
 
@@ -239,81 +256,24 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
             day_of_week="sun", hour=4, timezone=pytz.timezone("Europe/Berlin")
         ),
         id="db_maintenance",
+        max_instances=1,
         replace_existing=True,
     )
 
-    # --- JOB 2b: Pre-Flight Market Data Reconciliation for Active Positions (06:15 Berlin) ---
+    # --- JOB 3: Chained Morning EOD Pipeline (06:15 Berlin, Mon-Sat) ---
+    # Mon-Fri: Pre-Flight Sync -> TradeManager -> Screener -> OrderGen -> Cache
+    # Sat:     Pre-Flight Sync -> TradeManager -> Cache (US Friday Close settlement)
     scheduler.add_job(
-        func=run_active_positions_market_sync,
-        args=[db_stocks],
+        func=run_scheduled_morning_eod_pipeline,
+        args=[app],
         trigger=CronTrigger(
             day_of_week="mon-sat",
             hour=6,
             minute=15,
             timezone=pytz.timezone("Europe/Berlin"),
         ),
-        id="market_data_preflight_active_positions",
-        replace_existing=True,
-    )
-
-    # --- JOB 3: Trade Manager (Active Positions / Orders - 06:30) ---
-    # Must run BEFORE screener to resolve yesterday's pending entries and free position slots
-    tm = app.extensions.get("trade_manager")
-    if tm:
-        scheduler.add_job(
-            func=tm.run_daily_process,
-            trigger=CronTrigger(
-                day_of_week="mon-sat",
-                hour=6,
-                minute=30,
-                timezone=pytz.timezone("Europe/Berlin"),
-            ),
-            id="trade_manager_process",
-            replace_existing=True,
-        )
-
-    # --- JOB 4: Strategy Check (Screener - 07:00) ---
-    # Runs AFTER TradeManager on a guaranteed clean state
-    scheduler.add_job(
-        func=run_daily_strategy_check,
-        args=[app],
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=7,
-            minute=0,
-            timezone=pytz.timezone("Europe/Berlin"),
-        ),
-        id="strategy_check",
-        replace_existing=True,
-    )
-
-    # --- JOB 4.5: Order Generation (07:30) ---
-    # Generates orders for active positions and new screener trades
-    if tm:
-        scheduler.add_job(
-            func=run_order_generation,
-            args=[app],
-            trigger=CronTrigger(
-                day_of_week="mon-fri",
-                hour=7,
-                minute=30,
-                timezone=pytz.timezone("Europe/Berlin"),
-            ),
-            id="order_generation",
-            replace_existing=True,
-        )
-
-    # --- JOB 4.6: Cache Pre-warming (07:45) ---
-    scheduler.add_job(
-        func=run_cache_prewarm,
-        args=[app],
-        trigger=CronTrigger(
-            day_of_week="mon-sat",
-            hour=7,
-            minute=45,
-            timezone=pytz.timezone("Europe/Berlin"),
-        ),
-        id="cache_prewarming",
+        id="morning_eod_pipeline",
+        max_instances=1,
         replace_existing=True,
     )
 
