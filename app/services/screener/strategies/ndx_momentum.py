@@ -565,6 +565,11 @@ class NDXMomentumScreener(BaseStrategy[int]):
 
         created_count = 0
 
+        is_qqq_bull = (
+            context.regime_indicators["qqq"] > context.regime_indicators["qqq_sma"]
+        )
+        report_action = "BUY MKT" if is_qqq_bull else "BEAR / NO ENTRY"
+
         created_trades: list[SignalReportItem] = []
         for symbol in context.symbols:
             try:
@@ -581,7 +586,7 @@ class NDXMomentumScreener(BaseStrategy[int]):
                 created_trades.append(
                     SignalReportItem(
                         symbol=symbol,
-                        action="BUY MKT",
+                        action=report_action,
                         entry_price=entry_price,
                     )
                 )

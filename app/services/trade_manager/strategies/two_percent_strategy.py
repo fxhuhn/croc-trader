@@ -6,13 +6,18 @@ from typing import final, override
 import pandas as pd
 
 from ....const import ExitReason, Strategies
-from ....models import Order
+from ....models import Order, OrderLeg
 from ....tools.market_holidays import MarketHolidayChecker
 from ....tools.trading_calendar import SATURDAY
 from ....types import TradeData
 from ...screener.strategies.two_percent_strategy import TwoPercentConfiguration
 from ..types import TradeTransition
-from .abstract import BaseTradeStrategy, HolidayCheckerProtocol, OrderOptions
+from .abstract import (
+    BaseTradeStrategy,
+    HolidayCheckerProtocol,
+    OrderOptions,
+    OrderPayload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +103,40 @@ class TwoPercentStrategy(BaseTradeStrategy):
             options=OrderOptions(order_type="LMT", time_in_force="DAY"),
         )
 
+    def _build_target_exit_leg(
+        self,
+        trade: TradeData,
+        dataframe_history: pd.DataFrame,
+        quantity: int,
+    ) -> OrderLeg | None:
+        """Builds the Priority-1 SELL LMT target leg when eligible (Day 1+ after entry)."""
+        entry_date_str = trade.get("entry_date")
+        if not entry_date_str:
+            return None
+
+        last_date = pd.Timestamp(dataframe_history.iloc[-1]["date"])
+        next_day = last_date + pd.Timedelta(days=1)
+        entry_date = pd.Timestamp(entry_date_str)
+        if next_day.date() <= entry_date.date():
+            return None
+
+        entry_price = float(trade.get("entry_price") or 0.0)
+        target_price = float(trade.get("current_target") or 0.0)
+        if target_price <= 0 and entry_price > 0:
+            target_price = float(
+                self._calculate_target_price(Decimal(str(entry_price)))
+            )
+        if target_price <= 0:
+            return None
+
+        return OrderLeg(
+            action="SELL",
+            type="LMT",
+            price=Decimal(str(target_price)),
+            quantity=quantity,
+            time_in_force="DAY",
+        )
+
     @override
     def _generate_exit_order(
         self,
@@ -111,38 +150,28 @@ class TwoPercentStrategy(BaseTradeStrategy):
         if quantity <= 0 or dataframe_history.empty:
             return None
 
+        exit_legs: list[OrderLeg] = []
+
+        target_leg = self._build_target_exit_leg(trade, dataframe_history, quantity)
+        if target_leg is not None:
+            exit_legs.append(target_leg)
+
         time_stop_order = self._generate_time_stop_exit_order(
             trade, dataframe_history, self.holiday_checker
         )
         if time_stop_order is not None:
-            return time_stop_order
+            exit_legs.extend(time_stop_order.exits)
 
-        entry_date_str = trade.get("entry_date")
-        if not entry_date_str:
+        if not exit_legs:
             return None
 
-        last_date = pd.Timestamp(dataframe_history.iloc[-1]["date"])
-        next_day = last_date + pd.Timedelta(days=1)
-        entry_date = pd.Timestamp(entry_date_str)
-
-        if next_day.date() <= entry_date.date():
-            return None
-
-        entry_price = float(trade.get("entry_price") or 0.0)
-        target_price = float(trade.get("current_target") or 0.0)
-        if target_price <= 0 and entry_price > 0:
-            target_price = float(
-                self._calculate_target_price(Decimal(str(entry_price)))
+        return self._create_order(
+            OrderPayload(
+                symbol=trade["symbol"],
+                quantity=quantity,
+                mode="Exit",
+                exits=exit_legs,
             )
-
-        if target_price <= 0:
-            return None
-
-        return self._create_exit_order(
-            symbol=trade["symbol"],
-            quantity=quantity,
-            price=Decimal(str(target_price)),
-            options=OrderOptions(order_type="LMT", time_in_force="DAY"),
         )
 
     @override

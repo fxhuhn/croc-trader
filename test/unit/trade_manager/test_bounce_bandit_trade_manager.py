@@ -316,6 +316,26 @@ def test_bounce_bandit_generate_entry_order(
     )
 
 
+def test_bounce_bandit_check_entry_invalidates_after_missed_next_open(
+    trade_strategy: BounceBanditTradeStrategy,
+) -> None:
+    """Verifies CREATED setup transitions to INVALIDATED if next trading session is missed."""
+    trade = {
+        "id": 2,
+        "symbol": "QQQ",
+        "entry_price": 500.0,
+        "signal_context": json.dumps({"date": "2026-08-10"}),
+    }
+    # Next trading day after Mon 2026-08-10 is Tue 2026-08-11; Wed 2026-08-12 is missed.
+    late_candle = pd.Series({"date": "2026-08-12", "open": 505.0, "close": 506.0})
+    transition = trade_strategy.check_entry(
+        trade, late_candle, pd.DataFrame([late_candle])
+    )
+    assert transition is not None
+    assert transition.updates["status"] == "INVALIDATED"
+    assert "Missed Entry Window" in str(transition.reason)
+
+
 def test_bounce_bandit_generate_exit_order(
     trade_strategy: BounceBanditTradeStrategy,
 ) -> None:

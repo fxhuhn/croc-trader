@@ -7,8 +7,8 @@
 | Strategy identifier | `CROC_SETUP` (`Strategies.CrocSetup` = `"croc_setup"`) | API-001, IMP-SCR-001 |
 | Display name | CrocSetup | API-001, IMP-SCR-001 |
 | Strategy family | `CROC` | IMP-SCR-001, IMP-TM-001 |
-| Variants | `HoldTarget` (`croc_holdtp3`), `SplitTarget` (`croc_split`) | IMP-TM-001, IMP-TM-002 |
-| Lifecycle status | `PRODUCTION` | IMP-SCR-001, IMP-TM-001 |
+| Variants | `HoldTarget` (`croc_holdtp3`), legacy `SplitTarget` alias (delegated to `HoldTargetStrategy`) | IMP-TM-001 |
+| Lifecycle status | `DEPRECATED` (UI-only legacy; excluded from CSV order export) | IMP-SCR-001, IMP-TM-001 |
 | Playbook version | 4.0 | ARC-001 |
 
 ## 2. Verification Status
@@ -26,8 +26,7 @@
 |---|---|---|---|---|---|
 | API-001 | `app/routes/api.py`, `POST /screener/croc` | PUBLIC_INTERFACE | Current codebase | Endpoint name, date/days parameters, signal recommendation list | REVIEWED |
 | IMP-SCR-001 | `app/services/screener/strategies/croc_setup.py` | IMPLEMENTATION_EVIDENCE | Current codebase | Whitelist matching engine, ranking ratio, candidate sorting, trade creation | REVIEWED |
-| IMP-TM-001 | `app/services/trade_manager/strategies/hold_target.py` | IMPLEMENTATION_EVIDENCE | Current codebase | HoldTarget trade manager strategy for `croc_holdtp3` | REVIEWED |
-| IMP-TM-002 | `app/services/trade_manager/strategies/split_target.py` | IMPLEMENTATION_EVIDENCE | Current codebase | SplitTarget trade manager strategy for `croc_split` | REVIEWED |
+| IMP-TM-001 | `app/services/trade_manager/strategies/hold_target.py` | IMPLEMENTATION_EVIDENCE | Current codebase | HoldTarget trade manager strategy (also handles legacy `SplitTarget` alias) | REVIEWED |
 | CFG-001 | `settings.yaml` / `ranking_2026` YAML config | CONFIGURATION_NORMATIVE | Current codebase | YAML rule definitions, SQN/MaxDD thresholds, whitelist indicator bounds | REVIEWED |
 | TEST-001 | `test/unit/screener/strategies/test_croc_setup.py` | TEST_EVIDENCE | Current codebase | Unit tests for rule parsing, matching, and candidate selection | REVIEWED |
 | TEST-002 | `test/integration/screeners/test_screener_croc_setup.py` | TEST_EVIDENCE | Current codebase | Integration tests for signal loading, trade creation, and Telegram reports | REVIEWED |

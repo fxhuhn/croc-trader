@@ -1,9 +1,12 @@
 import csv
+import hashlib
+import io
 import logging
 import os
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, cast
 
@@ -168,28 +171,47 @@ def write_csv_orders_file(
     if not csv_rows:
         return None
 
+    buffer = io.StringIO()
+    writer = csv.DictWriter(
+        buffer, fieldnames=list(CSV_ORDER_HEADER), lineterminator="\n"
+    )
+    writer.writeheader()
+    writer.writerows(csv_rows)
+    rendered_content = buffer.getvalue()
+    rendered_bytes = rendered_content.encode("utf-8")
+
     target_directory = _resolve_output_directory(output_directory)
     target_directory.mkdir(parents=True, exist_ok=True)
     csv_filename = f"orders_{date_string.replace('-', '_')}.csv"
     csv_file_path = target_directory / csv_filename
 
+    if csv_file_path.exists():
+        existing_hash = hashlib.sha256(csv_file_path.read_bytes()).hexdigest()
+        new_hash = hashlib.sha256(rendered_bytes).hexdigest()
+        if existing_hash == new_hash:
+            logger.info(
+                "CSV Orders unchanged for %s; skipping rewrite: %s",
+                date_string,
+                csv_file_path,
+            )
+            return csv_file_path
+        logger.info(
+            "Replacing existing CSV Orders file for %s with updated content: %s",
+            date_string,
+            csv_file_path,
+        )
+
     temp_file_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="",
+            mode="wb",
             dir=target_directory,
             prefix=f".{csv_filename}.",
             suffix=".tmp",
             delete=False,
         ) as temp_file_handle:
             temp_file_path = Path(temp_file_handle.name)
-            writer = csv.DictWriter(
-                temp_file_handle, fieldnames=list(CSV_ORDER_HEADER), lineterminator="\n"
-            )
-            writer.writeheader()
-            writer.writerows(csv_rows)
+            temp_file_handle.write(rendered_bytes)
             temp_file_handle.flush()
             os.fsync(temp_file_handle.fileno())
 
@@ -215,6 +237,20 @@ class OrderExportContext:
 
 
 _UNPRICED_ORDER_TYPES: frozenset[str] = frozenset({"MKT", "MOC"})
+_MAX_PRICE_QUANTUM: Decimal = Decimal("0.0001")
+_MIN_PRICE_DECIMALS: int = 2
+
+
+def _format_order_price(price: Decimal | float) -> str:
+    """Formats a Decimal or float price to at most 4 decimal places (minimum 2 for cents)."""
+    decimal_price = price if isinstance(price, Decimal) else Decimal(str(price))
+    quantized = decimal_price.quantize(_MAX_PRICE_QUANTUM, rounding=ROUND_HALF_UP)
+    normalized = format(quantized, "f")
+    integer_part, _, fractional_part = normalized.partition(".")
+    trimmed_fraction = fractional_part.rstrip("0")
+    if len(trimmed_fraction) < _MIN_PRICE_DECIMALS:
+        trimmed_fraction = trimmed_fraction.ljust(_MIN_PRICE_DECIMALS, "0")
+    return f"{integer_part}.{trimmed_fraction}"
 
 
 def _format_leg_row(
@@ -224,7 +260,9 @@ def _format_leg_row(
     fallback_quantity: int,
 ) -> dict[str, object]:
     """Formats an individual OrderLeg into a 13-column CSV row dictionary."""
-    target_price = "" if leg.type in _UNPRICED_ORDER_TYPES else f"{leg.price:.2f}"
+    target_price = (
+        "" if leg.type in _UNPRICED_ORDER_TYPES else _format_order_price(leg.price)
+    )
     return {
         "trade_group_id": context.trade_group_id,
         "bracket_role": bracket_role,

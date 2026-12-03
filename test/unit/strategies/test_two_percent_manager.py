@@ -216,3 +216,25 @@ def test_generate_orders_active_friday_time_stop(strategy, mock_trade_repo):
         assert order.exits[0].action == "SELL"
         assert order.exits[0].type == "MOC"
         assert order.exits[0].quantity == 20
+
+
+def test_generate_orders_active_friday_includes_tp_and_moc(strategy, mock_trade_repo):
+    """Verifies final weekly trading day exports both Priority-1 LMT TP and Priority-2 MOC."""
+    trade = {
+        "symbol": "SXRV.DE",
+        "status": "ACTIVE",
+        "current_size": 20,
+        "entry_price": 100.0,
+        "entry_date": "2026-02-16",
+        "current_target": 102.0,
+    }
+    df_hist = pd.DataFrame([{"date": pd.Timestamp("2026-02-19")}])
+
+    with patch.object(strategy, "_is_end_of_trading_week", return_value=True):
+        order = strategy.generate_orders(trade, df_hist, 2000.0, mock_trade_repo)
+        assert order is not None
+        assert order.mode == "Exit"
+        assert len(order.exits) == 2
+        assert order.exits[0].type == "LMT"
+        assert order.exits[0].price == 102.0
+        assert order.exits[1].type == "MOC"

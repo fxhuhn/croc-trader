@@ -6,6 +6,7 @@ executions, and settlements, mapping rows to structured TypedDict records.
 
 import logging
 import sqlite3
+from decimal import Decimal
 from typing import Any, NotRequired, TypedDict, cast, override
 
 from ...const import Strategies
@@ -346,18 +347,25 @@ class BrokerRepository(BaseRepository):
     def _calculate_average_entry_price(
         self, executions: list[ExecutionRecord]
     ) -> float:
-        """Calculates average entry price from BUY executions."""
+        """Calculates volumetric average entry price (VWAP) from BUY executions using Decimal."""
         buy_executions = [
             execution for execution in executions if execution.get("action") == "BUY"
         ]
         total_buy_quantity = sum(
-            buy_execution["qty"] for buy_execution in buy_executions
+            (Decimal(str(buy_execution["qty"])) for buy_execution in buy_executions),
+            Decimal("0"),
         )
+        if total_buy_quantity <= Decimal("0"):
+            return 0.0
         total_buy_cost = sum(
-            buy_execution["qty"] * buy_execution["price"]
-            for buy_execution in buy_executions
+            (
+                Decimal(str(buy_execution["qty"]))
+                * Decimal(str(buy_execution["price"]))
+                for buy_execution in buy_executions
+            ),
+            Decimal("0"),
         )
-        return total_buy_cost / total_buy_quantity if total_buy_quantity > 0 else 0.0
+        return float(total_buy_cost / total_buy_quantity)
 
     def _resolve_latest_buy_execution(
         self, executions: list[ExecutionRecord]

@@ -20,6 +20,8 @@ import pandas as pd
 from ....const import Strategies
 from ....models import Order, OrderLeg
 from ....tools.indicators import calculate_rsi, calculate_sma
+from ....tools.market_holidays import MarketHolidayChecker
+from ....tools.trading_calendar import get_next_trading_day
 from ....types import TradeData
 from ...screener.strategies.bounce_bandit import BounceBanditConfiguration
 from ..types import TradeTransition
@@ -114,10 +116,15 @@ class BounceBanditTradeStrategy(BaseTradeStrategy):
     EXIT_SMA_LEN = 8
     RSI_EXIT_THRESHOLD = 75.0
 
-    def __init__(self, configuration: BounceBanditConfiguration | None = None) -> None:
+    def __init__(
+        self,
+        configuration: BounceBanditConfiguration | None = None,
+        holiday_checker: MarketHolidayChecker | None = None,
+    ) -> None:
         """Initializes the Bounce Bandit trade strategy with optional configuration."""
         super().__init__()
         self.configuration = configuration or BounceBanditConfiguration()
+        self.holiday_checker = holiday_checker or MarketHolidayChecker()
 
     @override
     def get_daily_updates(
@@ -271,15 +278,24 @@ class BounceBanditTradeStrategy(BaseTradeStrategy):
         )
 
         setup_date = self._get_setup_date(trade)
-        if setup_date and candle_date <= setup_date:
-            # Entry setup candle is bar t; MOO entry executes on bar t+1
-            return None
+        date_string = candle_date.strftime("%Y-%m-%d")
+        if setup_date:
+            if candle_date <= setup_date:
+                # Entry setup candle is bar t; MOO entry executes on bar t+1
+                return None
+            expected_entry_date = get_next_trading_day(
+                setup_date, holiday_checker=self.holiday_checker
+            )
+            if candle_date > expected_entry_date:
+                return self._reject_setup(
+                    trade,
+                    date_string,
+                    f"Missed Entry Window (expected {expected_entry_date.isoformat()})",
+                )
 
         open_price = float(candle.get("open") or trade.get("entry_price") or 0.0)
         if open_price <= 0:
             return None
-
-        date_string = candle_date.strftime("%Y-%m-%d")
 
         return self._execute_activation(
             trade,
