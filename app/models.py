@@ -160,7 +160,7 @@ class MarketPrice:
         # Ensure date format is correct (Yahoo often gives Timestamp)
         date_value = row.get("date")
         if hasattr(date_value, "strftime"):
-            date_string = str(date_value.strftime("%Y-%m-%d"))  # type: ignore[union-attr]
+            date_string = str(date_value.strftime("%Y-%m-%d"))  # type: ignore[union-attr]  # guarded by hasattr/date type check above
         else:
             # Fallback for string or index-based date passed as column
             date_string = (

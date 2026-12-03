@@ -474,7 +474,7 @@ def _safe_float(value: object, default: float = 0.0) -> float:
     if value is None:
         return default
     try:
-        return float(value)  # type: ignore[arg-type]
+        return float(value)  # type: ignore[arg-type]  # guarded numeric/string conversion in try/except
     except (TypeError, ValueError):
         return default
 

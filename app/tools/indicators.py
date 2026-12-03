@@ -76,12 +76,7 @@ def calculate_rsi(series: pd.Series, window: int = 14) -> pd.Series:
     gain = (delta.where(delta > 0, 0)).fillna(0)
     loss = (-delta.where(delta < 0, 0)).fillna(0)
 
-    avg_gain = gain.rolling(window=window, min_periods=window).mean()
-    avg_loss = loss.rolling(window=window, min_periods=window).mean()
-
-    # Wilder's Smoothing (Optional, but standard RSI often uses it)
-    # Here we stick to Simple Moving Average for simplicity unless Wilder is requested.
-    # Standard RSI usually uses Wilder's. Let's use Wilder's to be precise.
+    # Wilder's exponential moving average smoothing (standard RSI definition)
     avg_gain = gain.ewm(alpha=1 / window, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / window, adjust=False).mean()
 
@@ -160,7 +155,7 @@ def extract_safe_float(value: object, default: float = 0.0) -> float:
     if pd.isna(value) or value is None:
         return default
     try:
-        return float(value)  # type: ignore[arg-type]
+        return float(value)  # type: ignore[arg-type]  # numpy/pandas scalar from Series.iloc
     except (ValueError, TypeError):
         return default
 

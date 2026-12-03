@@ -10,7 +10,7 @@ from ...const import ExitReason, Strategies
 from ...services.trade_manager.view_service import TradeViewData
 from ...types import TradeStatus
 from .blueprint import views_bp
-from .dependencies import _get_trade_view_service, cache
+from .dependencies import _get_trade_view_service, cache, filter_non_croc_trades
 
 STRATEGY_DISPLAY_MAP: dict[Strategies | str, str] = {
     Strategies.CrocSetup: "Croc Setup",
@@ -37,28 +37,7 @@ TURNOVER_STRATEGIES = [
 ]
 
 
-LEGACY_CROC_STRATEGIES: set[Strategies | str] = {
-    Strategies.CrocSetup,
-    Strategies.HoldTarget,
-    Strategies.SplitTarget,
-    "croc",
-    "croc_setup",
-    "hold_target",
-    "split_target",
-}
-
-
-def _filter_non_croc_trades(
-    trades: list[TradeViewData],
-    service: Any,
-) -> list[TradeViewData]:
-    """Filters out legacy Croc strategy trades."""
-    return [
-        trade
-        for trade in trades
-        if service.resolve_strategy(trade) not in LEGACY_CROC_STRATEGIES
-        and trade.get("strategy") not in LEGACY_CROC_STRATEGIES
-    ]
+_filter_non_croc_trades = filter_non_croc_trades
 
 
 @views_bp.route("/trades", methods=["GET"])

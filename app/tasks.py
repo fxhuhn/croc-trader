@@ -681,7 +681,7 @@ def _warm_single_route(test_client: object, route_path: str) -> None:
         route_path: Relative route path.
     """
     try:
-        response = test_client.get(route_path)  # type: ignore[attr-defined]
+        response = test_client.get(route_path)  # type: ignore[attr-defined]  # FlaskClient test_client passed as generic object
         if response.status_code == HTTP_OK:
             logger.info("  ✓ Pre-warmed: %s", route_path)
             return

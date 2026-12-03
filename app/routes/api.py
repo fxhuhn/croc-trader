@@ -9,7 +9,7 @@ from typing import Any, TypedDict, cast
 
 from flask import Blueprint, Response, current_app, jsonify, request
 
-from ..const import STRATEGY_ALIASES, Strategies
+from ..const import Strategies, resolve_strategy_enum
 from ..database.repositories.signal import SignalRepository
 from ..database.session import DatabaseSession
 from ..services.backfill_engine import run_strategy_backfill
@@ -244,20 +244,7 @@ def trigger_screener() -> ApiResponse:
         return jsonify({"error": str(error)}), 500
 
 
-def _resolve_strategy_enum(strategy_name: str) -> Strategies | None:
-    """Resolves a strategy name or alias into a canonical Strategies enum member."""
-    raw_name = strategy_name.lower().strip()
-    canonical_name = raw_name.replace("-", "_")
-    resolved = STRATEGY_ALIASES.get(raw_name) or STRATEGY_ALIASES.get(canonical_name)
-    if resolved:
-        return resolved
-    for item in Strategies:
-        if (
-            item.value.lower().replace("-", "_") == canonical_name
-            or item.name.lower() == canonical_name
-        ):
-            return item
-    return None
+_resolve_strategy_enum = resolve_strategy_enum
 
 
 def _get_active_strategy(

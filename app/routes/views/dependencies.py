@@ -1,10 +1,12 @@
 """Shared dependencies, repositories, and charting helpers for views."""
 
 from pathlib import Path
+from typing import Any, cast
 
 import plotly.graph_objects as go
 from flask import current_app
 
+from ...const import Strategies
 from ...database.repositories.broker import BrokerRepository
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.signal import SignalRepository
@@ -12,10 +14,35 @@ from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
 from ...extensions import cache
 from ...services.screener.view_service import ScreenerViewService
-from ...services.trade_manager.view_service import TradeViewService
+from ...services.trade_manager.view_service import TradeViewData, TradeViewService
+
+LEGACY_CROC_STRATEGIES: frozenset[Strategies | str] = frozenset(
+    {
+        Strategies.CrocSetup,
+        Strategies.HoldTarget,
+        Strategies.SplitTarget,
+        "croc",
+    }
+)
+
+
+def filter_non_croc_trades(
+    trades: list[TradeViewData],
+    service: Any,
+) -> list[TradeViewData]:
+    """Filters out deprecated legacy Croc strategy trades."""
+    return [
+        trade
+        for trade in trades
+        if service.resolve_strategy(cast(dict[str, object], trade))
+        not in LEGACY_CROC_STRATEGIES
+        and trade.get("strategy") not in LEGACY_CROC_STRATEGIES
+    ]
+
 
 __all__ = [
     "BrokerRepository",
+    "LEGACY_CROC_STRATEGIES",
     "MarketRepository",
     "ScreenerViewService",
     "SignalRepository",
@@ -26,6 +53,7 @@ __all__ = [
     "_get_signal_repository",
     "_get_trade_view_service",
     "cache",
+    "filter_non_croc_trades",
     "generate_donut_chart",
     "generate_sparkline",
 ]

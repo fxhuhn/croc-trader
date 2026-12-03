@@ -33,7 +33,7 @@ def create_app(config_object: ConfigManager = settings) -> Flask:
 
     # Enable ProxyFix to trust standard headers (X-Forwarded-For, etc.)
     # Configured for 1 trusted upstream proxy (e.g. Synology Nginx proxy).
-    app.wsgi_app = ProxyFix(  # type: ignore[method-assign]
+    app.wsgi_app = ProxyFix(  # type: ignore[method-assign]  # Werkzeug WSGI middleware wrapping Flask.wsgi_app
         app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=0, x_prefix=0
     )
 
@@ -45,8 +45,8 @@ def create_app(config_object: ConfigManager = settings) -> Flask:
     app.config["SECRET_KEY"] = config_object.env.SECRET_KEY
     app.config["APP_CONFIG"] = config_object
 
-    app.json.compact = False  # type: ignore[attr-defined]
-    app.json.ensure_ascii = False  # type: ignore[attr-defined]
+    app.json.compact = False  # type: ignore[attr-defined]  # Flask DefaultJSONProvider runtime attribute
+    app.json.ensure_ascii = False  # type: ignore[attr-defined]  # Flask DefaultJSONProvider runtime attribute
 
     cache.init_app(app)
 

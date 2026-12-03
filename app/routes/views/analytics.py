@@ -8,7 +8,7 @@ from flask import render_template, request
 
 from ...const import ExitReason, Strategies
 from ...database.repositories.market import MarketRepository
-from ...services.trade_manager.view_service import TradeViewData, TradeViewService
+from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
@@ -36,6 +36,7 @@ from .blueprint import views_bp
 from .dependencies import (
     _get_trade_view_service,
     cache,
+    filter_non_croc_trades,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,29 +77,7 @@ STRATEGY_COLORS: dict[str, str] = {
     "Wounded Bull Sprint": "#10b981",
 }
 
-CROC_STRATEGIES: set[Strategies | str] = {
-    Strategies.CrocSetup,
-    Strategies.HoldTarget,
-    Strategies.SplitTarget,
-    "croc",
-    "croc_setup",
-    "hold_target",
-    "split_target",
-}
-
-
-def _filter_non_croc_trades(
-    trades: list[TradeViewData],
-    service: TradeViewService,
-) -> list[TradeViewData]:
-    """Filters out legacy Croc strategy trades."""
-    return [
-        trade
-        for trade in trades
-        if service.resolve_strategy(cast(dict[str, object], trade))
-        not in CROC_STRATEGIES
-        and trade.get("strategy") not in CROC_STRATEGIES
-    ]
+_filter_non_croc_trades = filter_non_croc_trades
 
 
 @views_bp.route("/analytics", methods=["GET"])
