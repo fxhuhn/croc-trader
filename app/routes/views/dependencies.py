@@ -1,10 +1,11 @@
 """Shared dependencies, repositories, and charting helpers for views."""
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
 import plotly.graph_objects as go
-from flask import current_app
+from flask import current_app, request
 
 from ...const import Strategies
 from ...database.repositories.broker import BrokerRepository
@@ -56,7 +57,47 @@ __all__ = [
     "filter_non_croc_trades",
     "generate_donut_chart",
     "generate_sparkline",
+    "make_whitelisted_cache_key",
 ]
+
+_CACHE_PARAM_BOUNDS: dict[str, tuple[int, int]] = {
+    "limit": (1, 500),
+    "year": (2000, 2100),
+}
+
+
+def _normalize_cache_param(name: str, raw_value: str | None) -> str:
+    """Normalizes and clamps an allowed query parameter for deterministic cache keying."""
+    if raw_value is None:
+        return ""
+    if name in _CACHE_PARAM_BOUNDS:
+        low, high = _CACHE_PARAM_BOUNDS[name]
+        try:
+            parsed = int(raw_value)
+        except ValueError:
+            return ""
+        return str(max(low, min(parsed, high)))
+    return raw_value.strip()[:64]
+
+
+def make_whitelisted_cache_key(*allowed_params: str) -> Callable[..., str]:
+    """Creates a Flask-Caching key function restricted to whitelisted query parameters.
+
+    Prevents cache memory exhaustion from arbitrary unvalidated query strings
+    while preserving distinct cache entries for legitimate view parameters.
+    """
+    sorted_params = tuple(sorted(allowed_params))
+
+    def _build_cache_key(*_args: object, **_kwargs: object) -> str:
+        parts = [f"view:{request.path}"]
+        for param_name in sorted_params:
+            normalized = _normalize_cache_param(
+                param_name, request.args.get(param_name)
+            )
+            parts.append(f"{param_name}={normalized}")
+        return "|".join(parts)
+
+    return _build_cache_key
 
 
 def _get_database_path(name: str = "signals") -> Path:

@@ -8,10 +8,12 @@ from threading import Lock, Thread
 from typing import Any, TypedDict, cast
 
 from flask import Blueprint, Response, current_app, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 from ..const import Strategies, resolve_strategy_enum
 from ..database.repositories.signal import SignalRepository
 from ..database.session import DatabaseSession
+from ..extensions import limiter
 from ..services.backfill_engine import run_strategy_backfill
 from ..services.market.quality import MarketQualityService
 from ..services.market.updater import MarketDataUpdater
@@ -82,6 +84,7 @@ def _extract_webhook_symbol(payload: WebhookPayload) -> str | None:
 
 
 @api_blueprint.route("/health", methods=["GET"])
+@limiter.exempt
 def health_check() -> ApiResponse:
     """Simple health check endpoint.
 
@@ -157,6 +160,8 @@ def ingest_webhook() -> ApiResponse:
 
         return jsonify({"status": "success", "id": signal_id}), 201
 
+    except HTTPException:
+        raise
     except Exception as error:
         error_identifier = str(uuid.uuid4())[:8]
         logger.error(
@@ -194,6 +199,7 @@ def _internal_error_response(context: str, error: Exception) -> ApiResponse:
 
 
 @api_blueprint.route("/pipeline/run", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def trigger_eod_pipeline() -> ApiResponse:
     """Triggers a synchronous End-of-Day (EOD) pipeline run.
@@ -214,6 +220,7 @@ def trigger_eod_pipeline() -> ApiResponse:
 
 
 @api_blueprint.route("/screener/run", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def trigger_screener() -> ApiResponse:
     """Triggers a manual run of all active screeners.
@@ -240,8 +247,7 @@ def trigger_screener() -> ApiResponse:
 
         return jsonify({"status": "success", "stats": statistics}), 200
     except Exception as error:
-        logger.exception("Error during screener run: %s", error)
-        return jsonify({"error": str(error)}), 500
+        return _internal_error_response("Error during screener run", error)
 
 
 _resolve_strategy_enum = resolve_strategy_enum
@@ -275,6 +281,7 @@ def _get_active_strategy(
 
 
 @api_blueprint.route("/screener/run/<strategy_name>", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def run_strategy_screener(strategy_name: str) -> ApiResponse:
     """Executes screening for a specific strategy by strategy_name parameter.
@@ -319,8 +326,9 @@ def run_strategy_screener(strategy_name: str) -> ApiResponse:
             200,
         )
     except Exception as error:
-        logger.exception("Error analyzing strategy '%s': %s", strategy_name, error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response(
+            f"Error analyzing strategy '{strategy_name}'", error
+        )
 
 
 def _debug_single_symbol(strategy_enum: Strategies) -> ApiResponse:
@@ -342,9 +350,10 @@ def _debug_single_symbol(strategy_enum: Strategies) -> ApiResponse:
         analysis_result = strategy.analyze_single_symbol(symbol)
         return jsonify(analysis_result), 200
 
+    except HTTPException:
+        raise
     except Exception as error:
-        logger.exception("Error analyzing symbol: %s", error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response("Error analyzing symbol", error)
 
 
 @api_blueprint.route("/screener/dip-buyer", methods=["POST"])
@@ -415,8 +424,7 @@ def analyze_ndx_momentum() -> ApiResponse:
         )
 
     except Exception as error:
-        logger.exception("Error analyzing NDX Momentum: %s", error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response("Error analyzing NDX Momentum", error)
 
 
 def _dispatch_strategy_debug(
@@ -501,12 +509,16 @@ def debug_strategy(strategy_name: str) -> ApiResponse:
             days_lookback=days_lookback,
             analysis_date=analysis_date,
         )
+    except HTTPException:
+        raise
     except Exception as error:
-        logger.exception("Error debugging strategy '%s': %s", strategy_name, error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response(
+            f"Error debugging strategy '{strategy_name}'", error
+        )
 
 
 @api_blueprint.route("/orders/generate", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def trigger_orders() -> ApiResponse:
     """Triggers the daily order generation process.
@@ -524,14 +536,14 @@ def trigger_orders() -> ApiResponse:
 
         return jsonify({"status": "success", "message": "No orders generated"}), 200
     except Exception as error:
-        logger.error("Order generation failed: %s", error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response("Order generation failed", error)
 
 
 # --- TRADES & BACKFILL ---
 
 
 @api_blueprint.route("/trades/backfill", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def trigger_trades_backfill() -> ApiResponse:
     """Triggers a backfill or retry of trade processing.
@@ -559,11 +571,11 @@ def trigger_trades_backfill() -> ApiResponse:
             }
         )
     except Exception as error:
-        logger.error("Trades backfill failed: %s", error)
-        return jsonify({"status": "error", "message": str(error)}), 500
+        return _internal_error_response("Trades backfill failed", error)
 
 
 @api_blueprint.route("/trades/backfill/<strategy_name>", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def execute_strategy_backfill(strategy_name: str) -> ApiResponse:
     """Executes historical backfill simulation for a given strategy_name.
@@ -662,6 +674,7 @@ def _parse_market_update_params() -> tuple[str, bool]:
 
 
 @api_blueprint.route("/market/sync", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def sync_market_data() -> ApiResponse:
     """Triggers background market data synchronization.
@@ -724,6 +737,7 @@ def sync_market_data() -> ApiResponse:
 
 
 @api_blueprint.route("/market/reload", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def reload_market_data() -> ApiResponse:
     """Triggers a full manual reload of market data in the background.
@@ -786,6 +800,7 @@ def reload_market_data() -> ApiResponse:
 
 
 @api_blueprint.route("/symbols/reload", methods=["POST"])
+@limiter.limit("10 per minute")
 @require_ip_whitelist(strict=True)
 def reload_symbol_universe() -> ApiResponse:
     """Refreshes equity index constituents from Wikipedia on demand.

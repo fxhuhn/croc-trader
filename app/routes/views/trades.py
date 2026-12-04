@@ -10,7 +10,12 @@ from ...const import ExitReason, Strategies
 from ...services.trade_manager.view_service import TradeViewData
 from ...types import TradeStatus
 from .blueprint import views_bp
-from .dependencies import _get_trade_view_service, cache, filter_non_croc_trades
+from .dependencies import (
+    _get_trade_view_service,
+    cache,
+    filter_non_croc_trades,
+    make_whitelisted_cache_key,
+)
 
 STRATEGY_DISPLAY_MAP: dict[Strategies | str, str] = {
     Strategies.CrocSetup: "Croc Setup",
@@ -42,7 +47,7 @@ _filter_non_croc_trades = filter_non_croc_trades
 
 @views_bp.route("/trades", methods=["GET"])
 @views_bp.route("/trades/", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, query_string=False)
 def view_trades_overview() -> str:
     """Displays an overview of all active trades across strategies.
 
@@ -174,7 +179,7 @@ def _render_standard_strategy_trades(
 
 
 @views_bp.route("/trades/croc", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_croc() -> str:
     """Displays the Croc Setup trade history and active positions.
 
@@ -254,7 +259,7 @@ def _aggregate_croc_signals(
 
 
 @views_bp.route("/trades/dip-buyer", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_dip_buyer() -> str:
     """Displays the Dip Buyer trade history and active positions."""
     limit = request.args.get("limit", 100, type=int)
@@ -292,7 +297,7 @@ def view_trades_dip_buyer() -> str:
 
 
 @views_bp.route("/trades/turnover", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_turnover() -> str:
     """Displays the Turnover Timing trade history and active positions."""
     limit = request.args.get("limit", 100, type=int)
@@ -376,7 +381,7 @@ def _aggregate_turnover_variants(
 
 
 @views_bp.route("/trades/ndx-momentum", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_ndx_momentum() -> str:
     """Displays the NDX Momentum trade history and active positions."""
     return _render_standard_strategy_trades(
@@ -387,7 +392,7 @@ def view_trades_ndx_momentum() -> str:
 
 
 @views_bp.route("/trades/twopercent", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_twopercent() -> str:
     """Displays the Two Percent trade history and active positions."""
     return _render_standard_strategy_trades(
@@ -398,7 +403,7 @@ def view_trades_twopercent() -> str:
 
 
 @views_bp.route("/trades/tgim", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_tgim() -> str:
     """Displays the TGIM trade history and active positions."""
     return _render_standard_strategy_trades(
@@ -409,7 +414,7 @@ def view_trades_tgim() -> str:
 
 
 @views_bp.route("/trades/bridge-scout", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_bridge_scout() -> str:
     """Displays the Bridge Scout trade history and active positions."""
     return _render_standard_strategy_trades(
@@ -421,7 +426,7 @@ def view_trades_bridge_scout() -> str:
 
 @views_bp.route("/trades/bounce-bandit", methods=["GET"])
 @views_bp.route("/trades/bounce_bandit", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_bounce_bandit() -> str:
     """Displays the Bounce Bandit trade history and active positions."""
     return _render_standard_strategy_trades(
@@ -433,7 +438,7 @@ def view_trades_bounce_bandit() -> str:
 
 @views_bp.route("/trades/wounded-bull-sprint", methods=["GET"])
 @views_bp.route("/trades/wounded_bull_sprint", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_wounded_bull_sprint() -> str:
     """Displays the Wounded Bull Sprint trade history and active positions."""
     return _render_standard_strategy_trades(

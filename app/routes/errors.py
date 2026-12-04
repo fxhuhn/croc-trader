@@ -1,6 +1,6 @@
 import logging
 import time
-from collections import defaultdict
+from collections import OrderedDict
 from threading import Lock
 
 from flask import Blueprint, Response, jsonify, render_template, request
@@ -23,38 +23,76 @@ BLOCKED_EXTENSIONS = (
     ".bak",
     ".old",
 )
-API_PREFIXES = ("/screener", "/orders", "/api")
+API_PREFIXES = (
+    "/screener",
+    "/orders",
+    "/api",
+    "/mcp",
+    "/pipeline",
+    "/market",
+    "/symbols",
+    "/webhook",
+)
 
 
 class MissingRouteRateLimiter:
     """Tracks failed requests (404s) per IP to block scanners.
 
-    Uses a rolling time window with internal lock synchronization to drop
-    stale entries and prevent DOS amplification.
+    Uses a bounded rolling time window with internal lock synchronization to
+    drop stale entries and prevent unbounded memory growth under IP rotation.
     """
 
     max_failures: int
     time_window: int
-    _ip_records: dict[str, list[float]]
+    max_tracked_ips: int
+    _ip_records: OrderedDict[str, list[float]]
     _lock: Lock
 
-    def __init__(self, max_failures: int = 3, time_window: int = 5) -> None:
+    def __init__(
+        self,
+        max_failures: int = 3,
+        time_window: int = 5,
+        max_tracked_ips: int = 1000,
+    ) -> None:
         self.max_failures = max_failures
         self.time_window = time_window
-        self._ip_records = defaultdict(list)
+        self.max_tracked_ips = max_tracked_ips
+        self._ip_records = OrderedDict()
         self._lock = Lock()
+
+    def _evict_if_full(self, current_time: float) -> None:
+        """Removes stale entries first, then oldest IPs if still at capacity."""
+        if len(self._ip_records) < self.max_tracked_ips:
+            return
+
+        stale_ips = [
+            ip_key
+            for ip_key, timestamps in self._ip_records.items()
+            if not any(current_time - ts <= self.time_window for ts in timestamps)
+        ]
+        for ip_key in stale_ips:
+            del self._ip_records[ip_key]
+
+        while len(self._ip_records) >= self.max_tracked_ips:
+            self._ip_records.popitem(last=False)
 
     def should_block(self, ip_address: str) -> bool:
         """Records a failure for the given IP and checks if it exceeds the limit."""
         current_time = time.time()
         with self._lock:
+            existing = self._ip_records.get(ip_address, [])
             active_failures = [
                 timestamp
-                for timestamp in self._ip_records[ip_address]
+                for timestamp in existing
                 if current_time - timestamp <= self.time_window
             ]
             active_failures.append(current_time)
+
+            if ip_address not in self._ip_records:
+                self._evict_if_full(current_time)
+
             self._ip_records[ip_address] = active_failures
+            self._ip_records.move_to_end(ip_address)
 
             return len(active_failures) > self.max_failures
 
@@ -129,3 +167,21 @@ def internal_server_error(e: Exception) -> tuple[Response | str, int]:
         return jsonify({"status": "error", "message": "Internal Server Error"}), 500
 
     return render_template("500.html"), 500
+
+
+@errors_bp.app_errorhandler(413)
+def request_entity_too_large(e: Exception) -> tuple[Response | str, int]:
+    """Global 413 Handler for payloads exceeding MAX_CONTENT_LENGTH."""
+    if request.path.startswith(API_PREFIXES) or request.is_json:
+        return jsonify({"status": "error", "message": "Request payload too large"}), 413
+
+    return Response("Request Payload Too Large", mimetype="text/plain"), 413
+
+
+@errors_bp.app_errorhandler(429)
+def too_many_requests(e: Exception) -> tuple[Response | str, int]:
+    """Global 429 Handler for rate-limited requests."""
+    if request.path.startswith(API_PREFIXES) or request.is_json:
+        return jsonify({"status": "error", "message": "Too Many Requests"}), 429
+
+    return Response("Too Many Requests", mimetype="text/plain"), 429

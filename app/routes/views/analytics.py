@@ -37,6 +37,7 @@ from .dependencies import (
     _get_trade_view_service,
     cache,
     filter_non_croc_trades,
+    make_whitelisted_cache_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ _filter_non_croc_trades = filter_non_croc_trades
 
 
 @views_bp.route("/analytics", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, query_string=False)
 def view_analytics_dashboard() -> str:
     """Displays the Strategy Overview Dashboard with performance analytics."""
     service = _get_trade_view_service()
@@ -585,7 +586,7 @@ def _build_weekly_trend_data(
 
 @views_bp.route("/analytics/monthly-matrix", methods=["GET"])
 @views_bp.route("/analytics/monthlymatrix", methods=["GET"])
-@cache.cached(timeout=86400, query_string=True)
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("year"))
 def view_analytics_monthly_matrix() -> str:
     """Displays the Desktop-optimized Monthly Performance Matrix view."""
     service = _get_trade_view_service()

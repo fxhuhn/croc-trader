@@ -474,6 +474,12 @@ class ConfigManager:
             logger.error("Failed to load config: %s", error)
             sys.exit(1)
 
+    def _is_within_allowed_roots(self, target_path: Path) -> bool:
+        """Verifies that target_path resides within the data directory or workspace root."""
+        return target_path.is_relative_to(
+            self.db_root_path.resolve()
+        ) or target_path.is_relative_to(BASE_DIR.resolve())
+
     def get_path(self, key: str) -> Path:
         """Retrieves a configured file path with path-traversal protection."""
         filename = self.app.database.files.get(key)
@@ -483,10 +489,7 @@ class ConfigManager:
         target_path = (self.db_root_path / filename).resolve()
 
         # Security: Prevent Path Traversal (allow base data folder or workspace root)
-        if not (
-            str(target_path).startswith(str(self.db_root_path.resolve()))
-            or str(target_path).startswith(str(BASE_DIR.resolve()))
-        ):
+        if not self._is_within_allowed_roots(target_path):
             logger.error("❌ SECURITY: Path Traversal Attempt blocked: %s", filename)
             raise ValueError(f"Insecure path detected: {filename}")
 
@@ -498,10 +501,7 @@ class ConfigManager:
         target_path = (self.db_root_path / foldername).resolve()
 
         # Security: Prevent Path Traversal (allow base data folder or workspace root)
-        if not (
-            str(target_path).startswith(str(self.db_root_path.resolve()))
-            or str(target_path).startswith(str(BASE_DIR.resolve()))
-        ):
+        if not self._is_within_allowed_roots(target_path):
             logger.error(
                 "❌ SECURITY: Path Traversal Attempt blocked in folder: %s",
                 foldername,

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import uuid
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -12,7 +13,9 @@ from mcp.server.mcpserver.exceptions import (
     UnexpectedResourceError,
     UnexpectedToolError,
 )
+from werkzeug.exceptions import HTTPException
 
+from ..extensions import limiter
 from .security import require_ip_whitelist
 
 logger = logging.getLogger(__name__)
@@ -165,11 +168,17 @@ def _dispatch_method(
         logger.warning("Invalid parameters for MCP method '%s': %s", method, val_err)
         return _jsonrpc_error(request_id, -32602, str(val_err)), 400
     except (UnexpectedToolError, UnexpectedResourceError) as unexpected_err:
+        error_id = uuid.uuid4().hex[:8]
         logger.exception(
-            "Unexpected error executing MCP method '%s': %s", method, unexpected_err
+            "[%s] Unexpected error executing MCP method '%s': %s",
+            error_id,
+            method,
+            unexpected_err,
         )
         return (
-            _jsonrpc_error(request_id, -32603, f"Internal error: {unexpected_err}"),
+            _jsonrpc_error(
+                request_id, -32603, f"Internal server error (ref: {error_id})"
+            ),
             500,
         )
     except (ToolError, ResourceNotFoundError) as client_err:
@@ -180,11 +189,23 @@ def _dispatch_method(
         status_code = 404 if isinstance(client_err, ResourceNotFoundError) else 400
         return _jsonrpc_error(request_id, error_code, str(client_err)), status_code
     except Exception as error:
-        logger.exception("Internal error processing MCP method '%s': %s", method, error)
-        return _jsonrpc_error(request_id, -32603, f"Internal error: {error}"), 500
+        error_id = uuid.uuid4().hex[:8]
+        logger.exception(
+            "[%s] Internal error processing MCP method '%s': %s",
+            error_id,
+            method,
+            error,
+        )
+        return (
+            _jsonrpc_error(
+                request_id, -32603, f"Internal server error (ref: {error_id})"
+            ),
+            500,
+        )
 
 
 @mcp_bp.route("/mcp", methods=["GET", "POST"])
+@limiter.limit("60 per minute")
 @require_ip_whitelist(strict=True)
 def handle_mcp_request() -> ApiResponse:
     """Streamable HTTP / JSON-RPC 2.0 entrypoint for the MCP Server."""
@@ -215,6 +236,8 @@ def handle_mcp_request() -> ApiResponse:
 
     try:
         payload = request.get_json(force=True, silent=True)
+    except HTTPException:
+        raise
     except Exception:
         payload = None
 

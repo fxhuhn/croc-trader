@@ -2,11 +2,11 @@ import datetime
 import logging.config
 
 import pytz
-from flask import Flask, Response, send_from_directory
+from flask import Flask, Response, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import ConfigManager, settings
-from .extensions import cache
+from .extensions import cache, limiter
 from .mapping import mapper
 
 # Import the aggregated routes blueprint from the routes package
@@ -37,10 +37,12 @@ def create_app(config_object: ConfigManager = settings) -> Flask:
         app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=0, x_prefix=0
     )
 
-    # 1. Config & Cache
+    # 1. Config, Cache & Rate Limiter
     debug_mode = config_object.app.webserver.debug
     app.config["CACHE_TYPE"] = "NullCache" if debug_mode else "SimpleCache"
     app.config["CACHE_DEFAULT_TIMEOUT"] = 300
+    app.config["CACHE_THRESHOLD"] = 200
+    app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
     app.config["JSONIFY_MIMETYPE"] = "application/json; charset=utf-8"
     app.config["SECRET_KEY"] = config_object.env.SECRET_KEY
     app.config["APP_CONFIG"] = config_object
@@ -49,6 +51,8 @@ def create_app(config_object: ConfigManager = settings) -> Flask:
     app.json.ensure_ascii = False  # type: ignore[attr-defined]  # Flask DefaultJSONProvider runtime attribute
 
     cache.init_app(app)
+    limiter.init_app(app)
+    _register_security_headers(app)
 
     # Register local timezone conversion filter
     @app.template_filter("to_local_tz")
@@ -179,3 +183,37 @@ def create_app(config_object: ConfigManager = settings) -> Flask:
 
     logging.info("🚀 Croc-Trader App initialized (Aggregated Routes).")
     return app
+
+
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com "
+    "https://unpkg.com https://cdn.plot.ly; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def _register_security_headers(app: Flask) -> None:
+    """Registers baseline HTTP security headers on all Flask responses."""
+
+    @app.after_request
+    def apply_security_headers(response: Response) -> Response:
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Referrer-Policy", "strict-origin-when-cross-origin"
+        )
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+        )
+        response.headers.setdefault("Content-Security-Policy", _CONTENT_SECURITY_POLICY)
+        if request.is_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
