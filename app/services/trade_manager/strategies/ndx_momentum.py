@@ -15,6 +15,16 @@ from .abstract import BaseTradeStrategy, OrderOptions
 logger = logging.getLogger(__name__)
 
 
+def ndx_created_trade_sort_key(trade: dict[str, object]) -> tuple[float, str]:
+    """Deterministic sort key ordering CREATED NDX trades by momentum_score descending."""
+    raw_score = BaseTradeStrategy._get_context_value(trade, "momentum_score")
+    try:
+        score = float(str(raw_score)) if raw_score is not None else float("-inf")
+    except (ValueError, TypeError):
+        score = float("-inf")
+    return (-score, str(trade.get("symbol", "")))
+
+
 @dataclass(frozen=True)
 class _RebalanceCache:
     """Typed immutable cache for the monthly rebalance leader lookup."""
@@ -83,6 +93,15 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
         )
         if trading_days_passed < 1:
             return None
+
+        # 4. Portfolio Capacity Check (evaluated after Tag-1 exits have settled)
+        max_positions = self.configuration.maximum_ticker_count
+        if active_symbols is not None and len(active_symbols) >= max_positions:
+            return self._reject_setup(
+                trade,
+                str(candle["date"]),
+                f"Max positions reached ({max_positions})",
+            )
 
         date_string = str(candle["date"])
         fill_price = float(candle["open"])

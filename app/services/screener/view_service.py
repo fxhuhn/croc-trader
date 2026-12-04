@@ -10,7 +10,7 @@ from ...tools.indicators import extract_safe_float
 logger = logging.getLogger(__name__)
 
 
-MAX_NDX_MOMENTUM_LEADERS: int = 5
+MAX_NDX_MOMENTUM_LEADERS: int = 6
 
 INDEX_CODE_MAPPING: dict[str, str] = {
     "NASDAQ_100": "NDX",

@@ -186,13 +186,13 @@ def test_ndx_momentum_candidate_with_new_entrant() -> None:
     service = ScreenerViewService(mock_repository)
     results = service.get_candidates("ndx-momentum")
 
-    assert len(results) == 5
+    assert len(results) == 6
 
     # NVDA is NEW
     nvda_result = next(r for r in results if r["symbol"] == "NVDA")
     assert nvda_result["position_status"] == "NEW"
 
-    # Other 4 are HOLD
-    for sym in ["SNDK", "MU", "LITE", "STX"]:
+    # Other 4 in CREATED plus remaining ACTIVE WDC up to Top-6 hold band are HOLD
+    for sym in ["SNDK", "MU", "LITE", "STX", "WDC"]:
         held_result = next(r for r in results if r["symbol"] == sym)
         assert held_result["position_status"] == "HOLD"

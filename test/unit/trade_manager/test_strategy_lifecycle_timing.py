@@ -431,7 +431,9 @@ def test_ndx_momentum_lifecycle() -> None:
         "strategy": "ndx_momentum",
         "status": TradeStatus.CREATED.value,
         "entry_price": 500.0,
-        "signal_context": json.dumps({"date": "2026-08-17", "qqq_regime": "BULL"}),
+        "signal_context": json.dumps(
+            {"date": "2026-08-17", "qqq_regime": "BULL", "breadth_regime": "BULL"}
+        ),
     }
     signal_candle = pd.Series(
         {"date": pd.Timestamp("2026-08-17"), "open": 498.0, "close": 500.0}
@@ -471,7 +473,7 @@ def test_ndx_momentum_lifecycle() -> None:
     transition_bear = strategy.check_entry(bear_trade, day1_candle, history_d1)
     assert transition_bear is not None
     assert transition_bear.updates["status"] == TradeStatus.INVALIDATED.value
-    assert "QQQ Regime: BEAR" in transition_bear.reason
+    assert "Combined Regime: QQQ=BEAR" in transition_bear.reason
 
 
 # =====================================================================

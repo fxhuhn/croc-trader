@@ -472,3 +472,89 @@ def test_calculate_market_regime_excludes_nan_sma_from_denominator(
     assert regime_dict["breadth_fast"] == pytest.approx(100.0)
     assert regime_dict["breadth_slow"] == pytest.approx(100.0)
     assert "Market breadth calculation on" in caplog.text
+
+
+def test_configuration_validates_capacity_and_hold_rank_invariants() -> None:
+    """Verifies NDXMomentumConfiguration enforces hold_rank_threshold >= maximum_ticker_count >= 1."""
+    from app.services.screener.strategies.ndx_momentum import NDXMomentumConfiguration
+
+    with pytest.raises(ValueError, match="maximum_ticker_count must be >= 1"):
+        NDXMomentumConfiguration(maximum_ticker_count=0)
+
+    with pytest.raises(
+        ValueError, match="hold_rank_threshold must be >= maximum_ticker_count"
+    ):
+        NDXMomentumConfiguration(maximum_ticker_count=5, hold_rank_threshold=4)
+
+
+def test_calculate_analysis_selects_top_six_hold_band(
+    strategy, mock_market_data_provider
+) -> None:
+    """Verifies screener selects top 6 momentum leaders (hold_rank_threshold = 6)."""
+    analysis_date = "2026-01-30"
+    constituents = [f"SYM{i}" for i in range(1, 9)]  # 8 constituents
+    dates = pd.date_range(end=analysis_date, periods=300, freq="B")
+
+    with patch(
+        "app.services.screener.strategies.ndx_momentum.ExchangeSymbol"
+    ) as mock_exchange:
+        mock_exchange.return_value.nasdaq_100 = constituents
+        history_map = {
+            symbol: pd.DataFrame(
+                {
+                    "date": dates,
+                    "close": np.linspace(100, 100 + idx * 15, 300),
+                    "high": np.linspace(105, 105 + idx * 15, 300),
+                    "low": np.linspace(95, 95 + idx * 15, 300),
+                    "volume": 1_000_000,
+                }
+            )
+            for idx, symbol in enumerate(constituents, start=1)
+        }
+        history_map["QQQ"] = pd.DataFrame(
+            {
+                "date": dates,
+                "close": np.linspace(200, 260, 300),
+                "high": np.linspace(205, 265, 300),
+                "low": np.linspace(195, 255, 300),
+                "volume": 1_000_000,
+            }
+        )
+        mock_market_data_provider.get_batch_history.return_value = history_map
+
+        result = strategy.calculate_analysis(analysis_date=analysis_date)
+
+    assert result["triggered"] is True
+    assert len(result["top_symbols"]) == 6
+    assert result["top_symbols"] == ["SYM8", "SYM7", "SYM6", "SYM5", "SYM4", "SYM3"]
+
+
+def test_create_trades_direct_telegram_uses_combined_bull_flag(
+    strategy, mock_trade_repository
+) -> None:
+    """Verifies Telegram report marks BEAR / NO ENTRY when QQQ is BULL but combined regime is BEAR."""
+    strategy.telegram_bot = MagicMock()
+    analysis_date = pd.Timestamp("2026-01-30")
+    symbols = ["AAPL"]
+    roc_df = pd.DataFrame({"AAPL": [5.0]}, index=[analysis_date])
+    context = MomentumTradeContext(
+        symbols=symbols,
+        momentum_scores=pd.Series([10.0], index=symbols),
+        roc_matrices={21: roc_df, 63: roc_df, 126: roc_df, 252: roc_df},
+        analysis_date=analysis_date,
+        price_data={"close": pd.DataFrame({"AAPL": [150.0]}, index=[analysis_date])},
+        regime_indicators={
+            "bull": False,
+            "qqq": 200.0,
+            "qqq_sma": 190.0,
+            "breadth_fast": 40.0,
+            "breadth_slow": 55.0,
+        },
+    )
+
+    with patch.object(strategy, "_send_telegram_report") as mock_telegram:
+        strategy._create_trades_direct(context)
+
+    mock_telegram.assert_called_once()
+    report_items = mock_telegram.call_args[0][1]
+    assert report_items[0].action == "BEAR / NO ENTRY"

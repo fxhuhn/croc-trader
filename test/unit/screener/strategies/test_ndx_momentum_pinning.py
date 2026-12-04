@@ -29,8 +29,8 @@ from app.types import TradeData, TradeStatus
 
 
 @pytest.mark.tier1
-def test_pinning_trade_manager_accepts_bull_qqq_even_with_bear_breadth() -> None:
-    """Pins existing behavior: TradeManager enters when qqq_regime is BULL, ignoring bear breadth."""
+def test_pinning_trade_manager_rejects_bull_qqq_when_breadth_is_bear() -> None:
+    """Pins combined default behavior: TradeManager rejects when QQQ is BULL but breadth is BEAR."""
     mock_trade_repo = MagicMock(spec=TradeRepository)
     mock_trade_repo.get_by_status.return_value = []
     strategy = NDXMomentumTradeStrategy()
@@ -57,16 +57,18 @@ def test_pinning_trade_manager_accepts_bull_qqq_even_with_bear_breadth() -> None
 
     result = strategy.check_entry(trade, candle, history, mock_trade_repo)
 
-    # Must be accepted into ACTIVE status (ignoring the bear breadth)
     assert result is not None
-    assert "FILLED" in result.reason
+    assert "Combined Regime: QQQ=BULL, Breadth=BEAR" in result.reason
     mock_trade_repo.update_trade.assert_called_once()
-    assert mock_trade_repo.update_trade.call_args[0][1]["status"] == TradeStatus.ACTIVE
+    assert (
+        mock_trade_repo.update_trade.call_args[0][1]["status"]
+        == TradeStatus.INVALIDATED
+    )
 
 
 @pytest.mark.tier1
 def test_pinning_trade_manager_rejects_bear_qqq_even_with_bull_breadth() -> None:
-    """Pins existing behavior: TradeManager rejects when qqq_regime is BEAR, even with bull breadth."""
+    """Pins combined default behavior: TradeManager rejects when QQQ is BEAR, even with bull breadth."""
     mock_trade_repo = MagicMock(spec=TradeRepository)
     strategy = NDXMomentumTradeStrategy()
 
@@ -92,9 +94,8 @@ def test_pinning_trade_manager_rejects_bear_qqq_even_with_bull_breadth() -> None
 
     result = strategy.check_entry(trade, candle, history, mock_trade_repo)
 
-    # Must be rejected because QQQ is BEAR
     assert result is not None
-    assert "QQQ Regime: BEAR" in result.reason
+    assert "Combined Regime: QQQ=BEAR, Breadth=BULL" in result.reason
     mock_trade_repo.update_trade.assert_called_once()
     assert (
         mock_trade_repo.update_trade.call_args[0][1]["status"]
@@ -176,7 +177,8 @@ def test_pinning_screener_default_initialization() -> None:
 
     assert screener.configuration is not None
     assert screener.configuration.maximum_ticker_count == 5
-    assert screener.configuration.regime_mode == "qqq_only"
+    assert screener.configuration.hold_rank_threshold == 6
+    assert screener.configuration.regime_mode == "combined"
     assert screener.configuration.qqq_trend_sma_window == 200
     assert screener.configuration.breadth_sma_window == 100
     assert screener.configuration.breadth_fast_sma_window == 10

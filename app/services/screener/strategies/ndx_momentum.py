@@ -66,13 +66,21 @@ class NDXMomentumConfiguration:
     """Configuration settings for the NDX Momentum strategy."""
 
     maximum_ticker_count: int = 5
-    regime_mode: RegimeFilterMode = "qqq_only"
+    hold_rank_threshold: int = 6
+    regime_mode: RegimeFilterMode = "combined"
     qqq_trend_sma_window: int = QQQ_TREND_SMA_WINDOW
     breadth_sma_window: int = BREADTH_SMA_WINDOW
     breadth_fast_sma_window: int = BREADTH_FAST_SMA_WINDOW
     breadth_slow_sma_window: int = BREADTH_SLOW_SMA_WINDOW
     roc_windows: tuple[int, ...] = ROC_WINDOWS
     history_fetch_days: int = HISTORY_FETCH_DAYS
+
+    def __post_init__(self) -> None:
+        """Validates portfolio capacity and hold-rank invariants."""
+        if self.maximum_ticker_count < 1:
+            raise ValueError("maximum_ticker_count must be >= 1")
+        if self.hold_rank_threshold < self.maximum_ticker_count:
+            raise ValueError("hold_rank_threshold must be >= maximum_ticker_count")
 
 
 class NDXAnalysisResult(TypedDict, total=False):
@@ -543,7 +551,7 @@ class NDXMomentumScreener(BaseStrategy[int]):
             }
 
         selected_leaders = target_date_momentum_sum.nlargest(
-            self.configuration.maximum_ticker_count
+            self.configuration.hold_rank_threshold
         ).index.tolist()
 
         return target_date_momentum_sum, rolling_roc_results, selected_leaders
@@ -565,10 +573,8 @@ class NDXMomentumScreener(BaseStrategy[int]):
 
         created_count = 0
 
-        is_qqq_bull = (
-            context.regime_indicators["qqq"] > context.regime_indicators["qqq_sma"]
-        )
-        report_action = "BUY MKT" if is_qqq_bull else "BEAR / NO ENTRY"
+        is_bull_regime = bool(context.regime_indicators["bull"])
+        report_action = "BUY MKT" if is_bull_regime else "BEAR / NO ENTRY"
 
         created_trades: list[SignalReportItem] = []
         for symbol in context.symbols:

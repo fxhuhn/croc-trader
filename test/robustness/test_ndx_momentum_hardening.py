@@ -128,6 +128,7 @@ def test_bva_ndx_momentum_entry_regime_and_duplicate_gating() -> None:
         "signal_context": {
             "date": "2026-01-30",
             "qqq_regime": "BULL",
+            "breadth_regime": "BULL",
         },
     }
 
@@ -272,7 +273,11 @@ def test_bva_ndx_momentum_order_generation_boundaries() -> None:
         "strategy": Strategies.NDXMomentum,
         "status": "CREATED",
         "entry_price": 150.0,
-        "signal_context": {"budget": 10000.0, "qqq_regime": "BULL"},
+        "signal_context": {
+            "budget": 10000.0,
+            "qqq_regime": "BULL",
+            "breadth_regime": "BULL",
+        },
     }
 
     # 1. Valid order generation with closing price = $200 -> 10000 / 200 = 50 shares
@@ -320,7 +325,7 @@ def test_hypothesis_ndx_momentum_order_sizing(
         "strategy": Strategies.NDXMomentum,
         "status": "CREATED",
         "entry_price": close_price,
-        "signal_context": {"qqq_regime": "BULL"},
+        "signal_context": {"qqq_regime": "BULL", "breadth_regime": "BULL"},
     }
 
     history = pd.DataFrame({"date": ["2026-01-30"], "close": [close_price]})

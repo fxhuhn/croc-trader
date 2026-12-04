@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -18,6 +19,7 @@ from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
 from ...models import Order
 from ...services.market.updater import MarketDataUpdater
+from ...services.screener.strategies.ndx_momentum import NDXMomentumConfiguration
 from ...services.screener.strategies.wounded_bull_sprint import (
     DEFAULT_HISTORY_FETCH_DAYS,
     DEFAULT_MAX_POSITIONS,
@@ -37,7 +39,10 @@ from .strategies.bounce_bandit import BounceBanditTradeStrategy
 from .strategies.bridge_scout import BridgeScoutTradeStrategy
 from .strategies.dip_buyer import DipBuyerStrategy
 from .strategies.hold_target import HoldTargetStrategy
-from .strategies.ndx_momentum import NDXMomentumTradeStrategy
+from .strategies.ndx_momentum import (
+    NDXMomentumTradeStrategy,
+    ndx_created_trade_sort_key,
+)
 from .strategies.tgim import TGIMTradeStrategy
 from .strategies.turnover_timing import TurnoverTimingStrategy
 from .strategies.two_percent_strategy import TwoPercentStrategy
@@ -67,6 +72,18 @@ _SINGLE_POSITION_STRATEGIES: frozenset[Strategies] = frozenset(
         Strategies.WoundedBullSprint,
     }
 )
+
+
+type CreatedTradesSorter = Callable[[list[dict[str, object]]], list[dict[str, object]]]
+
+
+@dataclass(frozen=True)
+class _StrategySlotPolicy:
+    """Declarative slot-capacity and candidate-sorting policy for a strategy."""
+
+    max_positions: int
+    sort_trades: CreatedTradesSorter
+    check_related_symbols: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,23 +222,52 @@ class TradeManager:
             run_cache,
         )
 
+    def _get_slot_policies(self) -> dict[Strategies, _StrategySlotPolicy]:
+        """Returns declarative slot-capacity and sorting policies for capped strategies."""
+        return {
+            Strategies.WoundedBullSprint: _StrategySlotPolicy(
+                max_positions=DEFAULT_MAX_POSITIONS,
+                sort_trades=lambda trades: sorted(
+                    trades, key=wbs_created_trade_sort_key
+                ),
+                check_related_symbols=True,
+            ),
+            Strategies.NDXMomentum: _StrategySlotPolicy(
+                max_positions=self._get_ndx_max_positions(),
+                sort_trades=lambda trades: sorted(
+                    trades, key=ndx_created_trade_sort_key
+                ),
+                check_related_symbols=False,
+            ),
+        }
+
     def _sort_created_trades(
         self, created_trades: list[dict[str, object]]
     ) -> list[dict[str, object]]:
-        """Orders WBS CREATED trades by setup_score descending while keeping others intact."""
-        wbs_trades: list[dict[str, object]] = []
+        """Orders policy-managed CREATED trades by strategy score while keeping others intact."""
+        policies = self._get_slot_policies()
+        buckets: dict[Strategies, list[dict[str, object]]] = {
+            strategy: [] for strategy in policies
+        }
         other_trades: list[dict[str, object]] = []
         for trade in created_trades:
-            if (
-                self._resolve_strategy_name(str(trade.get("strategy", "")))
-                == Strategies.WoundedBullSprint
-            ):
-                wbs_trades.append(trade)
+            resolved = self._resolve_strategy_name(str(trade.get("strategy", "")))
+            if resolved in buckets:
+                buckets[resolved].append(trade)
             else:
                 other_trades.append(trade)
 
-        wbs_trades.sort(key=wbs_created_trade_sort_key)
-        return other_trades + wbs_trades
+        ordered_trades = list(other_trades)
+        for strategy, policy in policies.items():
+            ordered_trades.extend(policy.sort_trades(buckets[strategy]))
+        return ordered_trades
+
+    def _get_ndx_max_positions(self) -> int:
+        """Returns the configured maximum simultaneous positions for NDX Momentum."""
+        strategy = self.strategies.get(Strategies.NDXMomentum)
+        if isinstance(strategy, NDXMomentumTradeStrategy):
+            return strategy.configuration.maximum_ticker_count
+        return NDXMomentumConfiguration().maximum_ticker_count
 
     def _get_daily_updates_for_strategy(
         self,
@@ -710,19 +756,16 @@ class TradeManager:
             )
         )
 
-        exiting_wbs_symbols = {
-            str(trade.get("symbol", "")).upper().strip()
-            for trade, _ in active_exit_orders
-            if self._resolve_strategy_name(str(trade.get("strategy", "")))
-            == Strategies.WoundedBullSprint
-        }
+        exiting_symbols_by_strategy = self._group_exiting_symbols_by_strategy(
+            active_exit_orders
+        )
 
         entry_orders = self._collect_entry_orders_for_created_trades(
             created_trades,
             created_symbols,
             active_symbols_by_strategy,
             reference_date=date_string,
-            exiting_wbs_symbols=exiting_wbs_symbols,
+            exiting_symbols_by_strategy=exiting_symbols_by_strategy,
         )
 
         orders_data = entry_orders + active_exit_orders
@@ -810,6 +853,20 @@ class TradeManager:
 
         return active_exit_orders, active_symbols_by_strategy
 
+    def _group_exiting_symbols_by_strategy(
+        self,
+        active_exit_orders: list[tuple[dict[str, object], Order]],
+    ) -> dict[Strategies, set[str]]:
+        """Groups normalized symbols with generated exit orders by resolved strategy."""
+        exiting_by_strategy: dict[Strategies, set[str]] = {}
+        for trade, _ in active_exit_orders:
+            resolved = self._resolve_strategy_name(str(trade.get("strategy", "")))
+            if resolved is not None:
+                exiting_by_strategy.setdefault(resolved, set()).add(
+                    str(trade.get("symbol", "")).upper().strip()
+                )
+        return exiting_by_strategy
+
     def _collect_entry_orders_for_created_trades(
         self,
         created_trades: list[dict[str, object]],
@@ -817,19 +874,25 @@ class TradeManager:
         active_symbols_by_strategy: dict[Strategies, set[str]],
         reference_date: str | None = None,
         *,
-        exiting_wbs_symbols: set[str] | None = None,
+        exiting_symbols_by_strategy: dict[Strategies, set[str]] | None = None,
     ) -> list[tuple[dict[str, object], Order]]:
         """Processes created trades to generate entry orders.
 
         Skips trades whose symbol is already active in a single-position strategy
-        and enforces WBS score-prioritized portfolio slot capacity.
+        and enforces score-prioritized portfolio slot capacity for policy-capped strategies.
         """
         orders_data: list[tuple[dict[str, object], Order]] = []
         sorted_trades = self._sort_created_trades(created_trades)
-        wbs_active_set = {
-            s.upper().strip()
-            for s in active_symbols_by_strategy.get(Strategies.WoundedBullSprint, set())
-        } - (exiting_wbs_symbols or set())
+        exiting_map = exiting_symbols_by_strategy or {}
+        policies = self._get_slot_policies()
+        effective_active_by_strategy: dict[Strategies, set[str]] = {
+            strategy: {
+                s.upper().strip()
+                for s in active_symbols_by_strategy.get(strategy, set())
+            }
+            - exiting_map.get(strategy, set())
+            for strategy in policies
+        }
 
         for trade in sorted_trades:
             symbol = str(trade.get("symbol", ""))
@@ -838,7 +901,10 @@ class TradeManager:
             )
 
             if self._is_entry_order_blocked(
-                symbol, resolved_strategy, active_symbols_by_strategy, wbs_active_set
+                symbol,
+                resolved_strategy,
+                active_symbols_by_strategy,
+                effective_active_by_strategy,
             ):
                 continue
 
@@ -850,8 +916,10 @@ class TradeManager:
                 )
                 if order:
                     orders_data.append((trade, order))
-                    if resolved_strategy == Strategies.WoundedBullSprint:
-                        wbs_active_set.add(symbol.upper().strip())
+                    if resolved_strategy in effective_active_by_strategy:
+                        effective_active_by_strategy[resolved_strategy].add(
+                            symbol.upper().strip()
+                        )
                     logger.info("Order generated for [%s].", symbol)
             except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:
                 raise RuntimeError(
@@ -869,36 +937,57 @@ class TradeManager:
         symbol: str,
         resolved_strategy: Strategies | None,
         active_symbols_by_strategy: dict[Strategies, set[str]],
-        effective_wbs_active: set[str],
+        effective_active_by_strategy: dict[Strategies, set[str]],
     ) -> bool:
         """Checks whether a CREATED trade entry order is blocked by active position or capacity."""
         if not resolved_strategy:
             return False
 
-        if resolved_strategy == Strategies.WoundedBullSprint:
-            related_symbols = self.symbol_filter.get_related_symbols(symbol)
-            if related_symbols & effective_wbs_active:
-                logger.info(
-                    "Skipping entry order for [%s] (%s) - position or share class already active.",
-                    symbol,
-                    resolved_strategy,
-                )
-                return True
-            if len(effective_wbs_active) >= DEFAULT_MAX_POSITIONS:
-                logger.info(
-                    "Skipping entry order for [%s] (%s) - max portfolio slots (%d) reached.",
-                    symbol,
-                    resolved_strategy,
-                    DEFAULT_MAX_POSITIONS,
-                )
-                return True
-            return False
+        policy = self._get_slot_policies().get(resolved_strategy)
+        if policy is not None:
+            return self._is_capacity_capped_entry_blocked(
+                symbol,
+                resolved_strategy,
+                effective_active_by_strategy.get(resolved_strategy, set()),
+                policy,
+            )
 
         if symbol in active_symbols_by_strategy.get(resolved_strategy, set()):
             logger.info(
                 "Skipping entry order for [%s] (%s) - position already active.",
                 symbol,
                 resolved_strategy,
+            )
+            return True
+        return False
+
+    def _is_capacity_capped_entry_blocked(
+        self,
+        symbol: str,
+        resolved_strategy: Strategies,
+        effective_active: set[str],
+        policy: _StrategySlotPolicy,
+    ) -> bool:
+        """Checks duplicate-symbol and portfolio slot-capacity limits for capped strategies."""
+        normalized_symbol = symbol.upper().strip()
+        is_duplicate = (
+            bool(self.symbol_filter.get_related_symbols(symbol) & effective_active)
+            if policy.check_related_symbols
+            else normalized_symbol in effective_active
+        )
+        if is_duplicate:
+            logger.info(
+                "Skipping entry order for [%s] (%s) - position already active.",
+                symbol,
+                resolved_strategy,
+            )
+            return True
+        if len(effective_active) >= policy.max_positions:
+            logger.info(
+                "Skipping entry order for [%s] (%s) - max portfolio slots (%d) reached.",
+                symbol,
+                resolved_strategy,
+                policy.max_positions,
             )
             return True
         return False

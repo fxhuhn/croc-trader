@@ -271,7 +271,7 @@ def test_group_momentum_rows_skips_empty_symbols_and_duplicate_statuses(
 def test_build_ndx_candidates_caps_at_max_leaders(
     service: ScreenerViewService,
 ) -> None:
-    """Verifies that active positions fill remaining slots up to MAX_NDX_MOMENTUM_LEADERS (5)."""
+    """Verifies that active positions fill remaining slots up to MAX_NDX_MOMENTUM_LEADERS (6)."""
     # 2 CREATED signals
     created_map = {
         "A": {"symbol": "A", "status": "CREATED"},
@@ -279,28 +279,29 @@ def test_build_ndx_candidates_caps_at_max_leaders(
     }
     created_order = ["A", "B"]
 
-    # 5 ACTIVE signals
+    # 6 ACTIVE signals
     active_map = {
         "B": {"symbol": "B", "status": "ACTIVE"},  # Overlaps with CREATED
         "C": {"symbol": "C", "status": "ACTIVE"},
         "D": {"symbol": "D", "status": "ACTIVE"},
         "E": {"symbol": "E", "status": "ACTIVE"},
         "F": {"symbol": "F", "status": "ACTIVE"},
+        "G": {"symbol": "G", "status": "ACTIVE"},
     }
-    active_order = ["B", "C", "D", "E", "F"]
+    active_order = ["B", "C", "D", "E", "F", "G"]
 
     results = service._build_ndx_candidates(
         created_map, active_map, created_order, active_order, limit=10
     )
 
-    # Should contain: A (CREATED), B (ACTIVE because in active_map), and C, D, E from active.
-    # Total count = 5. F is truncated!
-    assert len(results) == 5
+    # Should contain: A (CREATED), B (ACTIVE because in active_map), and C, D, E, F from active.
+    # Total count = 6. G is truncated!
+    assert len(results) == 6
     assert results[0]["symbol"] == "A"
     assert results[0]["status"] == str(TradeStatus.CREATED)
     assert results[1]["symbol"] == "B"
     assert results[1]["status"] == str(TradeStatus.ACTIVE)
-    assert [r["symbol"] for r in results] == ["A", "B", "C", "D", "E"]
+    assert [r["symbol"] for r in results] == ["A", "B", "C", "D", "E", "F"]
 
 
 # ===========================================================================
