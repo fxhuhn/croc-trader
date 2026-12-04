@@ -159,13 +159,14 @@ def write_csv_orders_file(
             f"{trade_database_id}_{strategy_display_name}_{resolved_symbol}"
         )
 
-        rows = map_order_to_csv_rows(
-            trade,
-            order,
-            trade_group_id,
-            strategy_display_name,
-            ibkr_account_id,
+        context = OrderExportContext(
+            trade_group_id=trade_group_id,
+            strategy_display_name=strategy_display_name,
+            ibkr_account_id=ibkr_account_id,
+            symbol=resolved_symbol,
+            override=override,
         )
+        rows = _map_order_with_context(order, context)
         csv_rows.extend(rows)
 
     if not csv_rows:
@@ -280,24 +281,11 @@ def _format_leg_row(
     }
 
 
-def map_order_to_csv_rows(
-    trade: TradeData | dict[str, object],
+def _map_order_with_context(
     order: Order,
-    trade_group_id: str,
-    strategy_display_name: str,
-    ibkr_account_id: str,
+    context: OrderExportContext,
 ) -> list[dict[str, object]]:
-    """Maps an order model and its legs to structured CSV row dictionaries."""
-    override = _get_override_for_symbol(order.symbol)
-    symbol = override.get("target_symbol", order.symbol)
-    context = OrderExportContext(
-        trade_group_id=trade_group_id,
-        strategy_display_name=strategy_display_name,
-        ibkr_account_id=ibkr_account_id,
-        symbol=symbol,
-        override=override,
-    )
-
+    """Maps an Order and its legs to CSV row dicts using a pre-resolved export context."""
     rows: list[dict[str, object]] = []
     if order.entry:
         rows.append(
@@ -325,3 +313,24 @@ def map_order_to_csv_rows(
         )
 
     return rows
+
+
+def map_order_to_csv_rows(
+    trade: TradeData | dict[str, object],
+    order: Order,
+    trade_group_id: str,
+    strategy_display_name: str,
+    ibkr_account_id: str,
+) -> list[dict[str, object]]:
+    """Maps an order model and its legs to structured CSV row dictionaries."""
+    del trade
+    override = _get_override_for_symbol(order.symbol)
+    symbol = override.get("target_symbol", order.symbol)
+    context = OrderExportContext(
+        trade_group_id=trade_group_id,
+        strategy_display_name=strategy_display_name,
+        ibkr_account_id=ibkr_account_id,
+        symbol=symbol,
+        override=override,
+    )
+    return _map_order_with_context(order, context)

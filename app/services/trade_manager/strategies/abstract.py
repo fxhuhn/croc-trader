@@ -1,11 +1,10 @@
 import datetime
 import json
 import logging
-import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from decimal import Decimal
-from typing import Protocol, cast, final
+from decimal import ROUND_FLOOR, Decimal
+from typing import TYPE_CHECKING, Protocol, cast, final
 
 import pandas as pd
 
@@ -15,12 +14,30 @@ from ....models import Order, OrderLeg
 from ....tools.trading_calendar import (
     FRIDAY,
     THURSDAY,
+    get_next_trading_day,
     is_last_trading_day_of_week,
 )
 from ....types import ExitReason, OrderType, TimeInForce, TradeData, TradeStatus
 from ..types import TradeTransition
 
+if TYPE_CHECKING:
+    from ....tools.market_holidays import MarketHolidayChecker
+
 logger = logging.getLogger(__name__)
+
+
+def calculate_budget_position_quantity(
+    allocated_budget: Decimal,
+    entry_price: Decimal,
+) -> int:
+    """Calculates integer share quantity using strict Decimal floor rounding."""
+    if entry_price <= Decimal("0") or allocated_budget <= Decimal("0"):
+        return 0
+
+    raw_quantity = (allocated_budget / entry_price).quantize(
+        Decimal("1"), rounding=ROUND_FLOOR
+    )
+    return int(raw_quantity)
 
 
 @dataclass(frozen=True)
@@ -102,10 +119,15 @@ class BaseTradeStrategy(ABC):
         if quantity <= 0 or dataframe_history.empty:
             return None
 
-        last_date = pd.Timestamp(dataframe_history.iloc[-1]["date"])
-        next_day = last_date + pd.Timedelta(days=1)
+        last_date = pd.Timestamp(dataframe_history.iloc[-1]["date"]).date()
+        next_trading_day = pd.Timestamp(
+            get_next_trading_day(
+                last_date,
+                holiday_checker=cast("MarketHolidayChecker", holiday_checker),
+            )
+        )
 
-        if self._is_end_of_trading_week(next_day, holiday_checker):
+        if self._is_end_of_trading_week(next_trading_day, holiday_checker):
             return self._create_exit_order(
                 symbol=trade["symbol"],
                 quantity=quantity,
@@ -181,9 +203,9 @@ class BaseTradeStrategy(ABC):
     def _do_manage_active_trade(
         self,
         trade: TradeData,
-        current_candle: "pd.Series",
+        current_candle: pd.Series,
         date_string: str,
-        dataframe_history: "pd.DataFrame",
+        dataframe_history: pd.DataFrame,
         latest_leaders: set[str] | None = None,
     ) -> TradeTransition | None:
         """
@@ -214,15 +236,15 @@ class BaseTradeStrategy(ABC):
         Returns:
             Order | None: The generated order object or None.
         """
-        status = trade.get("status", "CREATED")
+        status = trade.get("status", TradeStatus.CREATED)
         if hasattr(status, "value"):
             status = status.value
 
-        if status == "CREATED":
+        if status == TradeStatus.CREATED:
             return self._generate_entry_order(
                 trade, dataframe_history, budget, created_symbols, reference_date
             )
-        elif status == "ACTIVE":
+        if status == TradeStatus.ACTIVE:
             return self._generate_exit_order(
                 trade, dataframe_history, budget, created_symbols, reference_date
             )
@@ -270,10 +292,27 @@ class BaseTradeStrategy(ABC):
 
     # --- Shared Logic & Helpers (DRY) ---
 
+    def _get_strategy_key(self) -> str:
+        """Returns the canonical string identifier of this strategy."""
+        name_value = getattr(self, "name", "")
+        return str(getattr(name_value, "value", name_value))
+
+    def _resolve_portfolio_fallbacks(self) -> tuple[float, float]:
+        """Resolves fallback (budget, risk_amount) from application portfolio settings."""
+        strategy_key = self._get_strategy_key()
+        return (
+            settings.app.portfolio.get_budget(strategy_key),
+            settings.app.portfolio.get_risk_amount(strategy_key),
+        )
+
     def _create_order(self, payload: OrderPayload) -> Order:
-        """Universal order factory helper to construct an Order object."""
+        """Universal order factory helper to construct an Order object deterministically."""
+        deterministic_id = (
+            payload.order_id
+            or f"{payload.symbol}_{self._get_strategy_key()}_{payload.mode}"
+        )
         return Order(
-            id=payload.order_id or str(uuid.uuid4()),
+            id=deterministic_id,
             symbol=payload.symbol,
             quantity=payload.quantity,
             mode=payload.mode,
@@ -289,7 +328,7 @@ class BaseTradeStrategy(ABC):
         options: OrderOptions | None = None,
     ) -> Order:
         """Generates a standard Buy Entry Order."""
-        opts = options or OrderOptions()
+        resolved_options = options or OrderOptions()
         return self._create_order(
             OrderPayload(
                 symbol=symbol,
@@ -297,13 +336,13 @@ class BaseTradeStrategy(ABC):
                 mode="Entry",
                 entry=OrderLeg(
                     action="BUY",
-                    type=opts.order_type,
+                    type=resolved_options.order_type,
                     price=entry_price,
                     quantity=quantity,
-                    time_in_force=opts.time_in_force,
+                    time_in_force=resolved_options.time_in_force,
                 ),
                 exits=[],
-                order_id=opts.order_id,
+                order_id=resolved_options.order_id,
             )
         )
 
@@ -315,7 +354,9 @@ class BaseTradeStrategy(ABC):
         options: OrderOptions | None = None,
     ) -> Order:
         """Generates a standard Sell Exit Order."""
-        opts = options or OrderOptions(order_type="MKT", time_in_force="OPG")
+        resolved_options = options or OrderOptions(
+            order_type="MKT", time_in_force="OPG"
+        )
         return self._create_order(
             OrderPayload(
                 symbol=symbol,
@@ -325,13 +366,13 @@ class BaseTradeStrategy(ABC):
                 exits=[
                     OrderLeg(
                         action="SELL",
-                        type=opts.order_type,
+                        type=resolved_options.order_type,
                         price=price if price is not None else Decimal("0.0"),
                         quantity=quantity,
-                        time_in_force=opts.time_in_force,
+                        time_in_force=resolved_options.time_in_force,
                     )
                 ],
-                order_id=opts.order_id,
+                order_id=resolved_options.order_id,
             )
         )
 
@@ -380,10 +421,10 @@ class BaseTradeStrategy(ABC):
         options: OrderOptions | None = None,
     ) -> Order | None:
         """Universal DRY helper to generate budget-allocated entry orders."""
-        opts = options or OrderOptions()
+        resolved_options = options or OrderOptions()
         entry_price = (
-            opts.price_override
-            if opts.price_override is not None
+            resolved_options.price_override
+            if resolved_options.price_override is not None
             else self._extract_entry_price(trade)
         )
         trade_budget = self._get_strategy_budget(trade, budget)
@@ -391,15 +432,18 @@ class BaseTradeStrategy(ABC):
         if entry_price <= 0 or trade_budget <= 0:
             return None
 
-        quantity = int(trade_budget / entry_price)
+        decimal_entry_price = Decimal(str(entry_price))
+        quantity = calculate_budget_position_quantity(
+            Decimal(str(trade_budget)), decimal_entry_price
+        )
         if quantity < 1:
             return None
 
         return self._create_entry_order(
             symbol=trade["symbol"],
             quantity=quantity,
-            entry_price=Decimal(str(entry_price)),
-            options=opts,
+            entry_price=decimal_entry_price,
+            options=resolved_options,
         )
 
     def _generate_standard_exit_order(
@@ -415,13 +459,15 @@ class BaseTradeStrategy(ABC):
 
         last_candle = dataframe_history.iloc[-1]
         close_price = float(last_candle["close"])
-        opts = options or OrderOptions(order_type="MKT", time_in_force="DAY")
+        resolved_options = options or OrderOptions(
+            order_type="MKT", time_in_force="DAY"
+        )
 
         return self._create_exit_order(
             symbol=trade["symbol"],
             quantity=quantity,
             price=Decimal(str(close_price)),
-            options=opts,
+            options=resolved_options,
         )
 
     @staticmethod
@@ -492,11 +538,39 @@ class BaseTradeStrategy(ABC):
         history_dates = pd.to_datetime(dataframe_history["date"])
         return len(dataframe_history[history_dates > signal_date])
 
+    def _count_trading_bars_since_entry(
+        self,
+        trade: TradeData,
+        dataframe_history: pd.DataFrame | None,
+        *,
+        inclusive: bool = True,
+    ) -> int:
+        """Counts trading bars in history from the trade's entry date.
+
+        Args:
+            trade: The trade data dictionary containing ``entry_date``.
+            dataframe_history: Historical price dataframe with a ``date`` column.
+            inclusive: If True, entry day counts as bar 1; if False, entry day counts as 0.
+
+        Returns:
+            int: Number of trading bars held.
+        """
+        entry_date_raw = trade.get("entry_date")
+        if not entry_date_raw or dataframe_history is None or dataframe_history.empty:
+            return 0
+        try:
+            entry_date = pd.Timestamp(str(entry_date_raw)).date()
+        except (ValueError, TypeError):
+            return 0
+        history_dates = pd.to_datetime(dataframe_history["date"]).dt.date
+        bars_from_entry = int((history_dates >= entry_date).sum())
+        return bars_from_entry if inclusive else max(0, bars_from_entry - 1)
+
     def _calculate_position_size(
         self, fill_price: float, stop_loss: float, risk_amount: float
     ) -> int:
         """
-        Calculates position size based on per-share risk.
+        Calculates position size based on per-share risk using Decimal floor rounding.
 
         Args:
             fill_price: The entry price.
@@ -506,10 +580,12 @@ class BaseTradeStrategy(ABC):
         Returns:
             int: Number of shares.
         """
-        if stop_loss <= 0 or fill_price == stop_loss:
+        if stop_loss <= 0 or fill_price == stop_loss or risk_amount <= 0:
             return 0
-        risk_per_share = abs(fill_price - stop_loss)
-        return int(risk_amount / risk_per_share)
+        risk_per_share = abs(Decimal(str(fill_price)) - Decimal(str(stop_loss)))
+        return calculate_budget_position_quantity(
+            Decimal(str(risk_amount)), risk_per_share
+        )
 
     def _resolve_position_size(
         self,
@@ -551,9 +627,27 @@ class BaseTradeStrategy(ABC):
                 or fallback_budget
             )
             if budget > 0:
-                return int(budget / fill_price)
+                return calculate_budget_position_quantity(
+                    Decimal(str(budget)), Decimal(str(fill_price))
+                )
 
         return 0
+
+    def _calculate_directional_pnl(
+        self,
+        trade: TradeData,
+        entry_price: float,
+        exit_price: float,
+        quantity: int,
+    ) -> Decimal:
+        """Calculates realized PnL in Decimal respecting long/short trade direction."""
+        decimal_entry_price = Decimal(str(entry_price))
+        decimal_exit_price = Decimal(str(exit_price))
+        decimal_quantity = Decimal(str(quantity))
+        direction = str(self._get_context_value(trade, "direction") or "long").lower()
+        if direction == "short":
+            return (decimal_entry_price - decimal_exit_price) * decimal_quantity
+        return (decimal_exit_price - decimal_entry_price) * decimal_quantity
 
     def _execute_activation(
         self,
@@ -564,12 +658,7 @@ class BaseTradeStrategy(ABC):
         extra_updates: dict[str, object] | None = None,
     ) -> TradeTransition:
         """Moves a trade from CREATED to ACTIVE status."""
-        strategy_key = getattr(
-            getattr(self, "name", ""), "value", str(getattr(self, "name", ""))
-        )
-
-        fallback_budget = settings.app.portfolio.get_budget(strategy_key)
-        fallback_risk = settings.app.portfolio.get_risk_amount(strategy_key)
+        fallback_budget, fallback_risk = self._resolve_portfolio_fallbacks()
 
         stop_loss = float(trade.get("current_stop_loss") or 0.0)
         size = self._resolve_position_size(
@@ -624,12 +713,7 @@ class BaseTradeStrategy(ABC):
         date_string: str,
     ) -> TradeTransition:
         """Handles Day 1 turnarounds: entry and stop hit on same day."""
-        strategy_key = getattr(
-            getattr(self, "name", ""), "value", str(getattr(self, "name", ""))
-        )
-
-        fallback_budget = settings.app.portfolio.get_budget(strategy_key)
-        fallback_risk = settings.app.portfolio.get_risk_amount(strategy_key)
+        fallback_budget, fallback_risk = self._resolve_portfolio_fallbacks()
 
         size = self._resolve_position_size(
             trade,
@@ -650,16 +734,9 @@ class BaseTradeStrategy(ABC):
                 message="ERROR: Zero Size",
             )
 
-        decimal_fill_price = Decimal(str(fill_price))
-        decimal_stop_loss = Decimal(str(stop_loss))
-        decimal_quantity = Decimal(str(int(size)))
-
-        direction = str(self._get_context_value(trade, "direction") or "long").lower()
-        if direction == "short":
-            pnl_chunk = (decimal_fill_price - decimal_stop_loss) * decimal_quantity
-        else:
-            pnl_chunk = (decimal_stop_loss - decimal_fill_price) * decimal_quantity
-
+        pnl_chunk = self._calculate_directional_pnl(
+            trade, fill_price, stop_loss, int(size)
+        )
         profit_and_loss = float(pnl_chunk)
 
         return TradeTransition(
@@ -668,7 +745,7 @@ class BaseTradeStrategy(ABC):
                 "entry_date": date_string,
                 "entry_price": fill_price,
                 "initial_size": size,
-                "current_size": size,
+                "current_size": 0,
                 "exit_date": date_string,
                 "exit_price": stop_loss,
                 "exit_reason": ExitReason.STOP_LOSS,
@@ -690,17 +767,10 @@ class BaseTradeStrategy(ABC):
     ) -> TradeTransition:
         """Closes a trade and calculates final PnL."""
         entry_price = float(trade.get("entry_price") or 0.0)
-        current_size = float(trade.get("current_size") or 0.0)
-        decimal_entry_price = Decimal(str(entry_price))
-        decimal_exit_price = Decimal(str(exit_price))
-        decimal_quantity = Decimal(str(int(current_size)))
-
-        direction = str(self._get_context_value(trade, "direction") or "long").lower()
-        if direction == "short":
-            pnl_chunk = (decimal_entry_price - decimal_exit_price) * decimal_quantity
-        else:
-            pnl_chunk = (decimal_exit_price - decimal_entry_price) * decimal_quantity
-
+        current_size = int(float(trade.get("current_size") or 0.0))
+        pnl_chunk = self._calculate_directional_pnl(
+            trade, entry_price, exit_price, current_size
+        )
         total_pnl = float(Decimal(str(trade.get("realized_pnl") or "0.0")) + pnl_chunk)
 
         return TradeTransition(
@@ -716,6 +786,24 @@ class BaseTradeStrategy(ABC):
             message=f"{reason} @ {exit_price:.2f} (PnL: {total_pnl:.2f})",
         )
 
+    @staticmethod
+    def _build_invalidation_transition(
+        date_string: str,
+        reason: str,
+        message: str | None = None,
+    ) -> TradeTransition:
+        """Builds a unified terminal INVALIDATED transition for unactivated setups."""
+        return TradeTransition(
+            updates={
+                "status": TradeStatus.INVALIDATED,
+                "exit_reason": ExitReason.INVALIDATED,
+                "exit_date": date_string,
+                "realized_pnl": 0.0,
+            },
+            reason=reason,
+            message=message if message is not None else reason,
+        )
+
     def _invalidate_trade(
         self,
         trade: TradeData,
@@ -723,43 +811,18 @@ class BaseTradeStrategy(ABC):
         stop_loss: float,
         date_string: str,
     ) -> TradeTransition:
-        """Invalidates a setup before entry.
-
-        Args:
-            trade: The trade.
-            low_price: The low of the day.
-            stop_loss: The stop loss level.
-            date_string: The date.
-
-        Returns:
-            TradeTransition: Computed state updates.
-        """
+        """Invalidates a setup before entry."""
+        del trade
         outcome_reason = (
             f"SETUP INVALIDATED: Low {low_price:.2f} <= Stop {stop_loss:.2f}"
         )
-        return TradeTransition(
-            updates={
-                "status": TradeStatus.INVALIDATED,
-                "exit_reason": ExitReason.INVALIDATED,
-                "exit_date": date_string,
-                "realized_pnl": 0.0,
-            },
-            reason=outcome_reason,
-            message=outcome_reason,
-        )
+        return self._build_invalidation_transition(date_string, outcome_reason)
 
     def _expire_trade(self, trade: TradeData, date_string: str) -> TradeTransition:
-        """Signals expiration when entry isn't hit within time limit.
-
-        Unified transition to TradeStatus.INVALIDATED / ExitReason.INVALIDATED.
-        """
-        return TradeTransition(
-            updates={
-                "status": TradeStatus.INVALIDATED,
-                "exit_reason": ExitReason.INVALIDATED,
-                "exit_date": date_string,
-                "realized_pnl": 0.0,
-            },
+        """Signals expiration when entry isn't hit within time limit."""
+        del trade
+        return self._build_invalidation_transition(
+            date_string,
             reason="EXPIRED (Time Limit Exceeded)",
             message="EXPIRED",
         )
@@ -770,31 +833,13 @@ class BaseTradeStrategy(ABC):
         date_string: str,
         reason: str,
     ) -> TradeTransition:
-        """Rejects a setup that never became active (e.g. missed entry window).
-
-        Args:
-            trade: The trade data.
-            date_string: Current date.
-            reason: Detailed reason for rejection.
-
-        Returns:
-            TradeTransition: Computed state updates.
-        """
-        return TradeTransition(
-            updates={
-                "status": TradeStatus.INVALIDATED,
-                "exit_reason": ExitReason.INVALIDATED,
-                "exit_date": date_string,
-                "realized_pnl": 0.0,
-            },
-            reason=f"REJECTED: {reason}",
-            message=f"REJECTED: {reason}",
-        )
+        """Rejects a setup that never became active (e.g. missed entry window)."""
+        del trade
+        return self._build_invalidation_transition(date_string, f"REJECTED: {reason}")
 
     def _get_strategy_budget(
         self, trade: TradeData, override_budget: float = 0.0
     ) -> float:
         """Centralized DRY helper to resolve budget for the strategy."""
-        strategy_key = getattr(self.name, "value", str(self.name))
-        config_budget = settings.app.portfolio.get_budget(strategy_key)
+        config_budget, _ = self._resolve_portfolio_fallbacks()
         return float(trade.get("budget") or override_budget or config_budget)

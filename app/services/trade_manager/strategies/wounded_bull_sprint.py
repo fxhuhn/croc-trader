@@ -14,7 +14,7 @@ Execution Rules:
 
 import datetime
 import logging
-from decimal import ROUND_FLOOR, Decimal
+from decimal import Decimal
 from typing import final, override
 
 import pandas as pd
@@ -29,7 +29,11 @@ from ...screener.strategies.wounded_bull_sprint import (
     normalize_trading_date,
 )
 from ..types import TradeTransition
-from .abstract import BaseTradeStrategy, OrderOptions
+from .abstract import (
+    BaseTradeStrategy,
+    OrderOptions,
+    calculate_budget_position_quantity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +91,7 @@ def calculate_wbs_position_quantity(
     entry_price: Decimal,
 ) -> int:
     """Calculates integer share quantity using strict Decimal floor rounding."""
-    if entry_price <= Decimal("0") or allocated_budget <= Decimal("0"):
-        return 0
-
-    raw_quantity = (allocated_budget / entry_price).quantize(
-        Decimal("1"), rounding=ROUND_FLOOR
-    )
-    return int(raw_quantity)
+    return calculate_budget_position_quantity(allocated_budget, entry_price)
 
 
 @final
@@ -110,12 +108,15 @@ class WoundedBullSprintTradeStrategy(BaseTradeStrategy):
         max_holding_bars: int = DEFAULT_MAX_HOLDING_BARS,
         holiday_checker: MarketHolidayChecker | None = None,
         max_positions: int = DEFAULT_MAX_POSITIONS,
+        *,
+        symbol_filter: SymbolFilter | None = None,
     ) -> None:
         """Initializes Wounded Bull Sprint trade manager strategy."""
         super().__init__()
         self.max_holding_bars = max_holding_bars
         self.holiday_checker = holiday_checker or MarketHolidayChecker()
         self.max_positions = max_positions
+        self._symbol_filter = symbol_filter or SymbolFilter()
 
     def _get_entry_date(self, trade: TradeData) -> datetime.date | None:
         """Resolves entry date as a datetime.date object."""
@@ -189,7 +190,7 @@ class WoundedBullSprintTradeStrategy(BaseTradeStrategy):
 
         symbol = str(trade.get("symbol", "")).upper().strip()
         normalized_active = {s.upper().strip() for s in active_symbols}
-        related_symbols = SymbolFilter().get_related_symbols(symbol)
+        related_symbols = self._symbol_filter.get_related_symbols(symbol)
         if related_symbols & normalized_active:
             return self._reject_setup(trade, date_string, "Position already active")
         if len(normalized_active) >= self.max_positions:

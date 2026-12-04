@@ -11,8 +11,7 @@ Execution Rules:
      otherwise ExitReason.TIME_STOP).
 """
 
-import logging
-from decimal import ROUND_FLOOR, Decimal
+from decimal import Decimal
 from typing import final, override
 
 import pandas as pd
@@ -24,9 +23,11 @@ from ....tools.trading_calendar import get_last_completed_trading_day
 from ....types import TradeData
 from ...screener.strategies.tgim import TGIMConfiguration
 from ..types import TradeTransition
-from .abstract import BaseTradeStrategy, OrderOptions
-
-logger = logging.getLogger(__name__)
+from .abstract import (
+    BaseTradeStrategy,
+    OrderOptions,
+    calculate_budget_position_quantity,
+)
 
 MAX_TGIM_HOLDING_BARS: int = 2
 
@@ -59,13 +60,7 @@ def calculate_tgim_position_quantity(
     entry_price: Decimal,
 ) -> int:
     """Calculates integer share quantity using strict Decimal floor rounding."""
-    if entry_price <= Decimal("0") or allocated_budget <= Decimal("0"):
-        return 0
-
-    raw_quantity = (allocated_budget / entry_price).quantize(
-        Decimal("1"), rounding=ROUND_FLOOR
-    )
-    return int(raw_quantity)
+    return calculate_budget_position_quantity(allocated_budget, entry_price)
 
 
 @final
@@ -136,18 +131,9 @@ class TGIMTradeStrategy(BaseTradeStrategy):
         dataframe_history: pd.DataFrame | None,
     ) -> int:
         """Calculates number of trading bars held since entry date."""
-        entry_date_string = trade.get("entry_date")
-        if (
-            not entry_date_string
-            or dataframe_history is None
-            or dataframe_history.empty
-        ):
-            return 0
-
-        entry_date = pd.Timestamp(entry_date_string).date()
-        dates = pd.to_datetime(dataframe_history["date"]).dt.date
-        history_from_entry = dataframe_history[dates >= entry_date]
-        return max(0, len(history_from_entry) - 1)
+        return self._count_trading_bars_since_entry(
+            trade, dataframe_history, inclusive=False
+        )
 
     def _get_upcoming_execution_bar(
         self,
@@ -323,26 +309,18 @@ class TGIMTradeStrategy(BaseTradeStrategy):
         - Bar 1 (Tuesday): Exit if Close > Monday Close (ExitReason.TAKE_PROFIT).
         - Bar 2 (Wednesday): Exit if Close > Tuesday Close (ExitReason.TAKE_PROFIT) OR Time Exit (ExitReason.TIME_STOP).
         """
-        entry_date_string = trade.get("entry_date")
-        if not entry_date_string or dataframe_history.empty:
-            return None
-
-        entry_date = pd.Timestamp(entry_date_string).date()
-        dates = pd.to_datetime(dataframe_history["date"]).dt.date
-        history_from_entry = dataframe_history[dates >= entry_date]
-
-        bars_held = len(history_from_entry) - 1
+        bars_held = self._calculate_bars_held(trade, dataframe_history)
         if bars_held < 1:
             return None
 
         current_close = Decimal(str(current_candle["close"]))
-        prev_candle = dataframe_history.iloc[-2]
-        prev_close = Decimal(str(prev_candle["close"]))
+        previous_candle = dataframe_history.iloc[-2]
+        previous_close = Decimal(str(previous_candle["close"]))
 
         exit_reason = evaluate_tgim_exit(
             bars_held=bars_held,
             current_close=current_close,
-            previous_close=prev_close,
+            previous_close=previous_close,
             max_holding_bars=self.configuration.max_holding_bars,
         )
 

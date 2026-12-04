@@ -1,4 +1,3 @@
-import logging
 from decimal import Decimal
 from typing import final, override
 
@@ -11,8 +10,6 @@ from ....types import TradeData
 from ...screener.strategies.dip_buyer import DipBuyerConfiguration
 from ..types import TradeTransition
 from .abstract import BaseTradeStrategy, OrderPayload
-
-logger = logging.getLogger(__name__)
 
 
 @final
@@ -95,9 +92,7 @@ class DipBuyerStrategy(BaseTradeStrategy):
 
         # 2. Execution (with Gap Down benefit)
         open_price = float(candle["open"])
-        fill_price = (
-            min(open_price, limit_price) if open_price < limit_price else limit_price
-        )
+        fill_price = min(open_price, limit_price)
 
         extra_updates: dict[str, object] = {}
         atr_value = self._resolve_entry_atr(trade, dataframe_history)
@@ -193,12 +188,9 @@ class DipBuyerStrategy(BaseTradeStrategy):
                     trade, close_price, ExitReason.LOC_HIT, date_string
                 )
 
-        entry_date_str = trade.get("entry_date")
         if entry_date_str:
-            # Count trading days since entry
-            # User Request: Close AT the 8th trading day
-            trading_days_held = len(
-                dataframe_history[dataframe_history["date"] >= entry_date_str]
+            trading_days_held = self._count_trading_bars_since_entry(
+                trade, dataframe_history, inclusive=True
             )
             if trading_days_held >= self.configuration.time_stop_days:
                 close_price = float(current_candle["close"])
@@ -251,6 +243,16 @@ class DipBuyerStrategy(BaseTradeStrategy):
         previous_day_high = float(previous_candle["high"])
         return round(previous_day_high + 0.01, 2)
 
+    def _resolve_threshold_loc(
+        self, trade: TradeData, dataframe_history: pd.DataFrame
+    ) -> float | None:
+        """Resolves LOC exit threshold from signal_context or falls back to previous high."""
+        context = self._get_full_context(trade)
+        threshold_loc = context.get("threshold_loc")
+        if threshold_loc is None:
+            return self._calculate_threshold_loc(dataframe_history)
+        return float(str(threshold_loc))
+
     @override
     def _generate_entry_order(
         self,
@@ -276,10 +278,7 @@ class DipBuyerStrategy(BaseTradeStrategy):
         )
 
         exits = []
-        context = self._get_full_context(trade)
-        threshold_loc = context.get("threshold_loc")
-        if threshold_loc is None:
-            threshold_loc = self._calculate_threshold_loc(dataframe_history)
+        threshold_loc = self._resolve_threshold_loc(trade, dataframe_history)
         exit_price = threshold_loc if threshold_loc else trade.get("current_target")
         if exit_price is not None:
             exit_value = float(str(exit_price))
@@ -319,9 +318,8 @@ class DipBuyerStrategy(BaseTradeStrategy):
         if quantity <= 0:
             return None
         symbol = trade.get("symbol", "UNKNOWN")
-        exits = []
+        exits: list[OrderLeg] = []
 
-        # 1. Take Profit Exit Order
         target_price = float(trade.get("current_target") or 0.0)
         if target_price > 0:
             exits.append(
@@ -334,17 +332,10 @@ class DipBuyerStrategy(BaseTradeStrategy):
                 )
             )
 
-        # 2. Limit On Close (LOC) or Market On Close (MOC) exit
-        entry_date_str = trade.get("entry_date")
-        is_time_stop = False
-        if entry_date_str:
-            trading_days_held = len(
-                dataframe_history[dataframe_history["date"] >= entry_date_str]
-            )
-            if trading_days_held >= self.configuration.time_stop_days - 1:
-                is_time_stop = True
-
-        if is_time_stop:
+        trading_days_held = self._count_trading_bars_since_entry(
+            trade, dataframe_history, inclusive=True
+        )
+        if trading_days_held >= self.configuration.time_stop_days - 1:
             exits.append(
                 OrderLeg(
                     action="SELL",
@@ -355,22 +346,17 @@ class DipBuyerStrategy(BaseTradeStrategy):
                 )
             )
         else:
-            context = self._get_full_context(trade)
-            threshold_loc = context.get("threshold_loc")
-            if threshold_loc is None:
-                threshold_loc = self._calculate_threshold_loc(dataframe_history)
-            if threshold_loc is not None:
-                threshold_value = float(str(threshold_loc))
-                if threshold_value > 0:
-                    exits.append(
-                        OrderLeg(
-                            action="SELL",
-                            type="LOC",
-                            price=Decimal(str(threshold_value)),
-                            quantity=quantity,
-                            time_in_force="DAY",
-                        )
+            threshold_loc = self._resolve_threshold_loc(trade, dataframe_history)
+            if threshold_loc is not None and threshold_loc > 0:
+                exits.append(
+                    OrderLeg(
+                        action="SELL",
+                        type="LOC",
+                        price=Decimal(str(threshold_loc)),
+                        quantity=quantity,
+                        time_in_force="DAY",
                     )
+                )
 
         if not exits:
             return None

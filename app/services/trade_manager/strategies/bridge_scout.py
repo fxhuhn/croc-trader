@@ -49,6 +49,25 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
         self.configuration = configuration or BridgeScoutConfiguration()
         self.holiday_checker = holiday_checker or MarketHolidayChecker()
 
+    def _resolve_threshold_price(self, trade: TradeData) -> float:
+        """Resolves Bridge Scout LOC threshold price from context or fallback entry_price."""
+        threshold_price = self._extract_entry_price(trade)
+        required_close_value = self._get_context_value(trade, "req_close_rsi40")
+        if required_close_value is None:
+            return threshold_price
+        try:
+            parsed_threshold = float(required_close_value)
+            if parsed_threshold > 0:
+                return parsed_threshold
+        except (ValueError, TypeError) as parse_error:
+            logger.warning(
+                "Invalid req_close_rsi40 '%s' for trade %s: %s",
+                required_close_value,
+                trade.get("id"),
+                parse_error,
+            )
+        return threshold_price
+
     @override
     def _generate_entry_order(
         self,
@@ -59,16 +78,7 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
         reference_date: str | None = None,
     ) -> Order | None:
         """Generates LOC entry order for CREATED trades with threshold price."""
-        threshold_price = self._extract_entry_price(trade)
-        req_close_val = self._get_context_value(trade, "req_close_rsi40")
-        if req_close_val is not None:
-            try:
-                parsed_threshold = float(req_close_val)
-                if parsed_threshold > 0:
-                    threshold_price = parsed_threshold
-            except (ValueError, TypeError):
-                pass
-
+        threshold_price = self._resolve_threshold_price(trade)
         if threshold_price <= 0:
             return None
 
@@ -156,9 +166,8 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
 
         Invalidates setup if entry window is missed or condition fails.
         """
-        raw_entry_price = trade.get("entry_price") or 0.0
-        threshold_price = float(raw_entry_price)
-        if threshold_price <= 0.0:
+        raw_entry_price = self._extract_entry_price(trade)
+        if raw_entry_price <= 0.0:
             return None
 
         current_close = float(candle["close"])
@@ -166,13 +175,7 @@ class BridgeScoutTradeStrategy(BaseTradeStrategy):
         date_string = candle_date.strftime("%Y-%m-%d")
 
         setup_date = self._get_setup_date(trade)
-
-        req_close_val = self._get_context_value(trade, "req_close_rsi40")
-        if req_close_val is not None:
-            try:
-                threshold_price = float(req_close_val)
-            except (ValueError, TypeError):
-                pass
+        threshold_price = self._resolve_threshold_price(trade)
 
         if setup_date:
             if candle_date < setup_date:

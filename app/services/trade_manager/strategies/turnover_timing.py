@@ -61,19 +61,23 @@ def calculate_consecutive_green_candles(
         return 1 if initial_setup_candle_green else 0
 
     candles = dataframe_history
+    start_date_obj: datetime.date | None = None
     if start_date is not None:
         try:
-            start_date_val = pd.Timestamp(start_date).date()
+            start_date_obj = pd.Timestamp(start_date).date()
             dates = pd.to_datetime(candles["date"]).dt.date
-            filtered_candles = candles[dates >= start_date_val]
+            filtered_candles = candles[dates >= start_date_obj]
             if not filtered_candles.empty:
                 candles = filtered_candles
-        except (ValueError, TypeError):
-            pass
+        except (ValueError, TypeError) as parse_error:
+            logger.warning(
+                "Invalid start_date '%s' in green candle calculation: %s",
+                start_date,
+                parse_error,
+            )
 
     count = 0
     first_date = pd.Timestamp(candles.iloc[0]["date"]).date()
-    start_date_obj = pd.Timestamp(start_date).date() if start_date is not None else None
 
     # If the history slice starts strictly after start_date, seed with setup candle flag
     if start_date_obj and first_date > start_date_obj and initial_setup_candle_green:
@@ -271,9 +275,7 @@ class TurnoverTimingStrategy(BaseTradeStrategy):
             # Day 1 finished and price was never below limit -> Expire immediately!
             return self._expire_trade(trade, current_date)
 
-        fill_price = (
-            min(open_price, limit_price) if open_price < limit_price else limit_price
-        )
+        fill_price = min(open_price, limit_price)
 
         if fill_price <= 0:
             return None
@@ -323,9 +325,9 @@ class TurnoverTimingStrategy(BaseTradeStrategy):
 
         # 1. Signal-Specific Exit (Green Candles sequence)
         # Rule: If count prior to current candle >= 2, exit at current candle OPEN (Next Open Rule).
-        history_prior = dataframe_history[
-            dataframe_history["date"] < current_candle["date"]
-        ]
+        current_date_obj = pd.Timestamp(current_candle["date"]).date()
+        all_history_dates = pd.to_datetime(dataframe_history["date"]).dt.date
+        history_prior = dataframe_history[all_history_dates < current_date_obj]
         setup_date = self._get_signal_date(trade)
         setup_was_green = bool(context.get("setup_candle_green", False))
 
@@ -335,23 +337,19 @@ class TurnoverTimingStrategy(BaseTradeStrategy):
             has_setup_in_history = (
                 setup_date_obj is not None and (dates <= setup_date_obj).any()
             )
-
-            if has_setup_in_history:
-                green_candle_count = calculate_consecutive_green_candles(
-                    dataframe_history=history_prior,
-                    start_date=setup_date,
-                    initial_setup_candle_green=setup_was_green,
-                )
-            else:
-                calculated_count = calculate_consecutive_green_candles(
-                    dataframe_history=history_prior,
-                    start_date=setup_date,
-                    initial_setup_candle_green=setup_was_green,
-                )
-                green_candle_count = max(
+            calculated_count = calculate_consecutive_green_candles(
+                dataframe_history=history_prior,
+                start_date=setup_date,
+                initial_setup_candle_green=setup_was_green,
+            )
+            green_candle_count = (
+                calculated_count
+                if has_setup_in_history
+                else max(
                     calculated_count,
                     int(str(context.get("green_candle_count") or 0)),
                 )
+            )
         else:
             green_candle_count = int(str(context.get("green_candle_count") or 0))
 

@@ -10,7 +10,11 @@ from ....models import Order
 from ....types import TradeData
 from ...screener.strategies.ndx_momentum import NDXMomentumConfiguration
 from ..types import TradeTransition
-from .abstract import BaseTradeStrategy, OrderOptions
+from .abstract import (
+    BaseTradeStrategy,
+    OrderOptions,
+    calculate_budget_position_quantity,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -311,7 +315,9 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
         if last_closing_price <= 0:
             return None
 
-        shares_quantity = int(trade_budget / last_closing_price)
+        shares_quantity = calculate_budget_position_quantity(
+            Decimal(str(trade_budget)), Decimal(str(last_closing_price))
+        )
         if shares_quantity <= 0:
             return None
 

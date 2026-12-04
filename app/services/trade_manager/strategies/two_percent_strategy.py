@@ -1,14 +1,13 @@
-import logging
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import final, override
+from typing import cast, final, override
 
 import pandas as pd
 
 from ....const import ExitReason, Strategies
 from ....models import Order, OrderLeg
 from ....tools.market_holidays import MarketHolidayChecker
-from ....tools.trading_calendar import SATURDAY
+from ....tools.trading_calendar import SATURDAY, get_next_trading_day
 from ....types import TradeData
 from ...screener.strategies.two_percent_strategy import TwoPercentConfiguration
 from ..types import TradeTransition
@@ -18,8 +17,6 @@ from .abstract import (
     OrderOptions,
     OrderPayload,
 )
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -114,10 +111,13 @@ class TwoPercentStrategy(BaseTradeStrategy):
         if not entry_date_str:
             return None
 
-        last_date = pd.Timestamp(dataframe_history.iloc[-1]["date"])
-        next_day = last_date + pd.Timedelta(days=1)
-        entry_date = pd.Timestamp(entry_date_str)
-        if next_day.date() <= entry_date.date():
+        last_date = pd.Timestamp(dataframe_history.iloc[-1]["date"]).date()
+        next_trading_day = get_next_trading_day(
+            last_date,
+            holiday_checker=cast(MarketHolidayChecker, self.holiday_checker),
+        )
+        entry_date = pd.Timestamp(entry_date_str).date()
+        if next_trading_day <= entry_date:
             return None
 
         entry_price = float(trade.get("entry_price") or 0.0)
@@ -275,26 +275,21 @@ class TwoPercentStrategy(BaseTradeStrategy):
         reasons: LimitEntryReasons,
     ) -> TradeTransition | None:
         """Consolidated DRY helper to evaluate limit entry fill conditions."""
+        fill_price: float | None = None
+        fill_reason: str = ""
         if context.open_price < context.limit_price:
-            target_price = float(
-                self._calculate_target_price(Decimal(str(context.open_price)))
-            )
-            return self._execute_activation(
-                context.trade,
-                context.open_price,
-                reasons.gap_reason,
-                context.date_string,
-                extra_updates={"current_target": target_price},
-            )
+            fill_price = context.open_price
+            fill_reason = reasons.gap_reason
+        elif context.low_price <= context.limit_price:
+            fill_price = context.limit_price
+            fill_reason = reasons.limit_reason
 
-        if context.low_price <= context.limit_price:
-            target_price = float(
-                self._calculate_target_price(Decimal(str(context.limit_price)))
-            )
+        if fill_price is not None:
+            target_price = float(self._calculate_target_price(Decimal(str(fill_price))))
             return self._execute_activation(
                 context.trade,
-                context.limit_price,
-                reasons.limit_reason,
+                fill_price,
+                fill_reason,
                 context.date_string,
                 extra_updates={"current_target": target_price},
             )
@@ -341,16 +336,19 @@ class TwoPercentStrategy(BaseTradeStrategy):
             current_date_timestamp.date() - entry_date_timestamp.date()
         ).days
 
-        if total_days_since_entry >= 1:
-            if high_price >= target_exit_price:
-                # Benefit from gap ups above target
-                exit_execution_price = max(open_price, target_exit_price)
-                return self._close_trade(
-                    trade,
-                    exit_execution_price,
-                    ExitReason.TARGET_HIT,
-                    date_string,
-                )
+        if (
+            total_days_since_entry >= 1
+            and target_exit_price > 0
+            and high_price >= target_exit_price
+        ):
+            # Benefit from gap ups above target
+            exit_execution_price = max(open_price, target_exit_price)
+            return self._close_trade(
+                trade,
+                exit_execution_price,
+                ExitReason.TARGET_HIT,
+                date_string,
+            )
 
         # 2. Time Stop (Friday Close or Thursday if Friday is a holiday)
         if self._is_end_of_trading_week(current_date_timestamp, self.holiday_checker):
