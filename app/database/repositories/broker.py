@@ -6,6 +6,7 @@ executions, and settlements, mapping rows to structured TypedDict records.
 
 import logging
 import sqlite3
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any, NotRequired, TypedDict, cast, override
 
@@ -226,6 +227,77 @@ class BrokerRepository(BaseRepository):
         """  # nosec B608
         rows = self.fetch_all(query_string, query_params)
         return cast(list[ExecutionRecord], [dict(row) for row in rows])
+
+    def get_executions_for_trade_groups(
+        self, trade_group_identifiers: Sequence[str]
+    ) -> dict[str, list[ExecutionRecord]]:
+        """Batch-retrieves executions grouped by trade_group_id in a single query.
+
+        Args:
+            trade_group_identifiers: Sequence of trade group identifiers.
+
+        Returns:
+            dict[str, list[ExecutionRecord]]: Mapping from trade_group_id to executions.
+        """
+        unique_identifiers = [
+            identifier
+            for identifier in dict.fromkeys(trade_group_identifiers)
+            if identifier
+        ]
+        if not unique_identifiers:
+            return {}
+
+        placeholders = ",".join("?" for _ in unique_identifiers)
+        query_string = f"""
+            SELECT e.*, o.trade_group_id, o.strategy_name, o.action, o.symbol,
+                   o.bracket_role, o.order_type, o.target_price
+            FROM executions e
+            JOIN orders o ON e.order_id = o.order_id
+            WHERE o.trade_group_id IN ({placeholders})
+            ORDER BY e.executed_at ASC
+        """  # nosec B608
+        rows = self.fetch_all(query_string, tuple(unique_identifiers))
+        grouped: dict[str, list[ExecutionRecord]] = {
+            identifier: [] for identifier in unique_identifiers
+        }
+        for row in rows:
+            row_dict = dict(row)
+            group_key = str(row_dict.get("trade_group_id") or "")
+            if group_key in grouped:
+                grouped[group_key].append(cast(ExecutionRecord, row_dict))
+        return grouped
+
+    def get_latest_strategy_for_symbols(self, symbols: Sequence[str]) -> dict[str, str]:
+        """Batch-resolves the most recent non-excluded strategy_name per symbol.
+
+        Args:
+            symbols: Sequence of equity/futures symbols.
+
+        Returns:
+            dict[str, str]: Mapping from symbol to latest strategy_name.
+        """
+        unique_symbols = [symbol for symbol in dict.fromkeys(symbols) if symbol]
+        if not unique_symbols:
+            return {}
+
+        symbol_placeholders = ",".join("?" for _ in unique_symbols)
+        excluded_placeholders = ",".join("?" for _ in EXCLUDED_STRATEGIES)
+        query_string = f"""
+            SELECT o.symbol, o.strategy_name
+            FROM executions e
+            JOIN orders o ON e.order_id = o.order_id
+            WHERE o.symbol IN ({symbol_placeholders})
+              AND o.strategy_name NOT IN ({excluded_placeholders})
+            ORDER BY e.executed_at DESC
+        """  # nosec B608
+        params = (*unique_symbols, *EXCLUDED_STRATEGIES)
+        rows = self.fetch_all(query_string, params)
+        latest_by_symbol: dict[str, str] = {}
+        for row in rows:
+            symbol_key = str(row["symbol"])
+            if symbol_key not in latest_by_symbol and row["strategy_name"]:
+                latest_by_symbol[symbol_key] = str(row["strategy_name"])
+        return latest_by_symbol
 
     def get_settlements(self) -> list[SettlementRecord]:
         """Retrieves closed trade settlements.

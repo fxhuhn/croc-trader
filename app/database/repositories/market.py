@@ -207,6 +207,48 @@ class MarketRepository(BaseRepository):
         raw_price = self.fetch_value(sql_query, (symbol,))
         return float(raw_price) if raw_price is not None else None
 
+    def get_latest_prices_batch(self, symbols: Sequence[str]) -> dict[str, float]:
+        """Batch-fetches the most recent daily closing price for multiple symbols.
+
+        Args:
+            symbols: Sequence of ticker symbols.
+
+        Returns:
+            dict[str, float]: Mapping from symbol to latest daily close price.
+        """
+        unique_symbols = [symbol for symbol in dict.fromkeys(symbols) if symbol]
+        if not unique_symbols:
+            return {}
+
+        placeholders = ",".join("?" for _ in unique_symbols)
+        sql_query = f"""
+            WITH provider_ranked AS (
+                SELECT symbol, date, close,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY symbol, date
+                           ORDER BY {PROVIDER_RANK_ORDER}
+                       ) AS provider_rank
+                FROM market_prices
+                WHERE symbol IN ({placeholders}) AND timeframe = '1D'
+            ),
+            latest_ranked AS (
+                SELECT symbol, close,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY symbol
+                           ORDER BY date DESC
+                       ) AS date_rank
+                FROM provider_ranked
+                WHERE provider_rank = 1
+            )
+            SELECT symbol, close FROM latest_ranked WHERE date_rank = 1
+        """  # nosec B608
+        rows = self.fetch_all(sql_query, tuple(unique_symbols))
+        return {
+            str(row["symbol"]): float(row["close"])
+            for row in rows
+            if row["close"] is not None
+        }
+
     def get_trading_days_count(
         self,
         symbol: str,
