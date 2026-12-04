@@ -14,6 +14,7 @@ Covers:
    - Time-Shift Invariance across EOD historical series
 """
 
+from decimal import ROUND_FLOOR, Decimal
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -347,7 +348,11 @@ def test_hypothesis_bounce_bandit_order_sizing(
     }
 
     order = strategy._generate_entry_order(trade, pd.DataFrame(), budget=budget)
-    expected_qty = int(budget / entry_price)
+    expected_qty = int(
+        (Decimal(str(budget)) / Decimal(str(entry_price))).quantize(
+            Decimal("1"), rounding=ROUND_FLOOR
+        )
+    )
 
     if expected_qty >= 1:
         assert order is not None

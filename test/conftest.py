@@ -62,6 +62,9 @@ def wrap_strategy_methods():
     ]
 
     for cls in strategies:
+        if cls.__dict__.get("_conftest_wrapped"):
+            continue
+
         # Wrap check_entry
         original_check_entry = cls.check_entry
 
@@ -267,6 +270,7 @@ def wrap_strategy_methods():
             return wrapped
 
         cls.generate_orders = make_wrapped_generate_orders(original_generate_orders)
+        cls._conftest_wrapped = True
 
 
 wrap_strategy_methods()
