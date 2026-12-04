@@ -57,18 +57,31 @@ def _calculate_chart_date_range(
     return start_date, end_date
 
 
+def _format_iso_date(value: object) -> str:
+    """Formats a date-like object into an ISO YYYY-MM-DD string."""
+    if hasattr(value, "strftime"):
+        return str(value.strftime("%Y-%m-%d"))
+    return str(value)[:10]
+
+
+def _figure_to_html(figure: go.Figure) -> str:
+    """Serializes a Plotly Figure into an embeddable HTML fragment."""
+    return str(
+        figure.to_html(
+            full_html=False,
+            include_plotlyjs="cdn",
+            config={"displayModeBar": False},
+        )
+    )
+
+
 def _build_chart_candles(dataframe: pd.DataFrame) -> list[TradeCandleRecord]:
     """Builds clean typed candle dictionaries from a price DataFrame."""
     candles: list[TradeCandleRecord] = []
     for row in dataframe.itertuples():
-        time_val = (
-            row.date.strftime("%Y-%m-%d")
-            if hasattr(row.date, "strftime")
-            else str(row.date)[:10]
-        )
         candles.append(
             TradeCandleRecord(
-                time=time_val,
+                time=_format_iso_date(row.date),
                 open=round(float(row.open), 2),
                 high=round(float(row.high), 2),
                 low=round(float(row.low), 2),
@@ -133,10 +146,7 @@ def build_trade_chart_context(
     exit_str = str(exit_raw)[:10] if exit_raw else None
 
     available_dates: list[str] = [
-        row_date.strftime("%Y-%m-%d")
-        if hasattr(row_date, "strftime")
-        else str(row_date)[:10]
-        for row_date in filtered["date"]
+        _format_iso_date(row_date) for row_date in filtered["date"]
     ]
     snapped_entry = (
         _snap_to_trading_day(entry_str, available_dates) if entry_str else None
@@ -199,13 +209,7 @@ def render_sparkline(dates: list[str], prices: list[float], is_positive: bool) -
         height=50,
         width=120,
     )
-    return str(
-        figure.to_html(
-            full_html=False,
-            include_plotlyjs="cdn",
-            config={"displayModeBar": False},
-        )
-    )
+    return _figure_to_html(figure)
 
 
 def render_donut_chart(
@@ -232,10 +236,4 @@ def render_donut_chart(
         showlegend=False,
         height=200,
     )
-    return str(
-        figure.to_html(
-            full_html=False,
-            include_plotlyjs="cdn",
-            config={"displayModeBar": False},
-        )
-    )
+    return _figure_to_html(figure)

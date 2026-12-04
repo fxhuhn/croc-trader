@@ -48,22 +48,22 @@ def calculate_closed_trades_portfolio_metrics(
             metrics.calculate_profit_factor(pnl_series) if not pnl_series.empty else 0.0
         )
 
-        r_list: list[float] = []
+        r_multiples: list[float] = []
         for trade in closed_trades:
             pnl = float(trade.get("realized_pnl") or 0.0)
             risk = _calculate_trade_risk(trade)
-            r_list.append(pnl / risk if risk > 0 else 0.0)
+            r_multiples.append(pnl / risk if risk > 0 else 0.0)
 
         sqn = (
-            metrics.calculate_sqn(pd.Series(r_list))
-            if len(r_list) >= MIN_SERIES_LENGTH_FOR_SQN
+            metrics.calculate_sqn(pd.Series(r_multiples))
+            if len(r_multiples) >= MIN_SERIES_LENGTH_FOR_SQN
             else 0.0
         )
         return win_rate, profit_factor, sqn
-    except Exception as err:
+    except (ValueError, TypeError, ZeroDivisionError) as calculation_error:
         logger.debug(
             "Failed to calculate closed trade metrics for portfolio summary: %s",
-            err,
+            calculation_error,
         )
         return 0.0, 0.0, 0.0
 
@@ -148,9 +148,11 @@ def _is_stop_loss_critical(current_price: float, stop_loss: float) -> bool:
 
 def _resolve_lookback_start_date(anchor: object | None, lookback_days: int = 60) -> str:
     """Computes lookback start date ISO string from anchor date or current time."""
-    now_dt = pd.Timestamp.now()
+    current_timestamp = pd.Timestamp.now()
     if not anchor:
-        return str((now_dt - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d"))
+        return str(
+            (current_timestamp - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        )
     try:
         return str(
             (pd.Timestamp(anchor) - pd.Timedelta(days=lookback_days)).strftime(
@@ -158,7 +160,9 @@ def _resolve_lookback_start_date(anchor: object | None, lookback_days: int = 60)
             )
         )
     except (ValueError, TypeError):
-        return str((now_dt - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d"))
+        return str(
+            (current_timestamp - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        )
 
 
 def _update_statistics(statistics_dict: dict[str, object], pnl: float) -> None:
@@ -264,46 +268,36 @@ def group_trades_history(
     return [cast(dict[str, object], h) for h in sorted_history]
 
 
+def _finalize_average_pnl[BucketKey](
+    statistics: dict[BucketKey, dict[str, object]],
+) -> None:
+    """Computes average_pnl in place for each statistics bucket."""
+    for item in statistics.values():
+        trade_count = int(cast(int | float, item["count"]))
+        total_pnl = float(cast(int | float, item["pnl"]))
+        item["average_pnl"] = total_pnl / trade_count if trade_count > 0 else 0.0
+
+
 def compute_index_stats(
     trades: list[TradeViewData],
 ) -> dict[str, dict[str, object]]:
     """Aggregates PnL statistics by Index (SPX, NDX, etc.)."""
+    tracked_indices = (
+        IndexAliases.SPX,
+        IndexAliases.NDX,
+        IndexAliases.DOW,
+        IndexAliases.RUS,
+    )
+    all_indices = (*tracked_indices, IndexAliases.NO_INDEX)
     statistics: dict[str, dict[str, object]] = {
-        IndexAliases.SPX.value: {
-            "name": IndexAliases.SPX.value,
+        index_alias.value: {
+            "name": index_alias.value,
             "count": 0,
             "win": 0,
             "loss": 0,
             "pnl": 0.0,
-        },
-        IndexAliases.NDX.value: {
-            "name": IndexAliases.NDX.value,
-            "count": 0,
-            "win": 0,
-            "loss": 0,
-            "pnl": 0.0,
-        },
-        IndexAliases.DOW.value: {
-            "name": IndexAliases.DOW.value,
-            "count": 0,
-            "win": 0,
-            "loss": 0,
-            "pnl": 0.0,
-        },
-        IndexAliases.RUS.value: {
-            "name": IndexAliases.RUS.value,
-            "count": 0,
-            "win": 0,
-            "loss": 0,
-            "pnl": 0.0,
-        },
-        IndexAliases.NO_INDEX.value: {
-            "name": IndexAliases.NO_INDEX.value,
-            "count": 0,
-            "win": 0,
-            "loss": 0,
-            "pnl": 0.0,
-        },
+        }
+        for index_alias in all_indices
     }
 
     for trade in trades:
@@ -311,27 +305,15 @@ def compute_index_stats(
         raw_indices = str(trade.get("context", {}).get("indices", ""))
         matched = False
 
-        if IndexAliases.SPX in raw_indices:
-            _update_statistics(statistics[IndexAliases.SPX.value], pnl)
-            matched = True
-        if IndexAliases.NDX in raw_indices:
-            _update_statistics(statistics[IndexAliases.NDX.value], pnl)
-            matched = True
-        if IndexAliases.DOW in raw_indices:
-            _update_statistics(statistics[IndexAliases.DOW.value], pnl)
-            matched = True
-        if IndexAliases.RUS in raw_indices:
-            _update_statistics(statistics[IndexAliases.RUS.value], pnl)
-            matched = True
+        for index_alias in tracked_indices:
+            if index_alias in raw_indices:
+                _update_statistics(statistics[index_alias.value], pnl)
+                matched = True
 
         if not matched:
             _update_statistics(statistics[IndexAliases.NO_INDEX.value], pnl)
 
-    for item in statistics.values():
-        cnt = int(cast(int | float, item["count"]))
-        total_pnl = float(cast(int | float, item["pnl"]))
-        item["average_pnl"] = total_pnl / cnt if cnt > 0 else 0.0
-
+    _finalize_average_pnl(statistics)
     return statistics
 
 
@@ -339,26 +321,26 @@ def compute_weekday_stats(
     trades: list[TradeViewData],
 ) -> dict[int, dict[str, object]]:
     """Aggregates PnL statistics by entry weekday."""
-    weekdays = {
-        0: "Monday",
-        1: "Tuesday",
-        2: "Wednesday",
-        3: "Thursday",
-        4: "Friday",
-        5: "Saturday",
-        6: "Sunday",
-    }
+    weekdays = (
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    )
 
     statistics: dict[int, dict[str, object]] = {
-        i: {
-            "name": weekdays[i],
+        day_index: {
+            "name": day_name,
             "count": 0,
             "win": 0,
             "loss": 0,
             "pnl": 0.0,
             "average_pnl": 0.0,
         }
-        for i in range(7)
+        for day_index, day_name in enumerate(weekdays)
     }
 
     for trade in trades:
@@ -368,24 +350,20 @@ def compute_weekday_stats(
         except (ValueError, TypeError):
             pnl = 0.0
 
-        entry_date_str = trade.get("entry_date")
-        if not entry_date_str:
+        entry_date_string = trade.get("entry_date")
+        if not entry_date_string:
             continue
 
         try:
-            weekday_idx = pd.Timestamp(entry_date_str).weekday()
-            if weekday_idx in statistics:
-                _update_statistics(statistics[weekday_idx], pnl)
-        except Exception as err:
+            weekday_index = pd.Timestamp(entry_date_string).weekday()
+            if weekday_index in statistics:
+                _update_statistics(statistics[weekday_index], pnl)
+        except (ValueError, TypeError) as parse_error:
             logger.warning(
                 "Could not parse entry date '%s' for weekday analysis: %s",
-                entry_date_str,
-                err,
+                entry_date_string,
+                parse_error,
             )
 
-    for item in statistics.values():
-        cnt = int(cast(int | float, item["count"]))
-        total_pnl = float(cast(int | float, item["pnl"]))
-        item["average_pnl"] = total_pnl / cnt if cnt > 0 else 0.0
-
+    _finalize_average_pnl(statistics)
     return statistics

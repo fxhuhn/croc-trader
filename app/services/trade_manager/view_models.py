@@ -22,13 +22,13 @@ class ViewBuildParams:
 
 @dataclass
 class StrategyMetricAccumulator:
-    """Accumulator for computing broker strategy statistics."""
+    """Accumulator for computing broker strategy statistics with Decimal precision."""
 
-    pnl: float = 0.0
-    fees: float = 0.0
+    pnl: Decimal = Decimal("0.00")
+    fees: Decimal = Decimal("0.00")
     total_count: int = 0
     win_count: int = 0
-    slippage_sum: float = 0.0
+    slippage_sum: Decimal = Decimal("0.00")
 
 
 class TradeViewData(TradeData, total=False):

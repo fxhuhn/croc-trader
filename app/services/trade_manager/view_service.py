@@ -1,5 +1,8 @@
+"""Presentation and aggregation service preparing trade, portfolio, and broker data for UI views."""
+
 import json
 import logging
+import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
@@ -8,10 +11,10 @@ from typing import Any, cast
 import pandas as pd
 
 from ...const import (
-    STRATEGY_ALIASES,
     ExitReason,
     Strategies,
     TradeStatus,
+    resolve_strategy_enum,
 )
 from ...database.repositories.broker import (
     ActivePositionRecord,
@@ -22,18 +25,8 @@ from ...database.repositories.market import MarketRepository
 from ...database.repositories.trade import TradeRepository
 from ...types import TradeData
 from .broker_view import (
-    _accumulate_settlement,
-    _aggregate_strategy_metrics,
-    _enrich_single_settlement,
-    _extract_execution_timeline,
-    _format_accumulator_metrics,
     _map_order_strategy_filter,
-    _parse_account_metrics,
-    _parse_trade_group_identifier,
-    _resolve_local_symbol_state,
-    _resolve_settlement_strategy_keys,
     _safe_decimal,
-    _safe_float,
     build_broker_active_orders,
     build_broker_active_trades,
     build_broker_error_orders,
@@ -46,7 +39,6 @@ from .broker_view import (
     resolve_futures_spec,
 )
 from .chart_view import (
-    _build_chart_candles,
     _calculate_chart_date_range,
     _snap_to_trading_day,
     build_trade_chart_context,
@@ -54,6 +46,7 @@ from .chart_view import (
     render_sparkline,
 )
 from .portfolio_view import (
+    _calculate_directional_price_diff,
     _calculate_target_progress,
     _is_stop_loss_critical,
     _resolve_lookback_start_date,
@@ -119,20 +112,8 @@ __all__ = [
     "TradeViewData",
     "TradeViewService",
     "ViewBuildParams",
-    "_accumulate_settlement",
-    "_aggregate_strategy_metrics",
-    "_build_chart_candles",
     "_calculate_chart_date_range",
-    "_enrich_single_settlement",
-    "_extract_execution_timeline",
-    "_format_accumulator_metrics",
     "_map_order_strategy_filter",
-    "_parse_account_metrics",
-    "_parse_trade_group_identifier",
-    "_resolve_local_symbol_state",
-    "_resolve_settlement_strategy_keys",
-    "_safe_decimal",
-    "_safe_float",
     "_snap_to_trading_day",
     "calculate_capital_allocation",
     "calculate_closed_trades_portfolio_metrics",
@@ -146,6 +127,7 @@ logger = logging.getLogger(__name__)
 
 MIN_HISTORY_FOR_BOUNCE_BANDIT_DAILY_UPDATE: int = 8
 MIN_TIMESTAMP_SPLIT_PARTS: int = 2
+DEFAULT_PORTFOLIO_EQUITY_BASE: float = 100000.0
 _ZERO_DECIMAL: Decimal = Decimal("0.00")
 
 
@@ -170,29 +152,17 @@ class TradeViewService:
         self.broker_repository = broker_repository
 
     def resolve_strategy(self, trade: dict[str, object]) -> str:
-        """Resolves a trade's strategy string to its Enum value.
+        """Resolves a trade's strategy string to its canonical Enum value.
 
         Args:
             trade: The trade record dictionary.
 
         Returns:
-            str: The resolved strategy name.
+            str: The resolved canonical strategy name, or lowercased raw fallback.
         """
-        raw_strategy_name = str(trade.get("strategy", "")).lower()
-        # Check exact match first
-        try:
-            # Check if it's already a valid Enum value
-            Strategies(raw_strategy_name)
-        except ValueError as value_error:
-            # Not a valid enum member, proceed to alias lookup
-            logger.debug(
-                "Strategy '%s' is not direct member of Strategies enum: %s",
-                raw_strategy_name,
-                value_error,
-            )
-
-        resolved = STRATEGY_ALIASES.get(raw_strategy_name)
-        return resolved if resolved else raw_strategy_name
+        raw_strategy_name = str(trade.get("strategy", "")).strip()
+        resolved = resolve_strategy_enum(raw_strategy_name)
+        return resolved.value if resolved is not None else raw_strategy_name.lower()
 
     def is_strategy_match(
         self, trade: dict[str, object], target: str | Sequence[str]
@@ -286,13 +256,11 @@ class TradeViewService:
             return 0.0, 0.0, False, 0.0
 
         direction = str(context_dict.get("direction", "long")).lower()
-        price_diff = (
-            (entry_price - current_price)
-            if direction == "short"
-            else (current_price - entry_price)
+        price_difference = _calculate_directional_price_diff(
+            entry_price, current_price, direction
         )
-        unrealized_pnl = price_diff * initial_size
-        pnl_percentage = (price_diff / entry_price) * 100
+        unrealized_pnl = price_difference * initial_size
+        pnl_percentage = (price_difference / entry_price) * 100
 
         stop_loss_val = trade.get("current_stop_loss")
         stop_loss = float(str(stop_loss_val)) if stop_loss_val is not None else 0.0
@@ -331,18 +299,11 @@ class TradeViewService:
 
         if entry_price > 0:
             direction = str(context_dict.get("direction", "long")).lower()
-
+            price_difference = _calculate_directional_price_diff(
+                entry_price, exit_price, direction
+            )
             if realized_pnl == 0.0 and exit_price > 0:
-                if direction == "short":
-                    realized_pnl = (entry_price - exit_price) * initial_size
-                else:
-                    realized_pnl = (exit_price - entry_price) * initial_size
-
-            if direction == "short":
-                price_difference = entry_price - exit_price
-            else:
-                price_difference = exit_price - entry_price
-
+                realized_pnl = price_difference * initial_size
             pnl_percentage = (price_difference / entry_price) * 100
 
         return realized_pnl, pnl_percentage
@@ -366,15 +327,15 @@ class TradeViewService:
         trade_entry = trade.get("entry_date") or trade.get("created_at")
         start_date = _resolve_lookback_start_date(trade_entry, lookback_days=60)
 
-        df_hist = self.market_repository.get_symbol_history_raw(
+        history_dataframe = self.market_repository.get_symbol_history_raw(
             symbol, start_date=start_date
         )
         if (
-            not df_hist.empty
-            and len(df_hist) >= MIN_HISTORY_FOR_BOUNCE_BANDIT_DAILY_UPDATE
+            not history_dataframe.empty
+            and len(history_dataframe) >= MIN_HISTORY_FOR_BOUNCE_BANDIT_DAILY_UPDATE
         ):
             updates = BounceBanditTradeStrategy().get_daily_updates(
-                cast(TradeData, trade), df_hist
+                cast(TradeData, trade), history_dataframe
             )
             if updates:
                 context_dict.update(updates)
@@ -614,13 +575,22 @@ class TradeViewService:
             symbols, start_date, today.strftime("%Y-%m-%d")
         )
 
+        history_by_symbol = (
+            {
+                str(symbol_key): group_frame
+                for symbol_key, group_frame in history_dataframe.sort_values(
+                    "date"
+                ).groupby("symbol")
+            }
+            if not history_dataframe.empty
+            else {}
+        )
+
         for trade in trades:
             symbol = trade["symbol"]
-            rows = history_dataframe[history_dataframe["symbol"] == symbol].sort_values(
-                "date"
-            )
+            rows = history_by_symbol.get(symbol)
 
-            if not rows.empty:
+            if rows is not None and not rows.empty:
                 dates = rows["date"].tolist()
                 prices = rows["close"].tolist()
 
@@ -692,40 +662,47 @@ class TradeViewService:
         if history_dataframe.empty:
             return 0.0
 
+        history_by_symbol = {
+            str(symbol_key): group_frame
+            for symbol_key, group_frame in history_dataframe.sort_values(
+                "date"
+            ).groupby("symbol")
+        }
+        empty_frame = pd.DataFrame()
         total_5d_change = 0.0
         for trade in active_trades:
-            symbol = trade["symbol"]
-            rows = history_dataframe[history_dataframe["symbol"] == symbol].sort_values(
-                "date"
-            )
+            rows = history_by_symbol.get(trade["symbol"], empty_frame)
             total_5d_change += calculate_single_trade_5d_change(trade, rows)
 
         return total_5d_change
+
+    @staticmethod
+    def _format_signal_timestamp(raw_timestamp: str) -> str:
+        """Formats an ISO or space-separated timestamp to 'YYYY-MM-DD HH:MM'."""
+        parts = raw_timestamp.replace("T", " ").split(" ")
+        if len(parts) < MIN_TIMESTAMP_SPLIT_PARTS:
+            return parts[0]
+        return f"{parts[0]} {parts[1].split('.')[0][:5]}"
 
     def get_latest_signal_date(self) -> str | None:
         """Fetches the latest updated_at timestamp from the trades table in signals.db."""
         if self.trade_repository:
             try:
-                latest_ts = self.trade_repository.get_latest_updated_at()
-                if latest_ts:
-                    parts = latest_ts.replace("T", " ").split(" ")
-                    if len(parts) >= MIN_TIMESTAMP_SPLIT_PARTS:
-                        date_part = parts[0]
-                        time_part = parts[1].split(".")[0][:5]
-                        return f"{date_part} {time_part}"
-                    return parts[0]
-            except Exception as err:
-                logger.debug("Failed to query trades updated_at: %s", err)
+                latest_timestamp = self.trade_repository.get_latest_updated_at()
+            except (sqlite3.Error, RuntimeError, ValueError, TypeError) as query_error:
+                logger.warning("Failed to query trades updated_at: %s", query_error)
+            else:
+                if latest_timestamp:
+                    return self._format_signal_timestamp(latest_timestamp)
 
-        if self.market_repository:
-            try:
-                latest_market_ts = self.market_repository.get_latest_updated_at()
-                if latest_market_ts:
-                    return latest_market_ts
-            except Exception as err:
-                logger.debug("Failed to query market_prices updated_at: %s", err)
+        if not self.market_repository:
+            return None
 
-        return None
+        try:
+            return self.market_repository.get_latest_updated_at()
+        except (sqlite3.Error, RuntimeError, ValueError, TypeError) as query_error:
+            logger.warning("Failed to query market_prices updated_at: %s", query_error)
+            return None
 
     def get_portfolio_summary(
         self,
@@ -734,14 +711,20 @@ class TradeViewService:
         closed_trades: list[TradeViewData] | None = None,
     ) -> dict[str, float | int | str | None]:
         """Calculates summary metrics for active trades."""
-        total_invested = sum(
-            float(trade.get("entry_price") or 0.0)
-            * float(trade.get("initial_size") or 0.0)
-            for trade in active_trades
+        total_invested_decimal = sum(
+            (
+                _safe_decimal(trade.get("entry_price"))
+                * _safe_decimal(trade.get("initial_size"))
+                for trade in active_trades
+            ),
+            _ZERO_DECIMAL,
         )
-        total_open_pnl = sum(
-            float(trade.get("unrealized_pnl") or 0.0) for trade in active_trades
+        total_open_pnl_decimal = sum(
+            (_safe_decimal(trade.get("unrealized_pnl")) for trade in active_trades),
+            _ZERO_DECIMAL,
         )
+        total_invested = float(total_invested_decimal)
+        total_open_pnl = float(total_open_pnl_decimal)
         open_pnl_5d_change = self._calculate_open_pnl_5d_change(
             active_trades, reference_date=reference_date
         )
@@ -760,7 +743,7 @@ class TradeViewService:
             "invested": total_invested,
             "open_pnl": total_open_pnl,
             "open_pnl_5d_change": open_pnl_5d_change,
-            "equity": 100000.0 + total_open_pnl,
+            "equity": DEFAULT_PORTFOLIO_EQUITY_BASE + total_open_pnl,
             "win_rate": win_rate,
             "profit_factor": profit_factor,
             "sqn": sqn,
@@ -772,13 +755,18 @@ class TradeViewService:
         self, closed_trades: list[TradeViewData]
     ) -> dict[str, float | int]:
         """Calculates summary metrics for closed trades."""
-        total_pnl = sum(
-            float(trade.get("realized_pnl") or 0.0) for trade in closed_trades
+        total_pnl_decimal = sum(
+            (_safe_decimal(trade.get("realized_pnl")) for trade in closed_trades),
+            _ZERO_DECIMAL,
         )
         count = len(closed_trades)
-        avg_pnl = total_pnl / count if count > 0 else 0.0
+        average_pnl = float(total_pnl_decimal / count) if count > 0 else 0.0
 
-        return {"total_pnl": total_pnl, "count": count, "average_pnl": avg_pnl}
+        return {
+            "total_pnl": float(total_pnl_decimal),
+            "count": count,
+            "average_pnl": average_pnl,
+        }
 
     def group_trades_by_symbol(
         self, trades: list[TradeViewData]
@@ -864,7 +852,7 @@ class TradeViewService:
         """Retrieves matched closed trades between backtest signals and broker settlements."""
         if self.broker_repository is None:
             return []
-        signals_closed = self.trade_repository.get_by_status("CLOSED")
+        signals_closed = self.trade_repository.get_by_status(TradeStatus.CLOSED)
         broker_settlements = [dict(s) for s in self.get_broker_settlements()]
         return match_closed_history(signals_closed, broker_settlements, strategy_filter)
 
@@ -886,14 +874,11 @@ class TradeViewService:
         commissions_currency: str = "$",
     ) -> BrokerCostBreakdown:
         """Retrieves and computes structured secondary cost breakdowns from trading.db."""
-        if self.broker_repository is None:
-            return compute_broker_cost_breakdown(
-                [],
-                commissions_amount=commissions_amount,
-                commissions_count=commissions_count,
-                commissions_currency=commissions_currency,
-            )
-        raw_rows = self.broker_repository.get_cash_ledger_aggregates()
+        raw_rows = (
+            self.broker_repository.get_cash_ledger_aggregates()
+            if self.broker_repository is not None
+            else []
+        )
         return compute_broker_cost_breakdown(
             raw_rows,
             commissions_amount=commissions_amount,

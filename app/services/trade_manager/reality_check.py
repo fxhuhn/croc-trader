@@ -5,7 +5,6 @@ executions and settlements (from trading.db), calculating slippage in currency,
 commission impact, and cumulative dual-equity performance.
 """
 
-import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -13,16 +12,16 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from ...const import Strategies
 
 # Canonical future symbol mappings
 FUTURES_STRATEGY_MAP: dict[str, str] = {
     "TGIM": "MES",
-    "tgim": "MES",
+    Strategies.TGIM.value: "MES",
     "BounceBandit": "MNQ",
-    "bounce_bandit": "MNQ",
+    Strategies.BounceBandit.value: "MNQ",
     "BridgeScout": "MNQ",
-    "bridge_scout": "MNQ",
+    Strategies.BridgeScout.value: "MNQ",
 }
 
 MIN_PARTS_FOR_STRATEGY_EXTRACTION: int = 2
@@ -351,12 +350,13 @@ def _calculate_pnl_percentage(
 ) -> float | None:
     """Calculates or extracts the PnL percentage from sources or cost basis."""
     for source in (primary_source, fallback_source):
-        raw_pct = source.get("pnl_percentage")
-        if raw_pct is not None:
-            try:
-                return float(raw_pct)
-            except (ValueError, TypeError):
-                continue
+        raw_percentage = source.get("pnl_percentage")
+        if raw_percentage is None:
+            continue
+        try:
+            return float(raw_percentage)
+        except (ValueError, TypeError):
+            continue
 
     if entry_price > Decimal("0.00") and quantity > 0:
         cost_basis = entry_price * to_decimal(quantity)
@@ -366,107 +366,122 @@ def _calculate_pnl_percentage(
     return None
 
 
+def _resolve_comparison_strategy(
+    primary: Mapping[str, Any],
+    fallback: Mapping[str, Any],
+    trade_group_id: str,
+) -> str:
+    """Resolves strategy identifier across broker record, backtest trade, and trade_group_id."""
+    strategy = str(
+        primary.get("strategy_name")
+        or primary.get("strategy")
+        or fallback.get("strategy")
+        or fallback.get("strategy_name")
+        or ""
+    )
+    if not strategy and trade_group_id:
+        return extract_strategy_from_trade_group_id(trade_group_id)
+    return strategy
+
+
+def _resolve_broker_entry_date(position: Mapping[str, Any]) -> object:
+    """Resolves broker entry date from position record or its first TWS order."""
+    broker_date_raw = position.get("entry_date")
+    if broker_date_raw and broker_date_raw != "-":
+        return broker_date_raw
+    raw_orders = position.get("tws_orders")
+    if isinstance(raw_orders, list) and raw_orders and isinstance(raw_orders[0], dict):
+        return raw_orders[0].get("display_date") or raw_orders[0].get("transmitted_at")
+    return broker_date_raw
+
+
+def _compute_backtest_open_pnl(
+    backtest_trade: Mapping[str, Any],
+    entry_backtest: Decimal,
+    quantity_backtest: float,
+) -> Decimal:
+    """Computes open PnL for a backtest trade, falling back to current_price when unset."""
+    open_pnl = to_decimal(backtest_trade.get("unrealized_pnl"))
+    if open_pnl != Decimal("0.00") or quantity_backtest <= 0:
+        return open_pnl
+    current_price = to_decimal(backtest_trade.get("current_price"))
+    if current_price > Decimal("0.00"):
+        return (current_price - entry_backtest) * to_decimal(quantity_backtest)
+    return open_pnl
+
+
 def _build_position_comparison(
-    bt_trade: dict[str, Any],
-    pos: dict[str, Any],
+    backtest_trade: dict[str, Any],
+    position: dict[str, Any],
     trade_id: int,
     trade_group_id: str,
 ) -> PositionRealityCheck:
     """Constructs an immutable PositionRealityCheck comparison record."""
-    strat = str(
-        pos.get("strategy")
-        or pos.get("strategy_name")
-        or bt_trade.get("strategy")
-        or bt_trade.get("strategy_name")
-        or ""
+    strategy = _resolve_comparison_strategy(position, backtest_trade, trade_group_id)
+    strategy_filter_value = str(position.get("strategy_filter") or strategy)
+    strategy_display, strategy_badge = resolve_strategy_meta(strategy)
+    is_future = is_future_strategy(strategy)
+
+    quantity_backtest = float(
+        backtest_trade.get("current_size") or backtest_trade.get("initial_size") or 0.0
     )
-    if not strat and trade_group_id:
-        strat = extract_strategy_from_trade_group_id(trade_group_id)
+    quantity_broker = float(position.get("current_size") or 0.0)
+    entry_backtest = to_decimal(backtest_trade.get("entry_price"))
+    entry_broker = to_decimal(position.get("entry_price"))
+    entry_slippage = entry_broker - entry_backtest
 
-    strat_filter_val = str(pos.get("strategy_filter") or strat)
-    strat_display, strat_badge = resolve_strategy_meta(strat)
-    is_fut = is_future_strategy(strat)
-
-    qty_bt = float(bt_trade.get("current_size") or bt_trade.get("initial_size") or 0.0)
-    qty_broker = float(pos.get("current_size") or 0.0)
-
-    entry_bt = to_decimal(bt_trade.get("entry_price"))
-    entry_broker = to_decimal(pos.get("entry_price"))
-
-    entry_slip = entry_broker - entry_bt
-
-    raw_orders = pos.get("tws_orders")
-    bt_date_raw = bt_trade.get("entry_date")
-    broker_date_raw = pos.get("entry_date")
-    if (
-        (not broker_date_raw or broker_date_raw == "-")
-        and isinstance(raw_orders, list)
-        and raw_orders
-    ):
-        first_order = raw_orders[0]
-        if isinstance(first_order, dict):
-            broker_date_raw = first_order.get("display_date") or first_order.get(
-                "transmitted_at"
-            )
-
+    bt_date_raw = backtest_trade.get("entry_date")
+    broker_date_raw = _resolve_broker_entry_date(position)
     has_drift, drift_days = check_timing_drift(
         str(bt_date_raw) if bt_date_raw else None,
         str(broker_date_raw) if broker_date_raw else None,
     )
 
-    total_cost_diff = entry_slip * to_decimal(qty_broker)
-    if has_drift:
-        slip_cost = Decimal("0.00")
-        drift_cost = total_cost_diff
-    else:
-        slip_cost = total_cost_diff
-        drift_cost = Decimal("0.00")
+    total_cost_diff = entry_slippage * to_decimal(quantity_broker)
+    slippage_cost = Decimal("0.00") if has_drift else total_cost_diff
+    drift_cost = total_cost_diff if has_drift else Decimal("0.00")
 
-    open_pnl_bt = to_decimal(bt_trade.get("unrealized_pnl"))
-    if open_pnl_bt == Decimal("0.00") and qty_bt > 0:
-        current_bt_price = to_decimal(bt_trade.get("current_price"))
-        if current_bt_price > Decimal("0.00"):
-            open_pnl_bt = (current_bt_price - entry_bt) * to_decimal(qty_bt)
-
-    open_pnl_broker = to_decimal(pos.get("unrealized_pnl"))
-
-    pnl_pct = _calculate_pnl_percentage(
-        pos, bt_trade, open_pnl_broker, entry_broker, qty_broker
+    open_pnl_backtest = _compute_backtest_open_pnl(
+        backtest_trade, entry_backtest, quantity_backtest
     )
-
-    has_qty_diff = not is_fut and (int(qty_bt) != int(qty_broker))
-    has_entry_diff = entry_bt != entry_broker
-    has_pnl_diff = open_pnl_bt != open_pnl_broker
-
+    open_pnl_broker = to_decimal(position.get("unrealized_pnl"))
+    raw_orders = position.get("tws_orders")
     tws_orders: tuple[dict[str, Any], ...] = (
-        tuple(dict(o) for o in raw_orders if isinstance(o, dict))
+        tuple(dict(order) for order in raw_orders if isinstance(order, dict))
         if isinstance(raw_orders, list)
         else ()
     )
 
     return PositionRealityCheck(
         trade_id=trade_id,
-        symbol=str(pos.get("symbol") or bt_trade.get("symbol") or ""),
-        strategy=strat,
-        entry_date=str(pos.get("entry_date") or bt_trade.get("entry_date") or "-"),
-        days_held=int(pos.get("days_held") or bt_trade.get("days_held") or 0),
-        quantity_bt=qty_bt,
-        quantity_broker=qty_broker,
-        entry_price_bt=entry_bt,
+        symbol=str(position.get("symbol") or backtest_trade.get("symbol") or ""),
+        strategy=strategy,
+        entry_date=str(
+            position.get("entry_date") or backtest_trade.get("entry_date") or "-"
+        ),
+        days_held=int(
+            position.get("days_held") or backtest_trade.get("days_held") or 0
+        ),
+        quantity_bt=quantity_backtest,
+        quantity_broker=quantity_broker,
+        entry_price_bt=entry_backtest,
         entry_price_broker=entry_broker,
-        entry_slippage=entry_slip,
-        slippage_cost=slip_cost,
-        open_pnl_bt=open_pnl_bt,
+        entry_slippage=entry_slippage,
+        slippage_cost=slippage_cost,
+        open_pnl_bt=open_pnl_backtest,
         open_pnl_broker=open_pnl_broker,
-        order_status=str(pos.get("tws_status") or "Filled"),
+        order_status=str(position.get("tws_status") or "Filled"),
         trade_group_id=trade_group_id,
-        strategy_filter=strat_filter_val,
-        strategy_display=strat_display,
-        strategy_badge_class=strat_badge,
-        has_quantity_diff=has_qty_diff,
-        has_entry_price_diff=has_entry_diff,
-        has_pnl_diff=has_pnl_diff,
-        pnl_percentage=pnl_pct,
+        strategy_filter=strategy_filter_value,
+        strategy_display=strategy_display,
+        strategy_badge_class=strategy_badge,
+        has_quantity_diff=not is_future
+        and (int(quantity_backtest) != int(quantity_broker)),
+        has_entry_price_diff=entry_backtest != entry_broker,
+        has_pnl_diff=open_pnl_backtest != open_pnl_broker,
+        pnl_percentage=_calculate_pnl_percentage(
+            position, backtest_trade, open_pnl_broker, entry_broker, quantity_broker
+        ),
         tws_orders=tws_orders,
         has_timing_drift=has_drift,
         timing_drift_days=drift_days,
@@ -528,98 +543,96 @@ def match_active_positions(
     return matched
 
 
+def _compute_history_slippage(
+    settlement: Mapping[str, Any],
+    prices: tuple[Decimal, Decimal, Decimal, Decimal],
+    quantity_broker: float,
+    *,
+    is_future: bool,
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Computes (entry_slippage, exit_slippage, total_adverse_slippage) for a closed trade."""
+    if is_future:
+        entry_slippage = to_decimal(settlement.get("price_diff_slippage"))
+        return entry_slippage, Decimal("0.00"), entry_slippage
+
+    entry_backtest, entry_broker, exit_backtest, exit_broker = prices
+    entry_slippage = entry_broker - entry_backtest
+    exit_slippage = exit_broker - exit_backtest
+    # Adverse slippage convention: positive = unfavorable cost (paid more on entry or received less on exit)
+    total_slippage = (
+        (entry_slippage - exit_slippage) * Decimal(str(quantity_broker))
+    ).quantize(Decimal("0.01"))
+    return entry_slippage, exit_slippage, total_slippage
+
+
 def _build_history_comparison(
-    bt_trade: dict[str, Any],
+    backtest_trade: dict[str, Any],
     settlement: dict[str, Any],
     trade_id: int,
     trade_group_id: str,
 ) -> HistoryRealityCheck:
     """Constructs an immutable HistoryRealityCheck comparison record."""
-    strat = str(
-        settlement.get("strategy_name")
-        or settlement.get("strategy")
-        or bt_trade.get("strategy")
-        or bt_trade.get("strategy_name")
-        or ""
+    strategy = _resolve_comparison_strategy(settlement, backtest_trade, trade_group_id)
+    strategy_filter_value = str(settlement.get("strategy_filter") or strategy)
+    strategy_display, strategy_badge = resolve_strategy_meta(strategy)
+    is_future = is_future_strategy(strategy)
+
+    quantity_backtest = float(
+        backtest_trade.get("initial_size") or backtest_trade.get("current_size") or 0.0
     )
-    if not strat and trade_group_id:
-        strat = extract_strategy_from_trade_group_id(trade_group_id)
+    quantity_broker = float(settlement.get("quantity") or 0.0)
+    if quantity_broker == 0.0:
+        quantity_broker = 1.0 if is_future else quantity_backtest
 
-    strat_filter_val = str(settlement.get("strategy_filter") or strat)
-    is_fut = is_future_strategy(strat)
-
-    qty_bt = float(bt_trade.get("initial_size") or bt_trade.get("current_size") or 0.0)
-    qty_broker = float(settlement.get("quantity") or 0.0)
-    if qty_broker == 0.0:
-        qty_broker = 1.0 if is_fut else qty_bt
-
-    entry_bt = to_decimal(bt_trade.get("entry_price"))
+    entry_backtest = to_decimal(backtest_trade.get("entry_price"))
     entry_broker = to_decimal(settlement.get("avg_entry_price"))
-    exit_bt = to_decimal(bt_trade.get("exit_price"))
+    exit_backtest = to_decimal(backtest_trade.get("exit_price"))
     exit_broker = to_decimal(settlement.get("avg_exit_price"))
-
-    if not is_fut:
-        entry_slip = entry_broker - entry_bt
-        exit_slip = exit_broker - exit_bt
-        total_slip = (entry_slip * to_decimal(qty_broker)) + (
-            exit_slip * to_decimal(qty_broker)
-        )
-    else:
-        entry_slip = to_decimal(settlement.get("price_diff_slippage"))
-        exit_slip = Decimal("0.00")
-        total_slip = entry_slip
-
-    net_pnl_bt = to_decimal(bt_trade.get("realized_pnl"))
-    net_pnl_broker = to_decimal(settlement.get("net_pnl"))
-    commissions = to_decimal(settlement.get("total_commissions"))
-    endpreis_delta = net_pnl_broker - net_pnl_bt
-
-    date_val = str(settlement.get("settled_at") or bt_trade.get("exit_date") or "-")[
-        :10
-    ]
-
-    executions_list = cast_executions(settlement.get("executions"))
-
-    strat_display, strat_badge = resolve_strategy_meta(strat)
-    has_qty_diff = not is_fut and (int(qty_bt) != int(qty_broker))
-    has_entry_diff = entry_bt != entry_broker
-    has_exit_diff = exit_bt != exit_broker
-    has_pnl_diff = net_pnl_bt != net_pnl_broker
-
-    pnl_pct = _calculate_pnl_percentage(
-        settlement, bt_trade, net_pnl_broker, entry_broker, qty_broker
+    entry_slippage, exit_slippage, total_slippage = _compute_history_slippage(
+        settlement,
+        (entry_backtest, entry_broker, exit_backtest, exit_broker),
+        quantity_broker,
+        is_future=is_future,
     )
+
+    net_pnl_backtest = to_decimal(backtest_trade.get("realized_pnl"))
+    net_pnl_broker = to_decimal(settlement.get("net_pnl"))
 
     return HistoryRealityCheck(
         trade_id=trade_id,
-        symbol=str(settlement.get("symbol") or bt_trade.get("symbol") or ""),
-        strategy=strat,
-        date=date_val,
-        quantity_bt=qty_bt,
-        quantity_broker=qty_broker,
+        symbol=str(settlement.get("symbol") or backtest_trade.get("symbol") or ""),
+        strategy=strategy,
+        date=str(
+            settlement.get("settled_at") or backtest_trade.get("exit_date") or "-"
+        )[:10],
+        quantity_bt=quantity_backtest,
+        quantity_broker=quantity_broker,
         unit_label_bt="Stk",
-        unit_label_broker="Ktr." if is_fut else "Stk",
-        entry_price_bt=entry_bt,
+        unit_label_broker="Ktr." if is_future else "Stk",
+        entry_price_bt=entry_backtest,
         entry_price_broker=entry_broker,
-        exit_price_bt=exit_bt,
+        exit_price_bt=exit_backtest,
         exit_price_broker=exit_broker,
-        entry_slippage=entry_slip,
-        exit_slippage=exit_slip,
-        total_slippage=total_slip,
-        net_pnl_bt=net_pnl_bt,
+        entry_slippage=entry_slippage,
+        exit_slippage=exit_slippage,
+        total_slippage=total_slippage,
+        net_pnl_bt=net_pnl_backtest,
         net_pnl_broker=net_pnl_broker,
-        commissions=commissions,
-        endpreis_delta=endpreis_delta,
+        commissions=to_decimal(settlement.get("total_commissions")),
+        endpreis_delta=net_pnl_broker - net_pnl_backtest,
         trade_group_id=trade_group_id,
-        strategy_filter=strat_filter_val,
-        strategy_display=strat_display,
-        strategy_badge_class=strat_badge,
-        has_quantity_diff=has_qty_diff,
-        has_entry_price_diff=has_entry_diff,
-        has_exit_price_diff=has_exit_diff,
-        has_pnl_diff=has_pnl_diff,
-        executions=executions_list,
-        pnl_percentage=pnl_pct,
+        strategy_filter=strategy_filter_value,
+        strategy_display=strategy_display,
+        strategy_badge_class=strategy_badge,
+        has_quantity_diff=not is_future
+        and (int(quantity_backtest) != int(quantity_broker)),
+        has_entry_price_diff=entry_backtest != entry_broker,
+        has_exit_price_diff=exit_backtest != exit_broker,
+        has_pnl_diff=net_pnl_backtest != net_pnl_broker,
+        executions=cast_executions(settlement.get("executions")),
+        pnl_percentage=_calculate_pnl_percentage(
+            settlement, backtest_trade, net_pnl_broker, entry_broker, quantity_broker
+        ),
     )
 
 
@@ -695,32 +708,38 @@ def compute_reality_check_summary(
     closed_count = len(history)
     matched_count = open_count + closed_count
 
-    net_pnl_bt = sum((h.net_pnl_bt for h in history), Decimal("0.00"))
-    net_pnl_broker = sum((h.net_pnl_broker for h in history), Decimal("0.00"))
-    total_commissions = sum((h.commissions for h in history), Decimal("0.00"))
+    net_pnl_backtest = Decimal("0.00")
+    net_pnl_broker = Decimal("0.00")
+    total_commissions = Decimal("0.00")
+    entry_slippage_sum = Decimal("0.00")
+    exit_slippage_sum = Decimal("0.00")
+
+    for record in history:
+        net_pnl_backtest += record.net_pnl_bt
+        net_pnl_broker += record.net_pnl_broker
+        total_commissions += record.commissions
+        entry_slippage_sum += record.entry_slippage
+        exit_slippage_sum += record.exit_slippage
 
     if closed_count > 0:
-        avg_entry = sum((h.entry_slippage for h in history), Decimal("0.00")) / Decimal(
-            str(closed_count)
-        )
-        avg_exit = sum((h.exit_slippage for h in history), Decimal("0.00")) / Decimal(
-            str(closed_count)
-        )
+        closed_count_decimal = Decimal(str(closed_count))
+        average_entry = entry_slippage_sum / closed_count_decimal
+        average_exit = exit_slippage_sum / closed_count_decimal
     else:
-        avg_entry = Decimal("0.00")
-        avg_exit = Decimal("0.00")
+        average_entry = Decimal("0.00")
+        average_exit = Decimal("0.00")
 
-    pnl_delta = net_pnl_broker - net_pnl_bt
+    pnl_delta = net_pnl_broker - net_pnl_backtest
 
     return RealityCheckSummary(
         matched_count=matched_count,
         open_matched_count=open_count,
         closed_matched_count=closed_count,
-        net_pnl_bt=net_pnl_bt.quantize(Decimal("0.01")),
+        net_pnl_bt=net_pnl_backtest.quantize(Decimal("0.01")),
         net_pnl_broker=net_pnl_broker.quantize(Decimal("0.01")),
         total_commissions=total_commissions.quantize(Decimal("0.01")),
-        avg_entry_slippage=avg_entry.quantize(Decimal("0.01")),
-        avg_exit_slippage=avg_exit.quantize(Decimal("0.01")),
+        avg_entry_slippage=average_entry.quantize(Decimal("0.01")),
+        avg_exit_slippage=average_exit.quantize(Decimal("0.01")),
         pnl_delta=pnl_delta.quantize(Decimal("0.01")),
         total_secondary_pnl=total_secondary_pnl.quantize(Decimal("0.01")),
     )
@@ -792,6 +811,74 @@ def _aggregate_ledger_rows(
     return totals
 
 
+def _build_trade_cost_items(
+    totals: _LedgerCategoryTotals,
+    commissions_count: int,
+    commissions_amount: Decimal,
+    commissions_currency: str,
+) -> list[CashLedgerCategorySummary]:
+    """Builds categorized trade-level cost summary rows."""
+    items: list[CashLedgerCategorySummary] = []
+    if commissions_count > 0 or commissions_amount != Decimal("0.00"):
+        items.append(
+            CashLedgerCategorySummary(
+                category="COMMISSIONS",
+                label="Kommissionen & Fees",
+                count=commissions_count,
+                amount=commissions_amount.quantize(Decimal("0.01")),
+                currency=commissions_currency,
+            )
+        )
+    items.extend(
+        [
+            CashLedgerCategorySummary(
+                category="DIVIDENDS",
+                label="Netto-Dividenden",
+                count=totals.trade_div_count,
+                amount=totals.trade_div_amount.quantize(Decimal("0.01")),
+                currency="€",
+            ),
+            CashLedgerCategorySummary(
+                category="BORROW_FEES",
+                label="Leihgebühren (Short)",
+                count=totals.trade_borrow_count,
+                amount=totals.trade_borrow_amount.quantize(Decimal("0.01")),
+                currency="€",
+            ),
+        ]
+    )
+    return items
+
+
+def _build_account_cost_items(
+    totals: _LedgerCategoryTotals,
+) -> list[CashLedgerCategorySummary]:
+    """Builds categorized account-level cost/yield summary rows."""
+    return [
+        CashLedgerCategorySummary(
+            category="MARGIN_INTEREST",
+            label="Margin-Sollzinsen",
+            count=totals.account_margin_count,
+            amount=totals.account_margin_amount.quantize(Decimal("0.01")),
+            currency="€",
+        ),
+        CashLedgerCategorySummary(
+            category="MARKET_DATA",
+            label="Marktdaten & Abos",
+            count=totals.account_market_data_count,
+            amount=totals.account_market_data_amount.quantize(Decimal("0.01")),
+            currency="€",
+        ),
+        CashLedgerCategorySummary(
+            category="CREDIT_INTEREST",
+            label="Guthabenzins & SYEP",
+            count=totals.account_credit_count,
+            amount=totals.account_credit_amount.quantize(Decimal("0.01")),
+            currency="€",
+        ),
+    ]
+
+
 def compute_broker_cost_breakdown(
     rows: Sequence[Mapping[str, Any]],
     commissions_amount: Decimal = Decimal("0.00"),
@@ -803,129 +890,53 @@ def compute_broker_cost_breakdown(
     Separates trade-attributed transactions from account-level overheads,
     and isolates secondary carry/overhead impact without double-counting
     order commissions.
-
-    Args:
-        rows: Sequence of aggregated cash ledger row mappings.
-        commissions_amount: Optional trade commission amount (e.g. from settlements).
-        commissions_count: Optional count of commission events/trades.
-        commissions_currency: Currency symbol for commissions (defaults to '$').
-
-    Returns:
-        BrokerCostBreakdown: Immutable categorized cost breakdown.
     """
     totals = _aggregate_ledger_rows(rows)
-    trade_comm_count = totals.trade_comm_count
-    trade_comm_amount = totals.trade_comm_amount
-    trade_comm_currency = "€"
-    trade_div_count = totals.trade_div_count
-    trade_div_amount = totals.trade_div_amount
-    trade_borrow_count = totals.trade_borrow_count
-    trade_borrow_amount = totals.trade_borrow_amount
+    resolved_comm_count = totals.trade_comm_count
+    resolved_comm_amount = totals.trade_comm_amount
+    resolved_comm_currency = "€"
 
-    account_margin_count = totals.account_margin_count
-    account_margin_amount = totals.account_margin_amount
-    account_market_data_count = totals.account_market_data_count
-    account_market_data_amount = totals.account_market_data_amount
-    account_credit_count = totals.account_credit_count
-    account_credit_amount = totals.account_credit_amount
-
-    # Fallback to trade settlement commissions if cash_ledger does not track commissions
-    if trade_comm_count == 0 and (
+    if resolved_comm_count == 0 and (
         commissions_count > 0 or commissions_amount != Decimal("0.00")
     ):
-        trade_comm_count = commissions_count
-        trade_comm_amount = -abs(commissions_amount)
-        trade_comm_currency = commissions_currency
-    elif trade_comm_count > 0:
-        trade_comm_currency = "€"
+        resolved_comm_count = commissions_count
+        resolved_comm_amount = -abs(commissions_amount)
+        resolved_comm_currency = commissions_currency
 
-    trade_items: list[CashLedgerCategorySummary] = []
-    if trade_comm_count > 0 or trade_comm_amount != Decimal("0.00"):
-        trade_items.append(
-            CashLedgerCategorySummary(
-                category="COMMISSIONS",
-                label="Kommissionen & Fees",
-                count=trade_comm_count,
-                amount=trade_comm_amount.quantize(Decimal("0.01")),
-                currency=trade_comm_currency,
-            )
-        )
-    trade_items.extend(
-        [
-            CashLedgerCategorySummary(
-                category="DIVIDENDS",
-                label="Netto-Dividenden",
-                count=trade_div_count,
-                amount=trade_div_amount.quantize(Decimal("0.01")),
-                currency="€",
-            ),
-            CashLedgerCategorySummary(
-                category="BORROW_FEES",
-                label="Leihgebühren (Short)",
-                count=trade_borrow_count,
-                amount=trade_borrow_amount.quantize(Decimal("0.01")),
-                currency="€",
-            ),
-        ]
+    trade_items = _build_trade_cost_items(
+        totals, resolved_comm_count, resolved_comm_amount, resolved_comm_currency
     )
+    account_items = _build_account_cost_items(totals)
 
-    account_items = [
-        CashLedgerCategorySummary(
-            category="MARGIN_INTEREST",
-            label="Margin-Sollzinsen",
-            count=account_margin_count,
-            amount=account_margin_amount.quantize(Decimal("0.01")),
-            currency="€",
-        ),
-        CashLedgerCategorySummary(
-            category="MARKET_DATA",
-            label="Marktdaten & Abos",
-            count=account_market_data_count,
-            amount=account_market_data_amount.quantize(Decimal("0.01")),
-            currency="€",
-        ),
-        CashLedgerCategorySummary(
-            category="CREDIT_INTEREST",
-            label="Guthabenzins & SYEP",
-            count=account_credit_count,
-            amount=account_credit_amount.quantize(Decimal("0.01")),
-            currency="€",
-        ),
-    ]
-
-    if trade_comm_currency == "€":
-        total_trade_amount = (
-            trade_comm_amount + trade_div_amount + trade_borrow_amount
-        ).quantize(Decimal("0.01"))
-    else:
-        total_trade_amount = (trade_div_amount + trade_borrow_amount).quantize(
-            Decimal("0.01")
-        )
-    total_trade_count = trade_comm_count + trade_div_count + trade_borrow_count
-
+    trade_secondary = totals.trade_div_amount + totals.trade_borrow_amount
+    total_trade_amount = (
+        (resolved_comm_amount + trade_secondary).quantize(Decimal("0.01"))
+        if resolved_comm_currency == "€"
+        else trade_secondary.quantize(Decimal("0.01"))
+    )
     total_account_amount = (
-        account_margin_amount + account_market_data_amount + account_credit_amount
+        totals.account_margin_amount
+        + totals.account_market_data_amount
+        + totals.account_credit_amount
     ).quantize(Decimal("0.01"))
-    total_account_count = (
-        account_margin_count + account_market_data_count + account_credit_count
+    total_secondary = (trade_secondary + total_account_amount).quantize(Decimal("0.01"))
+    total_all_in = (
+        (total_secondary + resolved_comm_amount).quantize(Decimal("0.01"))
+        if resolved_comm_currency == "€"
+        else total_secondary
     )
-
-    total_secondary = (
-        trade_div_amount
-        + trade_borrow_amount
-        + account_margin_amount
-        + account_market_data_amount
-        + account_credit_amount
-    ).quantize(Decimal("0.01"))
-    total_all_in = (total_secondary + trade_comm_amount).quantize(Decimal("0.01"))
 
     return BrokerCostBreakdown(
         trade_items=trade_items,
         account_items=account_items,
         total_trade_amount=total_trade_amount,
-        total_trade_count=total_trade_count,
+        total_trade_count=resolved_comm_count
+        + totals.trade_div_count
+        + totals.trade_borrow_count,
         total_account_amount=total_account_amount,
-        total_account_count=total_account_count,
+        total_account_count=totals.account_margin_count
+        + totals.account_market_data_count
+        + totals.account_credit_count,
         total_secondary_pnl=total_secondary,
         total_all_in_costs=total_all_in,
     )
@@ -945,25 +956,27 @@ def compute_dual_equity_curve(
     if not history:
         return []
 
-    chronological = sorted(history, key=lambda h: h.date)
+    chronological = sorted(history, key=lambda record: record.date)
 
-    cum_bt: float = 0.0
-    cum_broker: float = 0.0
+    cumulative_backtest = Decimal("0.00")
+    cumulative_broker = Decimal("0.00")
     points: list[EquityPoint] = []
 
-    for h in chronological:
-        cum_bt += float(h.net_pnl_bt)
-        cum_broker += float(h.net_pnl_broker)
-        delta = round(cum_broker - cum_bt, 2)
+    for record in chronological:
+        cumulative_backtest += record.net_pnl_bt
+        cumulative_broker += record.net_pnl_broker
+        delta = (cumulative_broker - cumulative_backtest).quantize(Decimal("0.01"))
 
         points.append(
             EquityPoint(
-                date=h.date,
-                trade_id=h.trade_id,
-                symbol=h.symbol,
-                cumulative_pnl_bt=round(cum_bt, 2),
-                cumulative_pnl_broker=round(cum_broker, 2),
-                pnl_delta=delta,
+                date=record.date,
+                trade_id=record.trade_id,
+                symbol=record.symbol,
+                cumulative_pnl_bt=float(cumulative_backtest.quantize(Decimal("0.01"))),
+                cumulative_pnl_broker=float(
+                    cumulative_broker.quantize(Decimal("0.01"))
+                ),
+                pnl_delta=float(delta),
             )
         )
 

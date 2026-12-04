@@ -12,7 +12,7 @@ from typing import cast
 import pandas as pd
 
 from ...config import settings
-from ...const import STRATEGY_ALIASES, Strategies
+from ...const import Strategies, resolve_strategy_enum
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.market_data_provider import MarketDataProvider
 from ...database.repositories.trade import TradeRepository
@@ -198,14 +198,20 @@ class TradeManager:
         symbol: str,
         trade: dict[str, object],
         lookback_days: int = 60,
+        *,
+        start_date: str | None = None,
     ) -> pd.DataFrame:
         """Loads price history for a trade with pre-entry lookback buffer."""
-        actual_lookback = _resolve_trade_lookback_days(
-            str(trade.get("strategy", "")), lookback_days=lookback_days
-        )
-        start_date = _resolve_history_start_date(trade, lookback_days=actual_lookback)
+        resolved_start_date = start_date
+        if resolved_start_date is None:
+            actual_lookback = _resolve_trade_lookback_days(
+                str(trade.get("strategy", "")), lookback_days=lookback_days
+            )
+            resolved_start_date = _resolve_history_start_date(
+                trade, lookback_days=actual_lookback
+            )
         return self.market_repository.get_symbol_history_raw(
-            symbol, start_date=start_date
+            symbol, start_date=resolved_start_date
         )
 
     def _get_wbs_qualifying_setups(
@@ -292,22 +298,20 @@ class TradeManager:
         return strategy.get_daily_updates(cast(TradeData, trade), history_dataframe)
 
     def _get_ndx_momentum_leaders(self) -> set[str]:
-        """Loads current leader symbols for NDXMomentum strategy."""
+        """Loads current leader symbols for NDXMomentum strategy.
+
+        Fails closed on database errors to prevent falsely closing active positions.
+        """
         try:
-            ndx_trades = self.trade_repository.get_all_by_strategy(
+            ndx_trades: object = self.trade_repository.get_all_by_strategy(
                 Strategies.NDXMomentum
             )
             if isinstance(ndx_trades, list):
                 return NDXMomentumTradeStrategy.extract_latest_leaders(ndx_trades)
-        except (
-            sqlite3.OperationalError,
-            sqlite3.DatabaseError,
-            Exception,
-        ) as database_error:
-            logger.warning(
-                "Database error loading NDX leaders. Defaulting to empty set: %s",
-                database_error,
-            )
+        except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:
+            raise RuntimeError(
+                "Database unavailable loading NDX momentum leaders. Halting."
+            ) from database_error
         return set()
 
     def _resolve_strategy_name(self, name: str) -> Strategies | None:
@@ -322,20 +326,11 @@ class TradeManager:
         if not name:
             return None
 
-        try:
-            return Strategies(name)
-        except ValueError as value_error:
-            logger.debug(
-                "Strategy name '%s' is not direct member of Strategies enum: %s",
-                name,
-                value_error,
-            )
+        resolved = resolve_strategy_enum(name)
+        if resolved is not None:
+            return resolved
 
-        lower_name = name.lower()
-        if lower_name in STRATEGY_ALIASES:
-            return STRATEGY_ALIASES[lower_name]
-
-        clean_name = re.sub(r"[^a-z0-9]", "", lower_name)
+        clean_name = re.sub(r"[^a-z0-9]", "", name.lower())
         keyword_mappings: tuple[tuple[str, Strategies], ...] = (
             ("turnover", Strategies.TurnOverTiming),
             ("dip", Strategies.DipBuyer),
@@ -371,6 +366,45 @@ class TradeManager:
         )
         return None
 
+    def _group_trade_symbols_by_strategy(
+        self,
+        trades: list[dict[str, object]],
+        *,
+        normalize: bool = False,
+    ) -> dict[Strategies, set[str]]:
+        """Groups trade symbols by resolved strategy enum."""
+        grouped: dict[Strategies, set[str]] = {}
+        for trade in trades:
+            resolved_strategy = self._resolve_strategy_name(
+                str(trade.get("strategy", ""))
+            )
+            if resolved_strategy is None:
+                continue
+            symbol = str(trade.get("symbol", ""))
+            if normalize:
+                symbol = symbol.upper().strip()
+            grouped.setdefault(resolved_strategy, set()).add(symbol)
+        return grouped
+
+    def _load_created_and_active_symbols(
+        self,
+    ) -> tuple[list[dict[str, object]], dict[Strategies, set[str]]]:
+        """Loads sorted CREATED trades and currently ACTIVE symbols grouped by strategy."""
+        try:
+            created_trades = self._sort_created_trades(
+                self.trade_repository.get_by_status(TradeStatus.CREATED)
+            )
+            current_active_trades = self.trade_repository.get_by_status(
+                TradeStatus.ACTIVE
+            )
+        except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:
+            raise RuntimeError(
+                "Database unavailable during created trade load. Halting daily process."
+            ) from database_error
+        return created_trades, self._group_trade_symbols_by_strategy(
+            current_active_trades
+        )
+
     def run_daily_process(self, reference_date: str | None = None) -> None:
         """Orchestrates the full EOD batch: exit checks then entry checks.
 
@@ -382,7 +416,6 @@ class TradeManager:
         """
         logger.info("TradeManager: Starting daily process.")
 
-        # 1. Active trade exit checks
         try:
             active_trades = self.trade_repository.get_by_status(TradeStatus.ACTIVE)
         except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:
@@ -390,7 +423,6 @@ class TradeManager:
                 "Database unavailable during active trade load. Halting daily process."
             ) from database_error
 
-        # Get latest leaders for NDXMomentum strategy
         ndx_leaders = self._get_ndx_momentum_leaders()
         self._wbs_run_cache = {}
         try:
@@ -404,30 +436,9 @@ class TradeManager:
                     wbs_setups_cache=self._wbs_run_cache,
                 )
 
-            # 2. Pending trade entry checks
-            try:
-                created_trades = self._sort_created_trades(
-                    self.trade_repository.get_by_status(TradeStatus.CREATED)
-                )
-                # Re-fetch active trades because some might have closed in step 1
-                current_active_trades = self.trade_repository.get_by_status(
-                    TradeStatus.ACTIVE
-                )
-                # Group active trade symbols by their resolved strategy enum
-                active_symbols_by_strategy: dict[Strategies, set[str]] = {}
-                for active_trade in current_active_trades:
-                    resolved_strategy = self._resolve_strategy_name(
-                        str(active_trade.get("strategy", ""))
-                    )
-                    if resolved_strategy:
-                        active_symbols_by_strategy.setdefault(
-                            resolved_strategy, set()
-                        ).add(str(active_trade["symbol"]))
-            except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:
-                raise RuntimeError(
-                    "Database unavailable during created trade load. Halting daily process."
-                ) from database_error
-
+            created_trades, active_symbols_by_strategy = (
+                self._load_created_and_active_symbols()
+            )
             logger.info("Checking %d pending trades for entries.", len(created_trades))
             for trade in created_trades:
                 resolved_strategy = self._resolve_strategy_name(
@@ -575,19 +586,19 @@ class TradeManager:
             return
 
         try:
+            actual_lookback = _resolve_trade_lookback_days(
+                strategy_name, lookback_days=60
+            )
+            start_date = _resolve_history_start_date(
+                trade, lookback_days=actual_lookback
+            )
             history_dataframe = self._load_trade_history(
-                symbol, trade, lookback_days=60
+                symbol, trade, start_date=start_date
             )
             if history_dataframe.empty:
                 return
 
             if verify_recency:
-                actual_lookback = _resolve_trade_lookback_days(
-                    strategy_name, lookback_days=60
-                )
-                start_date = _resolve_history_start_date(
-                    trade, lookback_days=actual_lookback
-                )
                 is_valid, history_dataframe = self._verify_and_sync_recency(
                     symbol, history_dataframe, start_date, reference_date
                 )
@@ -722,8 +733,8 @@ class TradeManager:
     def generate_daily_orders(self, reference_date: str | None = None) -> str | None:
         """Generates daily order file in CSV format for CREATED and ACTIVE trades.
 
-        Processes only specific strategies (ndx_momentum, turnover_timing,
-        two_percent) and writes the result to a CSV file in data/orders/.
+        Exports all strategies listed in `_CSV_SUPPORTED_STRATEGIES` to
+        `data/orders/orders_YYYY_MM_DD.csv`.
 
         Args:
             reference_date: ISO date string (YYYY-MM-DD) for the output filename.
@@ -858,14 +869,9 @@ class TradeManager:
         active_exit_orders: list[tuple[dict[str, object], Order]],
     ) -> dict[Strategies, set[str]]:
         """Groups normalized symbols with generated exit orders by resolved strategy."""
-        exiting_by_strategy: dict[Strategies, set[str]] = {}
-        for trade, _ in active_exit_orders:
-            resolved = self._resolve_strategy_name(str(trade.get("strategy", "")))
-            if resolved is not None:
-                exiting_by_strategy.setdefault(resolved, set()).add(
-                    str(trade.get("symbol", "")).upper().strip()
-                )
-        return exiting_by_strategy
+        return self._group_trade_symbols_by_strategy(
+            [trade for trade, _ in active_exit_orders], normalize=True
+        )
 
     def _collect_entry_orders_for_created_trades(
         self,
@@ -905,6 +911,7 @@ class TradeManager:
                 resolved_strategy,
                 active_symbols_by_strategy,
                 effective_active_by_strategy,
+                policies=policies,
             ):
                 continue
 
@@ -938,12 +945,17 @@ class TradeManager:
         resolved_strategy: Strategies | None,
         active_symbols_by_strategy: dict[Strategies, set[str]],
         effective_active_by_strategy: dict[Strategies, set[str]],
+        *,
+        policies: dict[Strategies, _StrategySlotPolicy] | None = None,
     ) -> bool:
         """Checks whether a CREATED trade entry order is blocked by active position or capacity."""
         if not resolved_strategy:
             return False
 
-        policy = self._get_slot_policies().get(resolved_strategy)
+        resolved_policies = (
+            policies if policies is not None else self._get_slot_policies()
+        )
+        policy = resolved_policies.get(resolved_strategy)
         if policy is not None:
             return self._is_capacity_capped_entry_blocked(
                 symbol,
@@ -1082,17 +1094,21 @@ def _resolve_wbs_eval_dates(
     return prior_date, current_date
 
 
-def _extract_trade_status(updates: dict[str, object]) -> TradeStatus | None:
-    """Extracts a TradeStatus enum member from transition updates if present."""
-    status_val = updates.get("status")
-    if isinstance(status_val, TradeStatus):
-        return status_val
-    if isinstance(status_val, str):
+def _normalize_trade_status(status_value: object) -> TradeStatus | None:
+    """Normalizes a TradeStatus enum member or raw string into TradeStatus."""
+    if isinstance(status_value, TradeStatus):
+        return status_value
+    if isinstance(status_value, str):
         try:
-            return TradeStatus(status_val)
+            return TradeStatus(status_value)
         except ValueError:
             return None
     return None
+
+
+def _extract_trade_status(updates: dict[str, object]) -> TradeStatus | None:
+    """Extracts a TradeStatus enum member from transition updates if present."""
+    return _normalize_trade_status(updates.get("status"))
 
 
 def _is_transition_status(
@@ -1101,9 +1117,7 @@ def _is_transition_status(
     """Checks whether a TradeTransition sets the given target status."""
     if transition is None:
         return False
-    status_val = transition.updates.get("status")
-    status_str = status_val.value if hasattr(status_val, "value") else status_val
-    return status_str == target_status.value
+    return _normalize_trade_status(transition.updates.get("status")) == target_status
 
 
 def _extract_anchor_date(trade: dict[str, object]) -> str | None:
