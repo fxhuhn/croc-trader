@@ -49,3 +49,4 @@ scripts/temp_*.py
 # MCP & API Referenzen
 references/mcp.md
 references/api.md
+mutants/

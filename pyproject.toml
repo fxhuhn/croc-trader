@@ -122,7 +122,17 @@ markers = [
 ]
 
 [tool.mutmut]
-source_paths = [
+source_paths = ["app"]
+also_copy = [
+    "settings.yaml",
+    "scripts",
+    "data/holidays.yaml",
+    "data/preferred_symbols.json",
+    "data/ranking_2026.yaml",
+    "data/symbol_cache.json",
+    "data/symbol_exchange.json",
+]
+only_mutate = [
     "app/services/market/provider.py",
     "app/services/market/quality.py",
     "app/services/market/tv_provider.py",
@@ -136,6 +146,9 @@ source_paths = [
     "app/services/screener/strategies/turnover_timing.py",
     "app/services/screener/strategies/two_percent_strategy.py",
     "app/services/screener/strategies/wounded_bull_sprint.py",
+    "app/services/trade_manager/order_export.py",
+    "app/services/trade_manager/reality_check.py",
+    "app/services/trade_manager/strategies/abstract.py",
     "app/services/trade_manager/strategies/bounce_bandit.py",
     "app/services/trade_manager/strategies/bridge_scout.py",
     "app/services/trade_manager/strategies/dip_buyer.py",
@@ -144,11 +157,8 @@ source_paths = [
     "app/services/trade_manager/strategies/tgim.py",
     "app/services/trade_manager/strategies/two_percent_strategy.py",
     "app/services/trade_manager/strategies/wounded_bull_sprint.py",
-
     "app/tools/indicators.py",
 ]
-backup = false
-runner = "pytest"
 
 
 
