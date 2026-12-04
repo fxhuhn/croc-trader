@@ -518,3 +518,143 @@ def test_tgim_skips_when_prior_week_position_still_active(
 
     assert hits == 0
     mock_trade_repo.create_trade.assert_not_called()
+
+
+def test_tgim_resolve_setup_prices_and_postmarket_boundaries(
+    tgim_strategy: TGIMStrategy,
+) -> None:
+    """Verifies exact Decimal tuples and length/freshness/strict-inequality boundaries."""
+    from decimal import Decimal
+
+    target_monday = datetime.date(2026, 7, 20)
+    target_str = "2026-07-20"
+    expected_friday = datetime.date(2026, 7, 17)
+
+    # Empty & 1-bar history -> None
+    assert (
+        tgim_strategy._resolve_setup_prices(pd.DataFrame(), target_monday, target_str)
+        is None
+    )
+    one_bar = pd.DataFrame([{"date": pd.Timestamp("2026-07-17"), "close": 495.0}])
+    assert (
+        tgim_strategy._resolve_setup_prices(one_bar, target_monday, target_str) is None
+    )
+
+    # Stale pre-market history (latest is Wednesday) -> None
+    stale_pre = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-07-14"), "close": 500.0},
+            {"date": pd.Timestamp("2026-07-15"), "close": 495.0},
+        ]
+    )
+    assert (
+        tgim_strategy._resolve_setup_prices(stale_pre, target_monday, target_str)
+        is None
+    )
+
+    # Valid 2-bar pre-market where Thursday < Friday -> threshold is Thursday close
+    valid_pre = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-07-16"), "close": 492.5},
+            {"date": pd.Timestamp("2026-07-17"), "close": 495.0},
+        ]
+    )
+    assert tgim_strategy._resolve_setup_prices(
+        valid_pre, target_monday, target_str
+    ) == (
+        Decimal("492.5"),
+        0.0,
+        Decimal("495.0"),
+        Decimal("492.5"),
+    )
+
+    # Post-market with only 2 bars (< 3) -> None
+    short_post = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-07-17"), "close": 495.0},
+            {"date": pd.Timestamp("2026-07-20"), "close": 490.0},
+        ]
+    )
+    assert (
+        tgim_strategy._resolve_postmarket_setup_prices(
+            short_post, target_str, expected_friday
+        )
+        is None
+    )
+
+    # Post-market strict equality boundary: Monday close == min(Fri, Thu) -> None
+    equal_post = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-07-16"), "close": 492.0},
+            {"date": pd.Timestamp("2026-07-17"), "close": 495.0},
+            {"date": pd.Timestamp("2026-07-20"), "close": 492.0},
+        ]
+    )
+    assert (
+        tgim_strategy._resolve_postmarket_setup_prices(
+            equal_post, target_str, expected_friday
+        )
+        is None
+    )
+
+    # Post-market valid signal where Thursday < Friday -> exact tuple
+    valid_post = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-07-16"), "close": 492.0},
+            {"date": pd.Timestamp("2026-07-17"), "close": 495.0},
+            {"date": pd.Timestamp("2026-07-20"), "close": 491.5},
+        ]
+    )
+    assert tgim_strategy._resolve_postmarket_setup_prices(
+        valid_post, target_str, expected_friday
+    ) == (Decimal("492.0"), 491.5, Decimal("495.0"), Decimal("492.0"))
+
+
+def test_tgim_date_helpers_and_eligible_monday(
+    mock_trade_repo: MagicMock, mock_data_provider: MagicMock
+) -> None:
+    """Verifies _extract_candle_date, _resolve_target_date, and _is_eligible_monday."""
+    holiday_checker = MagicMock(spec=MarketHolidayChecker)
+    holiday_checker.is_holiday.side_effect = lambda d: d == datetime.date(2026, 9, 7)
+    holiday_checker.get_holiday_name.return_value = None
+    strategy = TGIMStrategy(
+        trade_repository=mock_trade_repo,
+        data_provider=mock_data_provider,
+        holiday_checker=holiday_checker,
+    )
+
+    expected = datetime.date(2026, 7, 20)
+    assert strategy._extract_candle_date(datetime.date(2026, 7, 20)) == expected
+    assert (
+        strategy._extract_candle_date(datetime.datetime(2026, 7, 20, 16, 0)) == expected
+    )
+    assert strategy._extract_candle_date("2026-07-20T16:00:00") == expected
+
+    # Saturday rolls forward to Monday
+    assert strategy._resolve_target_date(days=0, analysis_date="2026-07-18") == expected
+
+    assert strategy._is_eligible_monday(datetime.date(2026, 7, 21)) is False
+    assert strategy._is_eligible_monday(datetime.date(2026, 7, 20)) is True
+    assert strategy._is_eligible_monday(datetime.date(2026, 9, 7)) is False
+
+    # _resolve_setup_prices passes injected holiday_checker to get_last_completed_trading_day
+    from decimal import Decimal
+
+    good_friday_checker = MagicMock(spec=MarketHolidayChecker)
+    good_friday_checker.is_holiday.side_effect = lambda d: (
+        d == datetime.date(2026, 7, 17)
+    )
+    holiday_strategy = TGIMStrategy(
+        trade_repository=mock_trade_repo,
+        data_provider=mock_data_provider,
+        holiday_checker=good_friday_checker,
+    )
+    thursday_latest = pd.DataFrame(
+        [
+            {"date": pd.Timestamp("2026-07-15"), "close": 499.0},
+            {"date": pd.Timestamp("2026-07-16"), "close": 496.0},
+        ]
+    )
+    assert holiday_strategy._resolve_setup_prices(
+        thursday_latest, datetime.date(2026, 7, 20), "2026-07-20"
+    ) == (Decimal("496.0"), 0.0, Decimal("496.0"), Decimal("499.0"))

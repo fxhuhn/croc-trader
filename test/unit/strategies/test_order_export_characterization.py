@@ -11,8 +11,11 @@ These tests secure the exact baseline behavior before refactoring, covering:
 """
 
 import csv
+import os
 from decimal import Decimal
 from pathlib import Path
+
+import pytest
 
 from app.config import settings
 from app.const import Strategies
@@ -534,3 +537,222 @@ def test_write_csv_orders_file_atomic_publication_leaves_no_temp_files(
     assert csv_file.exists()
     assert list(tmp_path.glob("*.tmp")) == []
     assert [p.name for p in tmp_path.iterdir()] == ["orders_2026_11_28.csv"]
+
+
+def test_resolve_output_directory_and_override_branches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exercises all _resolve_output_directory and _get_override_for_symbol branches."""
+    from types import SimpleNamespace
+
+    from app.services.trade_manager.order_export import (
+        _format_order_price,
+        _get_override_for_symbol,
+        _resolve_output_directory,
+    )
+
+    assert _resolve_output_directory(tmp_path) == tmp_path
+
+    # database=None -> default data/orders
+    monkeypatch.setattr(settings.app, "database", None, raising=False)
+    assert _resolve_output_directory() == Path("data/orders")
+
+    # Absolute path in folders["orders"]
+    abs_orders = tmp_path / "abs_orders"
+    monkeypatch.setattr(
+        settings.app,
+        "database",
+        SimpleNamespace(base_folder="data", folders={"orders": str(abs_orders)}),
+        raising=False,
+    )
+    assert _resolve_output_directory() == abs_orders
+
+    # Relative path already prefixed with base_folder
+    monkeypatch.setattr(
+        settings.app,
+        "database",
+        SimpleNamespace(
+            base_folder="custom_base", folders={"orders": "custom_base/orders"}
+        ),
+        raising=False,
+    )
+    assert _resolve_output_directory() == Path("custom_base/orders")
+
+    # Relative path without base_folder prefix
+    monkeypatch.setattr(
+        settings.app,
+        "database",
+        SimpleNamespace(base_folder="custom_base", folders={"orders": "orders_sub"}),
+        raising=False,
+    )
+    assert _resolve_output_directory() == Path("custom_base/orders_sub")
+
+    # Missing "orders" key -> default data/orders
+    monkeypatch.setattr(
+        settings.app,
+        "database",
+        SimpleNamespace(base_folder="custom_base", folders={}),
+        raising=False,
+    )
+    assert _resolve_output_directory() == Path("data/orders")
+
+    # database object without folders or base_folder attributes
+    monkeypatch.setattr(settings.app, "database", SimpleNamespace(), raising=False)
+    assert _resolve_output_directory() == Path("data/orders")
+    monkeypatch.setattr(
+        settings.app,
+        "database",
+        SimpleNamespace(folders={"orders": "orders_only"}),
+        raising=False,
+    )
+    assert _resolve_output_directory() == Path("data/orders_only")
+    monkeypatch.delattr(settings.app, "database", raising=False)
+    assert _resolve_output_directory() == Path("data/orders")
+
+    # _get_override_for_symbol edge cases
+    assert _get_override_for_symbol("AAPL", {"AAPL": {"exchange": "ISLAND"}}) == {
+        "exchange": "ISLAND"
+    }
+    assert _get_override_for_symbol("AAPL", {"AAPL": "invalid"}) == {}
+    monkeypatch.setattr(settings.app, "order_overrides", "not-a-dict", raising=False)
+    assert _get_override_for_symbol("AAPL") == {}
+    monkeypatch.delattr(settings.app, "order_overrides", raising=False)
+    assert _get_override_for_symbol("AAPL") == {}
+
+    # _format_order_price rounding & trailing-zero trimming
+    assert _format_order_price(150.0) == "150.00"
+    assert _format_order_price(Decimal("150.1")) == "150.10"
+    assert _format_order_price(Decimal("150.12345")) == "150.1235"
+    assert _format_order_price(Decimal("150.1230")) == "150.123"
+    assert _format_order_price(Decimal("150.1200")) == "150.12"
+
+
+def test_write_csv_orders_idempotency_replacement_empty_rows_and_atomic_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verifies empty-legs None return, hash-based skip, content replacement, and tmp cleanup."""
+    from unittest.mock import MagicMock
+
+    trade: TradeData = {
+        "id": "77",
+        "symbol": "AAPL",
+        "strategy": Strategies.DipBuyer.value,
+        "status": TradeStatus.CREATED.value,
+    }
+
+    # Order with no entry and no exits produces 0 rows -> returns None
+    empty_order = Order(
+        id="empty",
+        symbol="AAPL",
+        quantity=5,
+        mode="Entry",
+        entry=None,
+        exits=[],
+        last_status="CREATED",
+    )
+    assert (
+        write_csv_orders_file(
+            orders_data=[(trade, empty_order)],
+            date_string="2026-11-29",
+            ibkr_account_id="U123456",
+            resolve_strategy_fn=lambda _: Strategies.DipBuyer,
+            output_directory=tmp_path,
+        )
+        is None
+    )
+    assert list(tmp_path.iterdir()) == []
+
+    # First write into nested non-existent directory with fallback quantity and unpriced MOC exit
+    nested_dir = tmp_path / "deep" / "orders"
+    order_v1 = Order(
+        id="v1",
+        symbol="AAPL",
+        quantity=12,
+        mode="BRACKET",
+        entry=OrderLeg(
+            action="BUY",
+            type="LMT",
+            price=Decimal("150.50"),
+            quantity=None,
+            time_in_force="DAY",
+        ),
+        exits=[
+            OrderLeg(
+                action="SELL",
+                type="MOC",
+                price=Decimal("0.00"),
+                quantity=None,
+                time_in_force="DAY",
+            )
+        ],
+        last_status="CREATED",
+    )
+    path_v1 = write_csv_orders_file(
+        orders_data=[(trade, order_v1)],
+        date_string="2026-11-29",
+        ibkr_account_id="U123456",
+        resolve_strategy_fn=lambda _: Strategies.DipBuyer,
+        output_directory=nested_dir,
+    )
+    assert path_v1 is not None
+    raw_bytes = path_v1.read_bytes()
+    assert b"\r\n" not in raw_bytes
+    assert b",12,LMT,150.50,DAY," in raw_bytes
+    assert b",12,MOC,,DAY," in raw_bytes
+
+    # Identical second write skips os.replace
+    spy_replace = MagicMock(side_effect=os.replace)
+    monkeypatch.setattr(
+        "app.services.trade_manager.order_export.os.replace", spy_replace
+    )
+    path_same = write_csv_orders_file(
+        orders_data=[(trade, order_v1)],
+        date_string="2026-11-29",
+        ibkr_account_id="U123456",
+        resolve_strategy_fn=lambda _: Strategies.DipBuyer,
+        output_directory=nested_dir,
+    )
+    assert path_same == path_v1
+    spy_replace.assert_not_called()
+
+    # Changed content replaces file
+    order_v2 = Order(
+        id="v2",
+        symbol="AAPL",
+        quantity=15,
+        mode="Entry",
+        entry=OrderLeg(
+            action="BUY",
+            type="LMT",
+            price=Decimal("151.00"),
+            quantity=15,
+            time_in_force="DAY",
+        ),
+        exits=[],
+        last_status="CREATED",
+    )
+    path_v2 = write_csv_orders_file(
+        orders_data=[(trade, order_v2)],
+        date_string="2026-11-29",
+        ibkr_account_id="U123456",
+        resolve_strategy_fn=lambda _: Strategies.DipBuyer,
+        output_directory=nested_dir,
+    )
+    assert path_v2 == path_v1
+    spy_replace.assert_called_once()
+    assert b",15,LMT,151.00,DAY," in path_v2.read_bytes()
+
+    # Failure during os.replace cleans up temp file and re-raises
+    monkeypatch.setattr(
+        "app.services.trade_manager.order_export.os.replace",
+        MagicMock(side_effect=OSError("disk full")),
+    )
+    with pytest.raises(OSError, match="disk full"):
+        write_csv_orders_file(
+            orders_data=[(trade, order_v1)],
+            date_string="2026-11-29",
+            ibkr_account_id="U123456",
+            resolve_strategy_fn=lambda _: Strategies.DipBuyer,
+            output_directory=nested_dir,
+        )
+    assert list(nested_dir.glob("*.tmp")) == []
