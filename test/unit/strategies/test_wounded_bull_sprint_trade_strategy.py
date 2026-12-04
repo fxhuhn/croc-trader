@@ -585,3 +585,100 @@ def test_wbs_get_daily_updates_and_exit_order_setup_parity() -> None:
     )
     assert exit_order is not None
     assert exit_order.exits[0].action == "SELL"
+
+
+def test_wbs_entry_blocking_conditions_normalization_reasons_and_filter_injection() -> (
+    None
+):
+    """Verifies injected symbol_filter, case/whitespace normalization, and exact rejection reasons."""
+    from unittest.mock import MagicMock
+
+    custom_filter = MagicMock()
+    custom_filter.get_related_symbols.side_effect = lambda sym: {sym}
+    strategy = WoundedBullSprintTradeStrategy(
+        max_positions=2, symbol_filter=custom_filter
+    )
+    assert strategy._symbol_filter is custom_filter
+
+    history = pd.DataFrame(
+        [
+            {"date": "2026-07-20", "open": 100.0, "close": 100.0},
+            {"date": "2026-07-21", "open": 101.0, "close": 101.0},
+        ]
+    )
+    trade: TradeData = {
+        "id": "W1",
+        "symbol": " aapl ",
+        "strategy": Strategies.WoundedBullSprint.value,
+        "signal_context": '{"date": "2026-07-20"}',
+    }
+
+    # active_symbols=None bypasses duplicate/capacity guards
+    assert (
+        strategy._check_entry_blocking_conditions(trade, "2026-07-21", history, None)
+        is None
+    )
+
+    # Case/whitespace-normalized duplicate -> exact reason
+    dup = strategy._check_entry_blocking_conditions(
+        trade, "2026-07-21", history, {"  AAPL  "}
+    )
+    assert dup is not None
+    assert dup.reason == "REJECTED: Position already active"
+    custom_filter.get_related_symbols.assert_called_with("AAPL")
+
+    # Exact capacity reached -> exact reason
+    cap = strategy._check_entry_blocking_conditions(
+        trade, "2026-07-21", history, {"MSFT", "NVDA"}
+    )
+    assert cap is not None
+    assert cap.reason == "REJECTED: Max positions reached"
+
+    # Under capacity, non-duplicate, exactly 1 trading day post signal -> allowed (None)
+    assert (
+        strategy._check_entry_blocking_conditions(
+            trade, "2026-07-21", history, {"MSFT"}
+        )
+        is None
+    )
+
+    # Default constructor values
+    default_strategy = WoundedBullSprintTradeStrategy()
+    assert default_strategy.max_holding_bars == 6
+    assert default_strategy.max_positions == 5
+    # Default evaluate_wbs_exit args
+    assert evaluate_wbs_exit(6, 100.0, 105.0) == (True, "TE")
+
+
+def test_wbs_build_exit_transition_and_evaluate_wbs_exit_boundaries() -> None:
+    """Verifies _build_exit_transition fields and evaluate_wbs_exit strict comparison bounds."""
+    strategy = WoundedBullSprintTradeStrategy()
+    trade: TradeData = {
+        "id": "W2",
+        "symbol": "MSFT",
+        "strategy": Strategies.WoundedBullSprint.value,
+        "entry_price": 100.0,
+        "current_size": 10,
+    }
+    candle = pd.Series({"date": "2026-07-25", "open": 112.5, "close": 115.0})
+
+    tp_transition = strategy._build_exit_transition(
+        trade, candle, "2026-07-25", "clexit"
+    )
+    assert tp_transition.updates["status"] == TradeStatus.CLOSED
+    assert tp_transition.updates["exit_price"] == 112.5
+    assert tp_transition.updates["exit_reason"] == ExitReason.TAKE_PROFIT
+    assert tp_transition.updates["exit_date"] == "2026-07-25"
+
+    te_transition = strategy._build_exit_transition(trade, candle, "2026-07-25", "TE")
+    assert te_transition.updates["exit_reason"] == ExitReason.TIME_STOP
+    assert te_transition.updates["exit_price"] == 112.5
+
+    # Strict > boundary: close == previous_high does not trigger clexit
+    assert evaluate_wbs_exit(1, 105.0, 105.0, False, max_holding_bars=6) == (
+        False,
+        None,
+    )
+    # Exact bars_held == 5 < 6 does not trigger TE; bars_held == 6 triggers TE even if setup today
+    assert evaluate_wbs_exit(5, 100.0, 105.0, True, max_holding_bars=6) == (False, None)
+    assert evaluate_wbs_exit(6, 120.0, 105.0, True, max_holding_bars=6) == (True, "TE")

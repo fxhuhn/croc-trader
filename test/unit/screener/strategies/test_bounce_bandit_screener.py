@@ -128,3 +128,109 @@ def test_evaluate_bounce_bandit_setup_pure_core() -> None:
     assert result.is_signal is True
     assert result.current_close == 515.0
     assert result.target_price > 0.0
+
+
+def test_evaluate_bounce_bandit_setup_exact_fields_and_boundaries() -> None:
+    """Verifies exact calculated fields, length guard, and every rejection boundary."""
+    import pytest
+
+    from app.services.screener.strategies.bounce_bandit import (
+        BounceBanditConfiguration,
+        BounceBanditStrategy,
+        evaluate_bounce_bandit_setup,
+    )
+    from app.tools.indicators import (
+        calculate_atr,
+        calculate_rsi,
+        calculate_rsi_exit_target,
+        calculate_sma,
+    )
+
+    cfg = BounceBanditConfiguration(
+        trend_sma_len=10,
+        atr_len=3,
+        max_atr_pct=2.5,
+        rsi_entry_threshold=20.0,
+        exit_sma_len=4,
+        rsi_window=2,
+        rsi_exit_target=75.0,
+        lookback_buffer_bars=2,
+    )
+
+    # Length boundary: trend_sma_len + buffer - 1 = 11 -> None
+    short_close = pd.Series([100.0] * 11)
+    assert (
+        evaluate_bounce_bandit_setup(
+            short_close, short_close + 0.5, short_close - 0.5, cfg
+        )
+        is None
+    )
+
+    # Exact minimum length 12 with valid signal (RSI(2) < 20, ATR% < 2.5%, Close > SMA10)
+    closes_list = [
+        100.0,
+        101.0,
+        102.0,
+        103.0,
+        104.0,
+        105.0,
+        106.0,
+        107.0,
+        108.0,
+        109.0,
+        108.5,
+        106.5,
+    ]
+    close_s = pd.Series(closes_list)
+    high_s = close_s + 0.2
+    low_s = close_s - 0.2
+
+    res = evaluate_bounce_bandit_setup(close_s, high_s, low_s, cfg)
+    assert res is not None
+    assert res.is_signal is True
+    assert res.current_close == pytest.approx(106.5)
+    assert res.prev_close_1 == pytest.approx(108.5)
+    assert res.prev_close_2 == pytest.approx(109.0)
+    assert res.current_sma_200 == pytest.approx(
+        float(calculate_sma(close_s, 10).iloc[-1])
+    )
+    assert res.current_sma_8 == pytest.approx(float(calculate_sma(close_s, 4).iloc[-1]))
+    expected_atr = float(calculate_atr(high_s, low_s, close_s, 3).iloc[-1])
+    assert res.current_atr_10 == pytest.approx(expected_atr)
+    assert res.current_atr_pct == pytest.approx((expected_atr / 106.5) * 100.0)
+    assert res.current_rsi_2 == pytest.approx(float(calculate_rsi(close_s, 2).iloc[-1]))
+    expected_sma_exit = float(close_s.iloc[-3:].mean()) + 0.01
+    expected_rsi_exit = calculate_rsi_exit_target(close_s, window=2, rsi_target=75.0)
+    assert res.required_sma_exit == pytest.approx(expected_sma_exit)
+    assert res.required_rsi_exit == pytest.approx(expected_rsi_exit)
+    assert res.target_price == pytest.approx(min(expected_sma_exit, expected_rsi_exit))
+
+    # Pullback failure: close equals prev_close_1 -> is_signal False
+    no_pullback = pd.Series(closes_list[:-1] + [108.5])
+    res_no_pb = evaluate_bounce_bandit_setup(
+        no_pullback, no_pullback + 0.3, no_pullback - 0.3, cfg
+    )
+    assert res_no_pb is not None and res_no_pb.is_signal is False
+
+    # High volatility failure: ATR% >= max_atr_pct -> is_signal False
+    res_hi_vol = evaluate_bounce_bandit_setup(
+        close_s, close_s + 5.0, close_s - 5.0, cfg
+    )
+    assert res_hi_vol is not None and res_hi_vol.is_signal is False
+
+    # Zero close guard: safe_close replaces 0.0 with NaN -> atr_pct is NaN and is_signal False
+    zero_close = pd.Series(closes_list[:-1] + [0.0])
+    res_zero = evaluate_bounce_bandit_setup(
+        zero_close, zero_close + 0.3, zero_close - 0.3, cfg
+    )
+    assert res_zero is not None
+    assert pd.isna(res_zero.current_atr_pct)
+    assert res_zero.is_signal is False
+
+    # BounceBanditStrategy.__init__ custom configuration injection
+    custom_strategy = BounceBanditStrategy(
+        trade_repository=MagicMock(),
+        data_provider=MagicMock(),
+        configuration=cfg,
+    )
+    assert custom_strategy.configuration is cfg

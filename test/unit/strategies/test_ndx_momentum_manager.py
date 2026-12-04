@@ -593,3 +593,64 @@ def test_manager_bear_regime_exits_dropped_symbol_and_opens_no_replacement(
         exiting_symbols_by_strategy={Strategies.NDXMomentum: {"E"}},
     )
     assert entry_orders == []
+
+
+def test_ndx_created_trade_sort_key_exact_tuples_and_invalid_scores() -> None:
+    """Verifies exact sort key tuples including negative, missing, and invalid scores."""
+    from app.services.trade_manager.strategies.ndx_momentum import (
+        ndx_created_trade_sort_key,
+    )
+
+    assert ndx_created_trade_sort_key(
+        {"symbol": "AAPL", "signal_context": '{"momentum_score": 42.5}'}
+    ) == (-42.5, "AAPL")
+    assert ndx_created_trade_sort_key(
+        {"symbol": "NEG", "signal_context": '{"momentum_score": -10.0}'}
+    ) == (10.0, "NEG")
+    assert ndx_created_trade_sort_key(
+        {"symbol": "BAD", "signal_context": '{"momentum_score": "not-a-float"}'}
+    ) == (float("inf"), "BAD")
+    assert ndx_created_trade_sort_key({"signal_context": "{}"}) == (float("inf"), "")
+
+
+def test_extract_latest_leaders_edge_cases() -> None:
+    """Verifies leader extraction skips blank symbols, handles missing dates, and picks latest date."""
+    from app.services.trade_manager.strategies.ndx_momentum import (
+        NDXMomentumTradeStrategy,
+    )
+
+    assert NDXMomentumTradeStrategy.extract_latest_leaders([]) == set()
+
+    trades: list[dict[str, object]] = [
+        {"symbol": "", "signal_context": '{"date": "2026-03-01"}'},
+        {"symbol": "OLD", "signal_context": '{"date": "2026-01-31"}'},
+        {"symbol": "NO_DATE", "signal_context": "{}"},
+        {"symbol": "NEW1", "signal_context": '{"date": "2026-02-28"}'},
+        {"symbol": "NEW2", "signal_context": '{"date": "2026-02-28"}'},
+        {"symbol": "STALE", "signal_context": '{"date": "2026-01-15"}'},
+    ]
+    assert NDXMomentumTradeStrategy.extract_latest_leaders(trades) == {"NEW1", "NEW2"}
+
+
+def test_month_switch_order_and_year_rollover_edge_cases(strategy) -> None:
+    """Verifies _is_month_switch_order empty/parse fallbacks and year-rollover detection."""
+    assert strategy._is_month_switch_order(pd.DataFrame(), "2026-07-01") is False
+
+    bad_history = pd.DataFrame({"date": ["not-a-date"]})
+    assert strategy._is_month_switch_order(bad_history, "2026-07-01") is False
+
+    # Same calendar month, different year -> True
+    year_df = pd.DataFrame({"date": [pd.Timestamp("2025-06-30")]})
+    assert strategy._is_month_switch_order(year_df, "2026-06-30") is True
+
+    # Invalid reference_date falls back to candle-to-candle _is_month_switch
+    switch_df = pd.DataFrame(
+        {"date": [pd.Timestamp("2026-06-30"), pd.Timestamp("2026-07-01")]}
+    )
+    assert strategy._is_month_switch_order(switch_df, "invalid-ref") is True
+
+    # _is_month_switch detects same month across different years
+    year_switch_df = pd.DataFrame(
+        {"date": [pd.Timestamp("2025-06-30"), pd.Timestamp("2026-06-30")]}
+    )
+    assert strategy._is_month_switch(year_switch_df) is True

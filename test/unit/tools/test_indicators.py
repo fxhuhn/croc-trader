@@ -203,3 +203,217 @@ def test_calculate_mtd_return_lookahead_guard() -> None:
     # Must calculate using 2026-07-02 (104.0) vs 2026-06-30 (100.0) -> +4%
     result = calculate_mtd_return(prices, dates, ref_date)
     assert result == pytest.approx(0.04, abs=1e-5)
+
+
+def test_true_range_and_atr_exact_branches() -> None:
+    """Exercises all three True Range branches (tr1, tr2, tr3) and Wilder ATR span."""
+    from app.tools.indicators import calculate_atr, calculate_true_range
+
+    # Bar 0: high-low=4 (tr1)
+    # Bar 1: gap up -> |high - prev_close| = |120 - 100| = 20 (tr2 dominates tr1=5 and tr3=15)
+    # Bar 2: gap down -> |low - prev_close| = |80 - 118| = 38 (tr3 dominates tr1=5 and tr2=33)
+    # Bar 3: inside bar -> high-low=10 (tr1 dominates tr2=7 and tr3=3)
+    high = pd.Series([102.0, 120.0, 85.0, 90.0])
+    low = pd.Series([98.0, 115.0, 80.0, 80.0])
+    close = pd.Series([100.0, 118.0, 83.0, 85.0])
+
+    tr = calculate_true_range(high, low, close)
+    assert pd.isna(tr.iloc[0])
+    assert tr.iloc[1:].tolist() == pytest.approx([20.0, 38.0, 10.0])
+
+    atr = calculate_atr(high, low, close, window=3)
+    expected_atr = tr.ewm(span=(2 * 3) - 1, adjust=False).mean()
+    assert pd.isna(atr.iloc[0])
+    assert atr.iloc[1:].tolist() == pytest.approx(expected_atr.iloc[1:].tolist())
+
+    with pytest.raises(ValueError, match="empty"):
+        calculate_true_range(
+            pd.Series(dtype=float), pd.Series(dtype=float), pd.Series(dtype=float)
+        )
+    with pytest.raises(ValueError, match="empty"):
+        calculate_atr(
+            pd.Series(dtype=float),
+            pd.Series(dtype=float),
+            pd.Series(dtype=float),
+            window=14,
+        )
+
+
+def test_ibs_rsi_and_empty_guards_exact_values() -> None:
+    """Verifies exact IBS zero-range fallback, RSI edge cases, and empty ValueError guards."""
+    from app.tools.indicators import (
+        calculate_ibs,
+        calculate_roc,
+        calculate_rsi,
+        calculate_sma,
+        calculate_volume_sma,
+        extract_safe_float,
+    )
+
+    # IBS normal + zero range (high == low -> denominator replaced with 0.01)
+    ibs = calculate_ibs(
+        high=pd.Series([110.0, 50.0]),
+        low=pd.Series([100.0, 50.0]),
+        close=pd.Series([107.0, 50.005]),
+    )
+    assert ibs.iloc[0] == pytest.approx(0.7)
+    assert ibs.iloc[1] == pytest.approx(0.5)
+
+    # RSI: flat -> 50.0; monotonic up -> 100.0; monotonic down -> 0.0; mixed -> exact Wilder RSI
+    flat_rsi = calculate_rsi(pd.Series([100.0, 100.0, 100.0, 100.0]), window=2)
+    assert flat_rsi.iloc[-1] == pytest.approx(50.0)
+
+    up_rsi = calculate_rsi(pd.Series([100.0, 102.0, 105.0, 109.0]), window=2)
+    assert up_rsi.iloc[-1] == pytest.approx(100.0)
+
+    down_rsi = calculate_rsi(pd.Series([100.0, 98.0, 95.0, 91.0]), window=2)
+    assert down_rsi.iloc[-1] == pytest.approx(0.0)
+
+    mixed = pd.Series([100.0, 104.0, 102.0, 108.0, 105.0])
+    rsi_mixed = calculate_rsi(mixed, window=3)
+    delta = mixed.diff()
+    ag = delta.where(delta > 0, 0).fillna(0).ewm(alpha=1 / 3, adjust=False).mean()
+    al = (-delta.where(delta < 0, 0)).fillna(0).ewm(alpha=1 / 3, adjust=False).mean()
+    expected_rsi = 100 - (100 / (1 + ag / al))
+    assert rsi_mixed.iloc[-1] == pytest.approx(expected_rsi.iloc[-1])
+
+    # Default window=14 differs from window=2
+    long_series = pd.Series([100.0 + ((-1) ** i) * (i % 5 + 1) for i in range(25)])
+    assert calculate_rsi(long_series).iloc[-1] != pytest.approx(
+        calculate_rsi(long_series, window=2).iloc[-1]
+    )
+
+    assert extract_safe_float("12.5") == 12.5
+    assert extract_safe_float(None, default=-1.0) == -1.0
+    assert extract_safe_float("bad", default=3.5) == 3.5
+
+    for fn_call in [
+        lambda: calculate_sma(pd.Series(dtype=float), 5),
+        lambda: calculate_roc(pd.Series(dtype=float), 5),
+        lambda: calculate_volume_sma(pd.Series(dtype=float), 5),
+        lambda: calculate_ibs(
+            pd.Series(dtype=float), pd.Series(dtype=float), pd.Series(dtype=float)
+        ),
+        lambda: calculate_rsi(pd.Series(dtype=float), 14),
+    ]:
+        with pytest.raises(ValueError, match="empty"):
+            fn_call()
+
+
+def test_calculate_max_close_for_rsi_both_branches_and_inverse_verification() -> None:
+    """Verifies exact inverse property of calculate_max_close_for_rsi for both branches."""
+    from app.tools.indicators import calculate_max_close_for_rsi, calculate_rsi
+
+    # Too short (< window + 1) -> NaN
+    assert pd.isna(calculate_max_close_for_rsi(pd.Series([100.0, 101.0]), window=2))
+    assert pd.isna(calculate_max_close_for_rsi(pd.Series(dtype=float), window=2))
+
+    # Branch 1: rsi_decay >= rsi_target (strong uptrend, must drop to reach RSI <= 40)
+    uptrend = pd.Series([100.0, 102.0, 106.0, 112.0])
+    max_close_up = calculate_max_close_for_rsi(uptrend, window=2, rsi_target=40.0)
+    rsi_at_max_up = calculate_rsi(
+        pd.concat([uptrend, pd.Series([max_close_up])], ignore_index=True), window=2
+    ).iloc[-1]
+    assert rsi_at_max_up == pytest.approx(40.0, abs=1e-6)
+
+    # Branch 2: rsi_decay < rsi_target (downtrend, can even bounce slightly and stay <= 40)
+    downtrend = pd.Series([120.0, 115.0, 108.0, 100.0])
+    max_close_down = calculate_max_close_for_rsi(downtrend, window=2, rsi_target=40.0)
+    rsi_at_max_down = calculate_rsi(
+        pd.concat([downtrend, pd.Series([max_close_down])], ignore_index=True), window=2
+    ).iloc[-1]
+    assert rsi_at_max_down == pytest.approx(40.0, abs=1e-6)
+
+    # Flat series (ag_prev + al_prev == 0 -> rsi_decay = 50.0 >= 40.0)
+    flat = pd.Series([100.0, 100.0, 100.0])
+    assert calculate_max_close_for_rsi(
+        flat, window=2, rsi_target=40.0
+    ) == pytest.approx(100.0)
+
+
+def test_calculate_rsi_exit_target_exact_formula_and_boundaries() -> None:
+    """Verifies exact RSI exit target formula across both clamped and positive delta regimes."""
+    from app.tools.indicators import calculate_rsi, calculate_rsi_exit_target
+
+    # Too short -> NaN
+    assert pd.isna(calculate_rsi_exit_target(pd.Series([100.0, 101.0]), window=2))
+    assert pd.isna(calculate_rsi_exit_target(pd.Series(dtype=float), window=2))
+
+    # Oversold downtrend -> required_delta_rsi > 0; appending (target - 0.01) yields exact RSI=75
+    downtrend = pd.Series([120.0, 116.0, 110.0, 102.0])
+    exit_target = calculate_rsi_exit_target(downtrend, window=2, rsi_target=75.0)
+    exact_threshold = exit_target - 0.01
+    rsi_at_threshold = calculate_rsi(
+        pd.concat([downtrend, pd.Series([exact_threshold])], ignore_index=True),
+        window=2,
+    ).iloc[-1]
+    assert rsi_at_threshold == pytest.approx(75.0, abs=1e-6)
+    rsi_at_target = calculate_rsi(
+        pd.concat([downtrend, pd.Series([exit_target])], ignore_index=True), window=2
+    ).iloc[-1]
+    assert rsi_at_target > 75.0
+
+    # Already overbought (required_delta_rsi clamped at 0.0) -> last_close + 0.01
+    overbought = pd.Series([100.0, 105.0, 112.0, 120.0])
+    assert calculate_rsi_exit_target(
+        overbought, window=2, rsi_target=75.0
+    ) == pytest.approx(120.01, abs=1e-6)
+
+    # Mixed series (both avg_gain > 0 and avg_loss > 0) using default args (window=2, rsi_target=75.0)
+    mixed = pd.Series([100.0, 104.0, 101.0, 103.0, 99.0])
+    default_target = calculate_rsi_exit_target(mixed)
+    rsi_at_mixed_threshold = calculate_rsi(
+        pd.concat([mixed, pd.Series([default_target - 0.01])], ignore_index=True),
+        window=2,
+    ).iloc[-1]
+    assert rsi_at_mixed_threshold == pytest.approx(75.0, abs=1e-6)
+    # Also verify exact inverse on mixed series for calculate_max_close_for_rsi with default args
+    from app.tools.indicators import calculate_max_close_for_rsi
+
+    default_max_close = calculate_max_close_for_rsi(mixed)
+    rsi_at_max = calculate_rsi(
+        pd.concat([mixed, pd.Series([default_max_close])], ignore_index=True), window=2
+    ).iloc[-1]
+    assert rsi_at_max == pytest.approx(40.0, abs=1e-6)
+
+
+def test_up_days_count_and_mtd_return_boundaries() -> None:
+    """Verifies exact boundaries for calculate_up_days_count and calculate_mtd_return."""
+    from app.tools.indicators import calculate_mtd_return, calculate_up_days_count
+
+    assert calculate_up_days_count(pd.Series(dtype=float), lookback=3) is None
+    assert calculate_up_days_count(pd.Series([10.0, 11.0, 12.0]), lookback=3) is None
+    # Exact length lookback + 1 = 4 -> 2 up days (10->11, 11->11 flat not counted, 11->12)
+    assert calculate_up_days_count(pd.Series([10.0, 11.0, 11.0, 12.0]), lookback=3) == 2
+
+    # MTD return: empty, DatetimeIndex input, year rollover, and base_close <= 0
+    assert (
+        calculate_mtd_return(
+            pd.Series(dtype=float),
+            pd.Series(dtype="datetime64[ns]"),
+            datetime.date(2026, 2, 1),
+        )
+        == 0.0
+    )
+
+    dt_index = pd.DatetimeIndex(["2025-12-31", "2026-01-15"])
+    assert calculate_mtd_return(
+        pd.Series([100.0, 110.0], index=dt_index), dt_index, datetime.date(2026, 1, 15)
+    ) == pytest.approx(0.10)
+
+    # All bars after reference_date -> 0.0
+    assert (
+        calculate_mtd_return(
+            pd.Series([100.0]), pd.Series(["2026-03-01"]), datetime.date(2026, 2, 1)
+        )
+        == 0.0
+    )
+    # base_close <= 0 -> 0.0
+    assert (
+        calculate_mtd_return(
+            pd.Series([0.0, 105.0]),
+            pd.Series(["2026-01-31", "2026-02-05"]),
+            datetime.date(2026, 2, 5),
+        )
+        == 0.0
+    )
