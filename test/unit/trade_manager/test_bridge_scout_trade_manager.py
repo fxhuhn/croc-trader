@@ -277,3 +277,68 @@ def test_do_manage_active_trade_missing_entry_date_or_empty_history(
         )
         is None
     )
+
+
+def test_init_injects_custom_configuration_and_holiday_checker() -> None:
+    from unittest.mock import MagicMock
+
+    from app.services.screener.strategies.bridge_scout import BridgeScoutConfiguration
+
+    custom_config = BridgeScoutConfiguration()
+    custom_holidays = MagicMock()
+    custom_strategy = BridgeScoutTradeStrategy(
+        configuration=custom_config, holiday_checker=custom_holidays
+    )
+
+    assert custom_strategy.configuration is custom_config
+    assert custom_strategy.holiday_checker is custom_holidays
+
+
+@pytest.mark.parametrize(
+    ("signal_context", "expected_threshold"),
+    [
+        ('{"req_close_rsi40": 142.5}', 142.5),
+        ('{"req_close_rsi40": "138.25"}', 138.25),
+        ('{"req_close_rsi40": 0.0}', 150.0),
+        ('{"req_close_rsi40": -10.0}', 150.0),
+        ('{"req_close_rsi40": "not-a-number"}', 150.0),
+        ('{"req_close_rsi40": null}', 150.0),
+        ("{}", 150.0),
+    ],
+)
+def test_resolve_threshold_price_edge_cases(
+    strategy: BridgeScoutTradeStrategy,
+    sample_trade: dict,
+    signal_context: str,
+    expected_threshold: float,
+) -> None:
+    trade = dict(sample_trade, entry_price=150.0, signal_context=signal_context)
+    assert strategy._resolve_threshold_price(trade) == expected_threshold
+
+
+def test_is_new_calendar_month_session_boundary_and_error_cases(
+    strategy: BridgeScoutTradeStrategy,
+) -> None:
+    history = pd.DataFrame([{"date": "2026-08-28", "open": 100.0, "close": 101.0}])
+
+    assert not strategy._is_new_calendar_month_session(
+        "bad-date", history, "2026-09-01"
+    )
+    assert not strategy._is_new_calendar_month_session("2026-08-27", history, "bad-ref")
+    assert not strategy._is_new_calendar_month_session(
+        "2026-08-27", pd.DataFrame([{"close": 101.0}]), None
+    )
+    assert strategy._is_new_calendar_month_session("2025-08-27", history, "2026-08-28")
+
+
+def test_is_new_calendar_month_session_uses_injected_holiday_checker() -> None:
+    from datetime import date
+    from unittest.mock import MagicMock
+
+    holiday_checker = MagicMock()
+    holiday_checker.is_holiday.side_effect = lambda d: d == date(2026, 8, 31)
+    custom_strategy = BridgeScoutTradeStrategy(holiday_checker=holiday_checker)
+    history = pd.DataFrame([{"date": "2026-08-28", "open": 100.0, "close": 101.0}])
+
+    assert custom_strategy._is_new_calendar_month_session("2026-08-27", history, None)
+    assert holiday_checker.is_holiday.called

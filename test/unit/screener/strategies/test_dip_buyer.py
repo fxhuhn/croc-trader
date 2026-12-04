@@ -274,3 +274,122 @@ def test_process_signals_enforces_max_positions_cap(
         call.kwargs["symbol"] for call in mock_trade_repo.create_trade.call_args_list
     ]
     assert created_symbols == ["MSFT", "NVDA"]
+
+
+def test_get_precheck_candidates_early_returns(
+    strategy: DipBuyerStrategy, mock_data_provider: MagicMock
+) -> None:
+    """Verifies get_precheck_candidates returns [] on every empty/missing boundary."""
+    with patch.object(strategy, "_initialize_symbol_sets"):
+        # 1. Empty universe
+        strategy._dow_set = set()
+        strategy._sp500_set = set()
+        strategy._ndx_set = set()
+        assert strategy.get_precheck_candidates() == []
+
+        # 2. Missing / empty market data
+        strategy._dow_set = {"AAPL"}
+        mock_data_provider.get_universe_daily_data.return_value = {}
+        assert strategy.get_precheck_candidates() == []
+        mock_data_provider.get_universe_daily_data.return_value = {
+            "close": pd.DataFrame()
+        }
+        assert strategy.get_precheck_candidates() == []
+
+        # 3. target_date is None
+        close_df = pd.DataFrame({"AAPL": [100.0]}, index=[pd.Timestamp("2026-02-18")])
+        mock_data_provider.get_universe_daily_data.return_value = {"close": close_df}
+        with patch.object(strategy, "_resolve_target_date", return_value=None):
+            assert strategy.get_precheck_candidates() == []
+
+        # 4. Empty signals
+        with (
+            patch.object(
+                strategy,
+                "_resolve_target_date",
+                return_value=pd.Timestamp("2026-02-18"),
+            ),
+            patch.object(strategy, "_calculate_signals", return_value=pd.DataFrame()),
+        ):
+            assert strategy.get_precheck_candidates() == []
+
+        # 5. SymbolFilter filters out all candidates
+        signals = pd.DataFrame(
+            {
+                "close": [100.126],
+                "setup_score": [3.456],
+                "atr": [4.321],
+                "atr_ratio_3day": [-2.789],
+                "ibs": [0.124],
+            },
+            index=["AAPL"],
+        )
+        with (
+            patch.object(
+                strategy,
+                "_resolve_target_date",
+                return_value=pd.Timestamp("2026-02-18"),
+            ),
+            patch.object(strategy, "_calculate_signals", return_value=signals),
+            patch(
+                "app.services.screener.strategies.dip_buyer.SymbolFilter"
+            ) as mock_filter_cls,
+        ):
+            mock_filter_cls.return_value.filter_symbols.return_value = []
+            assert strategy.get_precheck_candidates() == []
+
+
+def test_get_precheck_candidates_formats_filters_and_limits(
+    strategy: DipBuyerStrategy, mock_data_provider: MagicMock
+) -> None:
+    """Verifies get_precheck_candidates rounds values, applies SymbolFilter, and respects limit."""
+    close_df = pd.DataFrame(
+        {"AAPL": [100.0], "MSFT": [200.0], "NVDA": [300.0]},
+        index=[pd.Timestamp("2026-02-18")],
+    )
+    mock_data_provider.get_universe_daily_data.return_value = {"close": close_df}
+    signals = pd.DataFrame(
+        {
+            "close": [100.126, 200.555, 300.999],
+            "setup_score": [3.456, 2.345, 1.234],
+            "atr": [4.321, 5.678, 6.789],
+            "atr_ratio_3day": [-2.789, -1.543, -1.111],
+            "ibs": [0.124, 0.256, 0.301],
+        },
+        index=["AAPL", "MSFT", "NVDA"],
+    )
+
+    with (
+        patch.object(strategy, "_initialize_symbol_sets"),
+        patch.object(
+            strategy, "_resolve_target_date", return_value=pd.Timestamp("2026-02-18")
+        ) as mock_resolve,
+        patch.object(strategy, "_calculate_signals", return_value=signals),
+        patch(
+            "app.services.screener.strategies.dip_buyer.SymbolFilter"
+        ) as mock_filter_cls,
+    ):
+        strategy._dow_set = {"AAPL"}
+        strategy._sp500_set = {"MSFT"}
+        strategy._ndx_set = {"NVDA"}
+        mock_filter_cls.return_value.filter_symbols.return_value = ["MSFT", "NVDA"]
+
+        result = strategy.get_precheck_candidates(limit=1)
+
+    mock_data_provider.get_universe_daily_data.assert_called_once()
+    assert (
+        mock_data_provider.get_universe_daily_data.call_args.kwargs["days"]
+        == strategy.configuration.lookback_days
+    )
+    mock_resolve.assert_called_once_with(close_df, analysis_date=None, days=0)
+    assert result == [
+        {
+            "symbol": "MSFT",
+            "setup_close": 200.56,
+            "setup_score": 2.35,
+            "atr": 5.68,
+            "atr_ratio_3day": -1.54,
+            "ibs": 0.26,
+            "status": "QUALIFIED",
+        }
+    ]

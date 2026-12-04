@@ -506,3 +506,105 @@ def test_rank_and_filter_top_m_before_uptrend_and_young_ipo_slot() -> None:
         selected = strategy_custom._rank_and_filter_candidates(context)
 
     assert [c["symbol"] for c in selected] == ["S3"]
+
+
+def test_get_precheck_candidates_early_returns(
+    strategy: TurnoverTimingStrategy, mock_market_data_provider: MagicMock
+) -> None:
+    """Verifies get_precheck_candidates returns [] on empty universe or missing data."""
+    mock_market_data_provider.get_latest_date.return_value = None
+
+    with (
+        patch(
+            "app.services.screener.strategies.turnover_timing.ExchangeSymbol"
+        ) as mock_exchange_cls,
+        patch.object(strategy, "_compile_target_universe", return_value=[]),
+    ):
+        mock_exchange_cls.return_value.nasdaq_100 = []
+        mock_exchange_cls.return_value.sp_500 = []
+        mock_exchange_cls.return_value.russell_1000 = []
+        assert strategy.get_precheck_candidates() == []
+
+    with (
+        patch(
+            "app.services.screener.strategies.turnover_timing.ExchangeSymbol"
+        ) as mock_exchange_cls,
+        patch.object(strategy, "_compile_target_universe", return_value=["AAPL"]),
+    ):
+        mock_exchange_cls.return_value.nasdaq_100 = ["AAPL"]
+        mock_exchange_cls.return_value.sp_500 = []
+        mock_exchange_cls.return_value.russell_1000 = []
+        mock_market_data_provider.get_universe_daily_data.return_value = {}
+        assert strategy.get_precheck_candidates() == []
+        mock_market_data_provider.get_universe_daily_data.return_value = {
+            "close": pd.DataFrame()
+        }
+        assert strategy.get_precheck_candidates() == []
+
+
+def test_get_precheck_candidates_formats_and_limits(
+    strategy: TurnoverTimingStrategy, mock_market_data_provider: MagicMock
+) -> None:
+    """Verifies get_precheck_candidates uses latest date, rounds fields, and respects limit."""
+    mock_market_data_provider.get_latest_date.return_value = "2026-07-17"
+    close_df = pd.DataFrame(
+        {"AAPL": [150.0], "MSFT": [300.0]}, index=[pd.Timestamp("2026-07-17")]
+    )
+    mock_market_data_provider.get_universe_daily_data.return_value = {"close": close_df}
+    candidates: list[TurnoverCandidate] = [
+        {
+            "symbol": "AAPL",
+            "close": 150.456,
+            "sma_price": 140.123,
+            "sma_turnover": 5_000_123.7,
+            "atr": 4.567,
+            "indices": "NDX, SPX",
+        },
+        {
+            "symbol": "MSFT",
+            "close": 300.0,
+            "sma_price": 280.0,
+            "sma_turnover": 4_000_000.0,
+            "atr": 6.0,
+            "indices": "NDX",
+        },
+    ]
+
+    with (
+        patch(
+            "app.services.screener.strategies.turnover_timing.ExchangeSymbol"
+        ) as mock_exchange_cls,
+        patch.object(
+            strategy, "_compile_target_universe", return_value=["AAPL", "MSFT"]
+        ),
+        patch.object(strategy, "_calculate_required_lookback", return_value=250),
+        patch.object(
+            strategy, "_identify_strategy_candidates", return_value=candidates
+        ) as mock_identify,
+    ):
+        mock_exchange_cls.return_value.nasdaq_100 = ["AAPL", "MSFT"]
+        mock_exchange_cls.return_value.sp_500 = ["AAPL"]
+        mock_exchange_cls.return_value.russell_1000 = []
+
+        result = strategy.get_precheck_candidates(limit=1)
+
+    mock_market_data_provider.get_universe_daily_data.assert_called_once_with(
+        ["AAPL", "MSFT"], days=250
+    )
+    assert mock_identify.call_args[0][1] == pd.Timestamp("2026-07-17")
+    assert mock_identify.call_args[0][2] == {
+        "NDX": ["AAPL", "MSFT"],
+        "SPX": ["AAPL"],
+        "RUS": [],
+    }
+    assert result == [
+        {
+            "symbol": "AAPL",
+            "close": 150.46,
+            "sma150": 140.12,
+            "turnover_sma20": 5000123,
+            "atr": 4.57,
+            "indices": "NDX, SPX",
+            "status": "QUALIFIED",
+        }
+    ]
