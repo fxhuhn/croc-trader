@@ -260,7 +260,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
         replace_existing=True,
     )
 
-    # --- JOB 3: Chained Morning EOD Pipeline (06:15 Berlin, Mon-Sat) ---
+    # --- JOB 3: Chained Morning EOD Pipeline (07:00 Berlin, Mon-Sat) ---
     # Mon-Fri: Pre-Flight Sync -> TradeManager -> Screener -> OrderGen -> Cache
     # Sat:     Pre-Flight Sync -> TradeManager -> Cache (US Friday Close settlement)
     scheduler.add_job(
@@ -268,8 +268,8 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
         args=[app],
         trigger=CronTrigger(
             day_of_week="mon-sat",
-            hour=6,
-            minute=15,
+            hour=7,
+            minute=0,
             timezone=pytz.timezone("Europe/Berlin"),
         ),
         id="morning_eod_pipeline",

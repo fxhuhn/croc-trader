@@ -213,7 +213,7 @@ def run_daily_eod_pipeline(
 
 
 def run_scheduled_morning_eod_pipeline(app: Flask) -> dict[str, Any]:
-    """Scheduled morning EOD entrypoint (mon-sat 06:15 Europe/Berlin).
+    """Scheduled morning EOD entrypoint (mon-sat 07:00 Europe/Berlin).
 
     Runs full pipeline Mon-Fri; runs settlement-only (Pre-Flight + TradeManager +
     Cache) on Saturday morning to process Friday's US market close.
@@ -356,7 +356,7 @@ def run_active_positions_market_sync(
 ) -> list[str]:
     """Refreshes market data specifically for active and pending trade symbols.
 
-    Runs pre-flight before TradeManager (e.g. at 06:15 Berlin) to reconcile
+    Runs pre-flight before TradeManager (e.g. at 07:00 Berlin) to reconcile
     any unfinalized post-market quotes with official regular market close prices.
 
     Args:

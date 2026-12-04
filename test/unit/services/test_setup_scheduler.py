@@ -29,4 +29,6 @@ def test_configure_scheduler_morning_pipeline_schedule() -> None:
         trigger = pipeline_calls[0].kwargs.get("trigger")
         assert trigger is not None
         assert "mon-sat" in str(trigger)
+        assert "hour='7'" in str(trigger)
+        assert "minute='0'" in str(trigger)
         assert "sun" not in str(trigger.fields[4])
