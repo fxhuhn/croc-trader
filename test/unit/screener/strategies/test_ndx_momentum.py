@@ -558,3 +558,59 @@ def test_create_trades_direct_telegram_uses_combined_bull_flag(
     mock_telegram.assert_called_once()
     report_items = mock_telegram.call_args[0][1]
     assert report_items[0].action == "BEAR / NO ENTRY"
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    ("regime_mode", "qqq_price", "qqq_sma", "expected_bull"),
+    [
+        # QQQ bull (200 > 190), breadth bear (fast < slow)
+        ("combined", 200.0, 190.0, False),
+        ("qqq_only", 200.0, 190.0, True),
+        ("breadth_only", 200.0, 190.0, False),
+        ("none", 200.0, 190.0, True),
+        # QQQ bear (180 < 190), breadth bear (fast < slow)
+        ("none", 180.0, 190.0, True),
+        ("qqq_only", 180.0, 190.0, False),
+    ],
+)
+def test_calculate_market_regime_honors_regime_mode(
+    regime_mode: str,
+    qqq_price: float,
+    qqq_sma: float,
+    expected_bull: bool,
+) -> None:
+    """Regression W5b_screener_strats-07: regime_mode configuration must control bull flag."""
+    from app.services.screener.strategies.ndx_momentum import (
+        NDXMomentumConfiguration,
+        NDXMomentumScreener,
+    )
+
+    config = NDXMomentumConfiguration(
+        regime_mode=regime_mode,  # type: ignore[arg-type]
+        breadth_sma_window=2,
+        breadth_fast_sma_window=2,
+        breadth_slow_sma_window=3,
+    )
+    screener = NDXMomentumScreener(
+        trade_repository=MagicMock(),
+        market_data_provider=MagicMock(),
+        configuration=config,
+    )
+
+    # Declining breadth so breadth_fast < breadth_slow on last day
+    dates = pd.date_range("2026-01-01", periods=5, freq="D")
+    nasdaq_closes = pd.DataFrame(
+        {"AAPL": [100.0, 110.0, 120.0, 100.0, 90.0]}, index=dates
+    )
+    qqq_series = pd.Series([qqq_price] * 5, index=dates)
+
+    is_bull, metrics = screener._calculate_market_regime(
+        qqq_close_series=qqq_series,
+        nasdaq_closes=nasdaq_closes,
+        effective_date=dates[-1],
+        current_qqq_price=qqq_price,
+        index_moving_average=qqq_sma,
+    )
+    assert metrics["breadth_fast"] < metrics["breadth_slow"]
+    assert is_bull is expected_bull

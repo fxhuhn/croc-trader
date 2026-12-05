@@ -401,3 +401,31 @@ def test_evaluate_bridge_scout_setup_pure_core() -> None:
     assert result.is_signal is True
     assert result.setup_close == 480.0
     assert result.rsi_2 is not None and result.rsi_2 < 40.0
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize("is_live_same_day", [True, False])
+def test_evaluate_bridge_scout_setup_rejects_nan_indicators(
+    is_live_same_day: bool,
+) -> None:
+    """Regression W5a_screener_core-02: NaN close/high/low must never produce is_signal=True."""
+    from app.services.screener.strategies.bridge_scout import (
+        BridgeScoutParameters,
+        evaluate_bridge_scout_setup,
+    )
+
+    params = BridgeScoutParameters(is_live_same_day=is_live_same_day)
+
+    # NaN on latest close
+    closes_nan = pd.Series([500.0] * 19 + [float("nan")])
+    highs = pd.Series([501.0] * 20)
+    lows = pd.Series([499.0] * 20)
+    assert evaluate_bridge_scout_setup(closes_nan, highs, lows, params=params) is None
+
+    # NaN on all highs and lows -> ATR is NaN while close is valid
+    closes_valid = pd.Series([500.0] * 18 + [495.0, 480.0])
+    all_nan = pd.Series([float("nan")] * 20)
+    assert (
+        evaluate_bridge_scout_setup(closes_valid, all_nan, all_nan, params=params)
+        is None
+    )

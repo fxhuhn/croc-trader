@@ -7,6 +7,7 @@ trading day of the next month.
 
 import datetime
 import logging
+import math
 from dataclasses import dataclass, replace
 from typing import TypedDict, override
 
@@ -89,11 +90,15 @@ def _evaluate_live_same_day(
     cfg: BridgeScoutConfiguration,
 ) -> BridgeScoutSetupResult | None:
     current_close = float(close_series.iloc[-1])
-    if current_close <= 0:
+    if not math.isfinite(current_close) or current_close <= 0:
+        return None
+    if not math.isfinite(current_atr):
         return None
     rsi_series = calculate_rsi(close_series, cfg.rsi_window)
     current_rsi = float(rsi_series.iloc[-1])
     atr_pct = (current_atr / current_close) * 100.0
+    if not math.isfinite(current_rsi) or not math.isfinite(atr_pct):
+        return None
 
     if current_rsi >= cfg.rsi_threshold or atr_pct >= cfg.max_atr_pct:
         return BridgeScoutSetupResult(
@@ -110,6 +115,8 @@ def _evaluate_live_same_day(
         window=cfg.rsi_window,
         rsi_target=cfg.rsi_threshold,
     )
+    if not math.isfinite(req_close_rsi40):
+        return None
     return BridgeScoutSetupResult(
         is_signal=True,
         setup_close=current_close,
@@ -126,9 +133,13 @@ def _evaluate_premarket(
     cfg: BridgeScoutConfiguration,
 ) -> BridgeScoutSetupResult | None:
     last_close = float(close_series.iloc[-1])
-    if last_close <= 0:
+    if not math.isfinite(last_close) or last_close <= 0:
+        return None
+    if not math.isfinite(current_atr):
         return None
     atr_pct = (current_atr / last_close) * 100.0
+    if not math.isfinite(atr_pct):
+        return None
 
     if atr_pct >= cfg.max_atr_pct:
         return BridgeScoutSetupResult(
@@ -146,7 +157,10 @@ def _evaluate_premarket(
         rsi_target=cfg.rsi_threshold,
     )
     rsi_series = calculate_rsi(close_series, cfg.rsi_window)
-    rsi_2_val = round(float(rsi_series.iloc[-1]), 2)
+    latest_rsi = float(rsi_series.iloc[-1])
+    if not math.isfinite(req_close_rsi40) or not math.isfinite(latest_rsi):
+        return None
+    rsi_2_val = round(latest_rsi, 2)
 
     return BridgeScoutSetupResult(
         is_signal=True,

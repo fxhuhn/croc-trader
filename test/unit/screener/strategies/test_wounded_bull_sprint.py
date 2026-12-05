@@ -692,3 +692,81 @@ def test_wbs_analyze_single_symbol_status_branches() -> None:
     }
     non_def = strategy.analyze_single_symbol("AAPL")
     assert non_def["status"] == "REJECTED"
+
+
+@pytest.mark.tier1
+def test_wbs_evaluate_symbol_technicals_rejects_nan_values() -> None:
+    """Regression W5b_screener_strats-18: NaN close/volume/ATR/ROC must never bypass filters."""
+    from app.services.screener.strategies.wounded_bull_sprint import (
+        WoundedBullSprintParameters,
+        evaluate_symbol_technicals,
+    )
+
+    params = WoundedBullSprintParameters()
+
+    df_nan_close = _build_synthetic_history(
+        num_bars=250, base_price=100.0, price_slope=0.5
+    )
+    df_nan_close.loc[df_nan_close.index[-1], "close"] = float("nan")
+    assert evaluate_symbol_technicals(df_nan_close, params) is None
+
+    df_nan_vol = _build_synthetic_history(
+        num_bars=250, base_price=100.0, price_slope=0.5
+    )
+    df_nan_vol.loc[df_nan_vol.index[-1], "volume"] = float("nan")
+    assert evaluate_symbol_technicals(df_nan_vol, params) is None
+
+    df_nan_high = _build_synthetic_history(
+        num_bars=250, base_price=100.0, price_slope=0.5
+    )
+    df_nan_high["high"] = float("nan")
+    assert evaluate_symbol_technicals(df_nan_high, params) is None
+
+
+@pytest.mark.tier1
+def test_wbs_analyze_single_symbol_ignores_stale_fip_cache_from_prior_date() -> None:
+    """Regression W5b_screener_strats-19: FIP cache from another date must not be reused."""
+    trade_repo = MagicMock()
+    data_provider = MagicMock()
+    holiday_checker = MagicMock(spec=MarketHolidayChecker)
+    holiday_checker.is_holiday.return_value = False
+
+    strategy = WoundedBullSprintStrategy(
+        trade_repository=trade_repo,
+        data_provider=data_provider,
+        holiday_checker=holiday_checker,
+    )
+
+    # Populate FIP cache via _evaluate_universe for 2026-07-21
+    hist_prior = _build_synthetic_history(
+        num_bars=250, base_price=100.0, price_slope=0.5
+    )
+    hist_prior["date"] = pd.date_range(end="2026-07-21", periods=250, freq="B")
+    strategy._evaluate_universe({"AAPL": hist_prior}, "2026-07-21")
+    assert "AAPL" in strategy._daily_universe_fip_cache
+
+    # Now analyze AAPL on a DIFFERENT date (2026-07-22) -> stale FIP cache must be ignored
+    hist_next = _build_synthetic_history(
+        num_bars=250, base_price=100.0, price_slope=0.5
+    )
+    hist_next["date"] = pd.date_range(end="2026-07-22", periods=250, freq="B")
+    data_provider.get_symbol_history.return_value = hist_next
+    data_provider.get_latest_date.return_value = "2026-07-22"
+    data_provider.get_batch_history.return_value = {
+        "SPY": pd.DataFrame(
+            {
+                "date": [datetime.date(2026, 6, 30), datetime.date(2026, 7, 22)],
+                "close": [500.0, 490.0],
+            }
+        ),
+        "TLT": pd.DataFrame(
+            {
+                "date": [datetime.date(2026, 6, 30), datetime.date(2026, 7, 22)],
+                "close": [90.0, 92.0],
+            }
+        ),
+    }
+
+    result = strategy.analyze_single_symbol("AAPL")
+    assert result["relative_ranking"]["fip_rank"] is None
+    assert result["status"] == "INTRINSIC_PASSED_RELATIVE_UNVERIFIED"

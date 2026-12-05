@@ -17,6 +17,7 @@ during defensive macroeconomic environments (TLT > SPY MTD) in the second half o
 import datetime
 import json
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, override
@@ -349,18 +350,26 @@ def _validate_trend_and_liquidity(
     volume_series = price_history["volume"].astype(float)
     latest_close = float(close_series.iloc[-1])
 
-    if latest_close <= params.min_price:
+    if not math.isfinite(latest_close) or latest_close <= params.min_price:
         return None
 
     volume_sma_series = calculate_sma(volume_series, params.volume_ma_window)
+    latest_volume_sma = (
+        float(volume_sma_series.iloc[-1])
+        if not volume_sma_series.empty
+        else float("nan")
+    )
     if (
-        volume_sma_series.empty
-        or float(volume_sma_series.iloc[-1]) <= params.min_volume_ma
+        not math.isfinite(latest_volume_sma)
+        or latest_volume_sma <= params.min_volume_ma
     ):
         return None
 
     trend_sma_series = calculate_sma(close_series, params.ma_p)
-    if trend_sma_series.empty or latest_close <= float(trend_sma_series.iloc[-1]):
+    latest_trend_sma = (
+        float(trend_sma_series.iloc[-1]) if not trend_sma_series.empty else float("nan")
+    )
+    if not math.isfinite(latest_trend_sma) or latest_close <= latest_trend_sma:
         return None
 
     return latest_close
@@ -384,16 +393,16 @@ def evaluate_symbol_technicals(
     low_series = price_history["low"].astype(float)
 
     atr_series = calculate_atr(high_series, low_series, close_series, params.atr_window)
-    atr_ratio = (
-        float(atr_series.iloc[-1]) / latest_close
-        if not atr_series.empty and latest_close > 0.0
-        else 0.0
-    )
-    if atr_ratio <= params.vola_p:
+    latest_atr = float(atr_series.iloc[-1]) if not atr_series.empty else float("nan")
+    atr_ratio = latest_atr / latest_close if latest_close > 0.0 else float("nan")
+    if not math.isfinite(atr_ratio) or atr_ratio <= params.vola_p:
         return None
 
     roc_10_series = calculate_roc(close_series, params.roc_pullback_window)
-    if roc_10_series.empty or float(roc_10_series.iloc[-1]) >= 0.0:
+    latest_roc_10 = (
+        float(roc_10_series.iloc[-1]) if not roc_10_series.empty else float("nan")
+    )
+    if not math.isfinite(latest_roc_10) or latest_roc_10 >= 0.0:
         return None
 
     up_days = calculate_up_days_count(close_series, params.up_days_lookback)
@@ -402,6 +411,8 @@ def evaluate_symbol_technicals(
         return None
 
     latest_roc_5 = float(roc_5_series.iloc[-1])
+    if not math.isfinite(latest_roc_5):
+        return None
     vola_pct = atr_ratio * 100.0
     return {
         "setup_close": latest_close,
@@ -614,6 +625,7 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
         self.configuration = configuration or WoundedBullSprintParameters()
         self.latest_qualifying_setups: set[str] = set()
         self._daily_universe_fip_cache: dict[str, float] = {}
+        self._daily_universe_fip_cache_date: str | None = None
 
     def _is_calendar_window_active(
         self, target_date: datetime.date
@@ -657,12 +669,14 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
         target_date = normalize_trading_date(target_date_str)
         if target_date is None:
             self._daily_universe_fip_cache = {}
+            self._daily_universe_fip_cache_date = None
             return []
 
         ranked_candidates, all_fip_ranks = _evaluate_universe_technicals(
             history_map, target_date, self.configuration
         )
         self._daily_universe_fip_cache = all_fip_ranks
+        self._daily_universe_fip_cache_date = target_date_str
         return ranked_candidates
 
     def _persist_and_report_signals(
@@ -722,6 +736,7 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
         """Executes Wounded Bull Sprint screening logic for the specified date."""
         self.latest_qualifying_setups = set()
         self._daily_universe_fip_cache = {}
+        self._daily_universe_fip_cache_date = None
         target_date = self._resolve_analysis_date(days, analysis_date)
         target_date_str = target_date.strftime("%Y-%m-%d")
 
@@ -902,7 +917,15 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
             setup_score,
         ) = _evaluate_single_wbs_technicals(history, self.configuration)
 
-        fip_rank: float | None = self._daily_universe_fip_cache.get(clean_symbol)
+        is_cache_date_valid = (
+            self._daily_universe_fip_cache_date is None
+            or self._daily_universe_fip_cache_date == as_of_market_date
+        )
+        fip_rank: float | None = (
+            self._daily_universe_fip_cache.get(clean_symbol)
+            if is_cache_date_valid
+            else None
+        )
         status = _resolve_wbs_status(
             technicals_ok=technicals_ok,
             is_defensive=is_defensive,

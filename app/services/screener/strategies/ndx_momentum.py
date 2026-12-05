@@ -511,9 +511,17 @@ class NDXMomentumScreener(BaseStrategy[int]):
             ).at[effective_date]
         )
 
-        is_bull_regime = (current_qqq_price > index_moving_average) and (
-            breadth_fast_average > breadth_slow_average
-        )
+        qqq_bull = current_qqq_price > index_moving_average
+        breadth_bull = breadth_fast_average > breadth_slow_average
+        regime_mode = self.configuration.regime_mode
+        if regime_mode == "none":
+            is_bull_regime = True
+        elif regime_mode == "qqq_only":
+            is_bull_regime = qqq_bull
+        elif regime_mode == "breadth_only":
+            is_bull_regime = breadth_bull
+        else:
+            is_bull_regime = qqq_bull and breadth_bull
 
         return is_bull_regime, {
             "breadth_fast": breadth_fast_average,
