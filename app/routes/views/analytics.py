@@ -4,7 +4,7 @@ from typing import Any, cast
 
 import numpy as np
 import pandas as pd
-from flask import render_template, request
+from flask import render_template
 
 from ...const import ExitReason, Strategies
 from ...database.repositories.market import MarketRepository
@@ -38,6 +38,7 @@ from .dependencies import (
     cache,
     filter_non_croc_trades,
     make_whitelisted_cache_key,
+    parse_clamped_int_param,
 )
 
 logger = logging.getLogger(__name__)
@@ -322,7 +323,7 @@ def _build_strategies_dashboard(
         )
         strategies_data.append(item)
 
-    apply_depot_and_ev_allocations(strategies_data, initial_capital)
+    strategies_data = apply_depot_and_ev_allocations(strategies_data, initial_capital)
     strategies_data.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
     return strategies_data
 
@@ -591,11 +592,7 @@ def view_analytics_monthly_matrix() -> str:
     """Displays the Desktop-optimized Monthly Performance Matrix view."""
     service = _get_trade_view_service()
     current_year = pd.Timestamp.now().year
-    raw_year = request.args.get("year")
-    try:
-        selected_year = int(raw_year) if raw_year else current_year
-    except (ValueError, TypeError):
-        selected_year = current_year
+    selected_year = parse_clamped_int_param("year", current_year)
 
     available_years = [2024, 2025, 2026]
     if selected_year not in available_years:

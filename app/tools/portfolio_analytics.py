@@ -341,9 +341,11 @@ def calculate_mean_variance_dashboard_data(
     )
     daily_returns_df = extract_calendar_daily_returns(slice_df, strategy_groups)
     cov_matrix = build_covariance_matrix(daily_returns_df)
-    mu_vector = np.array(stat_data["mus"], dtype=float)
+    daily_mu_vector = np.array(
+        [float(daily_returns_df[col].mean()) for col in strat_names], dtype=float
+    )
 
-    weights_ms = optimize_max_sharpe_weights(mu_vector, cov_matrix)
+    weights_ms = optimize_max_sharpe_weights(daily_mu_vector, cov_matrix)
     weights_rp = optimize_risk_parity_weights(cov_matrix)
     mcr_ms, trc_ms, prc_ms = calculate_risk_contributions(weights_ms, cov_matrix)
     mcr_rp, trc_rp, prc_rp = calculate_risk_contributions(weights_rp, cov_matrix)
@@ -432,9 +434,14 @@ def _compute_mv_strategy_statistics(
         mus.append(mu_val)
         strat_returns.append(roi_series)
 
-        sig = float(roi_series.std(ddof=1)) if len(roi_series) > 1 else 0.0
+        monthly_scale = math.sqrt(t_per_m) if t_per_m > 0.0 else 0.0
+        per_trade_sig = float(roi_series.std(ddof=1)) if len(roi_series) > 1 else 0.0
+        sig = per_trade_sig * monthly_scale
         sigmas.append(sig)
-        sig_d = compute_downside_deviation(roi_series) if not roi_series.empty else 0.0
+        per_trade_sig_d = (
+            compute_downside_deviation(roi_series) if not roi_series.empty else 0.0
+        )
+        sig_d = per_trade_sig_d * monthly_scale
         sigma_ds.append(sig_d)
         sharpes.append((mu_val / sig) if sig > CALC_EPSILON else 0.0)
         sortinos.append((mu_val / sig_d) if sig_d > CALC_EPSILON else 0.0)
@@ -1068,14 +1075,19 @@ def calculate_win_loss_rois(
 
 
 def apply_depot_and_ev_allocations(
-    strategies_data: list[dict[str, Any]],
+    strategies_data: Sequence[dict[str, Any]],
     initial_capital: float = 100_000.0,
-) -> None:
+) -> list[dict[str, Any]]:
     """Scales Kelly values to depot limit and computes EV/M allocation percentages.
 
+    Pure Core: returns new strategy dictionaries without mutating inputs.
+
     Args:
-        strategies_data: List of strategy dictionary metrics to mutate with allocations.
+        strategies_data: Sequence of strategy metric dictionaries.
         initial_capital: Base portfolio capital (default: 100,000.0).
+
+    Returns:
+        New list of strategy dictionaries with allocation fields populated.
     """
     total_proposed = sum(
         max(0.0, float(strategy["metrics"]["kelly_criterion"]))
@@ -1088,15 +1100,22 @@ def apply_depot_and_ev_allocations(
         for strategy in strategies_data
     )
 
+    updated_strategies: list[dict[str, Any]] = []
     for strategy in strategies_data:
         raw_kelly = float(strategy["metrics"]["kelly_criterion"])
-        strategy["metrics"]["suggested_allocation"] = (
-            raw_kelly * depot_multiplier if raw_kelly > 0.0 else 0.0
-        )
         raw_ev = float(strategy["metrics"]["ev_per_month"])
         ev_weight = (raw_ev / total_ev) if (raw_ev > 0.0 and total_ev > 0.0) else 0.0
-        strategy["metrics"]["ev_allocation"] = ev_weight
-        strategy["metrics"]["ev_allocation_100k"] = ev_weight * initial_capital
+        updated_metrics = {
+            **strategy["metrics"],
+            "suggested_allocation": (
+                raw_kelly * depot_multiplier if raw_kelly > 0.0 else 0.0
+            ),
+            "ev_allocation": ev_weight,
+            "ev_allocation_100k": ev_weight * initial_capital,
+        }
+        updated_strategies.append({**strategy, "metrics": updated_metrics})
+
+    return updated_strategies
 
 
 def calculate_benchmark_monthly_returns(

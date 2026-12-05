@@ -183,6 +183,38 @@ def test_calculate_mean_variance_dashboard_data(
     assert "weight_max_sharpe" in data["strategies"][0]
 
 
+@pytest.mark.tier1
+def test_mean_variance_dashboard_timescale_consistency(
+    sample_trade_dataframe: pd.DataFrame, strategy_groups: dict[str, list[object]]
+) -> None:
+    """Regression W3_tools-04: Dashboard Max-Sharpe weights match daily allocator and monthly Sharpe."""
+    import math
+
+    dashboard = calculate_mean_variance_dashboard_data(
+        sample_trade_dataframe, strategy_groups
+    )
+    alloc = calculate_mean_variance_allocations(
+        sample_trade_dataframe, strategy_groups, model_type="max_sharpe"
+    )
+
+    for row in dashboard["strategies"]:
+        assert row["weight_max_sharpe"] == pytest.approx(
+            alloc[row["name"]] * 100.0, abs=1e-4
+        )
+
+    # Verify Croc Setup (2 trades in sample_trade_dataframe) uses monthly-scaled sigma = std * sqrt(t_per_m)
+    croc_row = next(r for r in dashboard["strategies"] if r["name"] == "Croc Setup")
+    croc_df = sample_trade_dataframe[sample_trade_dataframe["strategy"] == "croc_setup"]
+    roi_series = extract_roi_series(croc_df)
+    expected_sigma_monthly = (
+        float(roi_series.std(ddof=1)) * math.sqrt(croc_row["trades_per_month"]) * 100.0
+    )
+    assert croc_row["sigma"] == pytest.approx(expected_sigma_monthly, rel=1e-4)
+    assert croc_row["sharpe"] == pytest.approx(
+        croc_row["mu"] / croc_row["sigma"], rel=1e-4
+    )
+
+
 def test_calculate_concurrent_exposure(sample_trade_dataframe: pd.DataFrame) -> None:
     max_c, p95, p90 = calculate_concurrent_exposure(pd.DataFrame(), [])
     assert max_c == 0
@@ -484,11 +516,15 @@ def test_apply_depot_and_ev_allocations() -> None:
             },
         },
     ]
-    apply_depot_and_ev_allocations(strategies_data, initial_capital=100_000.0)
+    result = apply_depot_and_ev_allocations(strategies_data, initial_capital=100_000.0)
+
+    # Pure core contract W3_tools-06: input dicts must NOT be mutated in place
+    assert "suggested_allocation" not in strategies_data[0]["metrics"]
+    assert "ev_allocation" not in strategies_data[0]["metrics"]
 
     # Total proposed = 1.4 > 1.0, should scale down
-    metrics_a: dict[str, Any] = strategies_data[0]["metrics"]
-    metrics_b: dict[str, Any] = strategies_data[1]["metrics"]
+    metrics_a: dict[str, Any] = result[0]["metrics"]
+    metrics_b: dict[str, Any] = result[1]["metrics"]
     alloc_a = float(metrics_a["suggested_allocation"])
     alloc_b = float(metrics_b["suggested_allocation"])
     assert pytest.approx(alloc_a + alloc_b, abs=1e-5) == 1.0
