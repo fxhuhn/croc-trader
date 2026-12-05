@@ -85,13 +85,12 @@ def _compute_position_valuation(
             is_derivative=True,
         )
 
-    invested = size * entry_price
+    invested = abs(size) * entry_price
     market_value = size * current_price
-    unrealized_pnl = market_value - invested
-    invested_basis = abs(size) * entry_price
+    unrealized_pnl = (current_price - entry_price) * size
     pnl_percentage = (
-        float((unrealized_pnl / invested_basis) * Decimal("100"))
-        if invested_basis > Decimal("0.00")
+        float((unrealized_pnl / invested) * Decimal("100"))
+        if invested > Decimal("0.00")
         else 0.0
     )
     return _PositionValuation(
@@ -379,10 +378,10 @@ def _aggregate_strategy_metrics(
         strategy_key = map_strategy_filter_key(raw_strategy, fallback_to_unknown=True)
         symbol = str(position.get("symbol") or "")
 
-        size = Decimal(str(position.get("current_size") or 0))
-        entry_price = Decimal(str(position.get("entry_price") or 0))
-        current_price = Decimal(
-            str(position.get("current_price") or position.get("entry_price") or 0)
+        size = _safe_decimal(position.get("current_size"))
+        entry_price = _safe_decimal(position.get("entry_price"))
+        current_price = _safe_decimal(
+            position.get("current_price") or position.get("entry_price")
         )
 
         valuation = _compute_position_valuation(
@@ -627,7 +626,7 @@ def _check_local_trade_discrepancy(
             "recommended_action": "Trade in Croc-Trader stornieren / bereinigen",
             "strategy": strategy,
         }
-    if local_status == TradeStatus.CLOSED and tws_position > 0.0:
+    if local_status == TradeStatus.CLOSED and tws_position != 0.0:
         return _build_ghost_position_discrepancy(symbol, tws_position, strategy)
     return None
 
@@ -702,7 +701,7 @@ def build_reconciliation_discrepancies(
     orphan_symbols = [
         symbol
         for symbol, tws_position in broker_positions.items()
-        if symbol not in checked_symbols and tws_position > 0.0
+        if symbol not in checked_symbols and tws_position != 0.0
     ]
     orphan_strategy_lookup: dict[str, str] | None = None
     if orphan_symbols:

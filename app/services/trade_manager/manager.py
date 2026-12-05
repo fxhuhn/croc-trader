@@ -149,7 +149,6 @@ class TradeManager:
         )
         self.exchange_symbols = ExchangeSymbol()
         self.symbol_filter = deps.symbol_filter or SymbolFilter()
-        self._wbs_run_cache: dict[datetime.date, set[str]] = {}
 
         self.signals_session = (
             deps.trade_repository.session
@@ -424,7 +423,7 @@ class TradeManager:
             ) from database_error
 
         ndx_leaders = self._get_ndx_momentum_leaders()
-        self._wbs_run_cache = {}
+        wbs_run_cache: dict[datetime.date, set[str]] = {}
         try:
             logger.info("Checking %d active trades for exits.", len(active_trades))
             for trade in active_trades:
@@ -433,7 +432,7 @@ class TradeManager:
                     latest_leaders=ndx_leaders,
                     reference_date=reference_date,
                     verify_recency=True,
-                    wbs_setups_cache=self._wbs_run_cache,
+                    wbs_setups_cache=wbs_run_cache,
                 )
 
             created_trades, active_symbols_by_strategy = (
@@ -452,14 +451,14 @@ class TradeManager:
                 new_status = self._process_created_trade(
                     trade,
                     active_symbols=strategy_active_symbols,
-                    wbs_setups_cache=self._wbs_run_cache,
+                    wbs_setups_cache=wbs_run_cache,
                 )
                 if new_status == TradeStatus.ACTIVE and resolved_strategy:
                     active_symbols_by_strategy.setdefault(resolved_strategy, set()).add(
                         str(trade["symbol"])
                     )
         finally:
-            self._wbs_run_cache.clear()
+            wbs_run_cache.clear()
 
         logger.info("TradeManager: Daily process complete.")
 
@@ -508,29 +507,24 @@ class TradeManager:
 
         return True, history_dataframe
 
-    def _apply_active_trade_updates(
+    def _persist_active_trade_updates(
         self,
         trade: dict[str, object],
-        symbol: str,
         history_dataframe: pd.DataFrame,
-        strategy: BaseTradeStrategy,
         transition: TradeTransition | None,
+        daily_updates: dict[str, object] | None,
     ) -> None:
-        """Applies price, dynamic context, and transition updates to the active trade record."""
+        """Persists price, merged signal context, and transition updates for an active trade."""
+        symbol = str(trade.get("symbol", ""))
         current_close = history_dataframe.iloc[-1]["close"]
         updates: dict[str, object] = {"current_price": current_close}
 
-        is_closing = _is_transition_status(transition, TradeStatus.CLOSED)
-        if not is_closing:
-            daily_updates = self._get_daily_updates_for_strategy(
-                strategy, trade, history_dataframe, self._wbs_run_cache
+        if daily_updates:
+            merged_context = _merge_signal_context(
+                trade.get("signal_context"), daily_updates, trade_id=trade.get("id")
             )
-            if daily_updates:
-                merged_context = _merge_signal_context(
-                    trade.get("signal_context"), daily_updates, trade_id=trade.get("id")
-                )
-                if merged_context is not None:
-                    updates["signal_context"] = merged_context
+            if merged_context is not None:
+                updates["signal_context"] = merged_context
 
         trade_id = int(str(trade["id"]))
         if transition:
@@ -541,6 +535,28 @@ class TradeManager:
             logger.info("Trade update [%s]: %s", symbol, transition.message)
         else:
             self.trade_repository.update_trade(trade_id, updates)
+
+    def _apply_active_trade_updates(
+        self,
+        trade: dict[str, object],
+        symbol: str,
+        history_dataframe: pd.DataFrame,
+        strategy: BaseTradeStrategy,
+        transition: TradeTransition | None,
+    ) -> None:
+        """Applies price, dynamic context, and transition updates to the active trade record."""
+        del symbol
+        is_closing = _is_transition_status(transition, TradeStatus.CLOSED)
+        daily_updates = (
+            None
+            if is_closing
+            else self._get_daily_updates_for_strategy(
+                strategy, trade, history_dataframe, {}
+            )
+        )
+        self._persist_active_trade_updates(
+            trade, history_dataframe, transition, daily_updates
+        )
 
     def _resolve_active_trade_leaders(
         self,
@@ -618,12 +634,16 @@ class TradeManager:
             )
 
             if not history_dataframe.empty:
-                self._apply_active_trade_updates(
-                    trade,
-                    symbol,
-                    history_dataframe,
-                    strategy,
-                    transition,
+                is_closing = _is_transition_status(transition, TradeStatus.CLOSED)
+                daily_updates = (
+                    None
+                    if is_closing
+                    else self._get_daily_updates_for_strategy(
+                        strategy, trade, history_dataframe, cache
+                    )
+                )
+                self._persist_active_trade_updates(
+                    trade, history_dataframe, transition, daily_updates
                 )
 
         except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:

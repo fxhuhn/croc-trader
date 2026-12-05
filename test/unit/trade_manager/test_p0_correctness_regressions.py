@@ -348,3 +348,254 @@ def test_broker_repository_batch_executions_and_latest_strategies(
 
     strategies_map = broker_repo.get_latest_strategy_for_symbols(["AAPL", "MES", "XYZ"])
     assert strategies_map == {"AAPL": "DipBuyer", "MES": "TGIM"}
+
+
+@pytest.mark.tier1
+def test_dip_buyer_exit_order_uses_current_size_over_initial_size() -> None:
+    """Regression W6c_tm_strats-01: Active DipBuyer exit must sell current_size, not initial_size."""
+    from app.services.trade_manager.strategies.dip_buyer import DipBuyerStrategy
+
+    strategy = DipBuyerStrategy()
+    trade = {
+        "id": 77,
+        "symbol": "AAPL",
+        "status": "ACTIVE",
+        "strategy": Strategies.DipBuyer.value,
+        "initial_size": 10,
+        "current_size": 4,
+        "entry_price": 100.0,
+        "entry_date": "2026-08-03",
+        "current_target": 105.0,
+        "signal_context": "{}",
+    }
+    history = pd.DataFrame(
+        [
+            {
+                "date": "2026-08-03",
+                "open": 100.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": 101.0,
+            },
+            {
+                "date": "2026-08-04",
+                "open": 101.0,
+                "high": 103.0,
+                "low": 100.0,
+                "close": 102.0,
+            },
+        ]
+    )
+
+    order = strategy.generate_orders(trade, history, budget=10000.0)  # type: ignore[arg-type]
+    assert order is not None
+    assert order.quantity == 4
+    assert all(leg.quantity == 4 for leg in order.exits)
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize("bad_open", [0.0, -5.0, float("nan"), float("inf")])
+def test_ndx_momentum_check_entry_rejects_invalid_fill_price(bad_open: float) -> None:
+    """Regression W6c_tm_strats-03: Non-finite or <=0 open price must not activate trade."""
+    from app.services.trade_manager.strategies.ndx_momentum import (
+        NDXMomentumTradeStrategy,
+    )
+
+    strategy = NDXMomentumTradeStrategy()
+    signal_date = pd.Timestamp("2026-01-30")
+    trade = {
+        "id": "N9",
+        "symbol": "NVDA",
+        "strategy": Strategies.NDXMomentum.value,
+        "signal_context": (
+            '{"qqq_regime": "BULL", "breadth_regime": "BULL", "date": "2026-01-30"}'
+        ),
+    }
+    candle = pd.Series(
+        {"open": bad_open, "date": pd.Timestamp("2026-02-02")},
+        name=pd.Timestamp("2026-02-02"),
+    )
+    history = pd.DataFrame(
+        [
+            {"date": signal_date, "open": 99.0, "close": 100.0},
+            {"date": pd.Timestamp("2026-02-02"), "open": bad_open, "close": 101.0},
+        ]
+    )
+
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())  # type: ignore[arg-type]
+    assert result is None
+
+
+@pytest.mark.tier1
+def test_trade_manager_forwards_caller_wbs_cache_without_instance_state(
+    tmp_path: Path,
+) -> None:
+    """Regression W6a_tm_core-02: _process_active_trade must forward caller wbs_setups_cache."""
+    import datetime
+    from unittest.mock import patch
+
+    from app.services.trade_manager.manager import (
+        TradeManager,
+        TradeManagerDependencies,
+    )
+
+    trade_repo = MagicMock()
+    manager = TradeManager(
+        tmp_path / "signals.db",
+        tmp_path / "stocks.db",
+        dependencies=TradeManagerDependencies(trade_repository=trade_repo),
+    )
+
+    assert not hasattr(manager, "_wbs_run_cache")
+
+    caller_cache: dict[datetime.date, set[str]] = {datetime.date(2026, 8, 3): {"AAPL"}}
+    history = pd.DataFrame(
+        [
+            {
+                "date": "2026-08-03",
+                "open": 100.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": 101.0,
+            },
+            {
+                "date": "2026-08-04",
+                "open": 101.0,
+                "high": 103.0,
+                "low": 100.0,
+                "close": 102.0,
+            },
+        ]
+    )
+    trade = {
+        "id": 99,
+        "symbol": "AAPL",
+        "strategy": Strategies.WoundedBullSprint.value,
+        "status": "ACTIVE",
+        "entry_date": "2026-08-01",
+        "entry_price": 100.0,
+        "current_size": 10,
+        "signal_context": "{}",
+    }
+    mock_strategy = MagicMock()
+    mock_strategy.manage_active_trade.return_value = None
+
+    with (
+        patch.object(manager, "_get_strategy", return_value=mock_strategy),
+        patch.object(manager, "_load_trade_history", return_value=history),
+        patch.object(
+            manager, "_get_daily_updates_for_strategy", return_value={}
+        ) as mock_daily,
+    ):
+        manager._process_active_trade(trade, wbs_setups_cache=caller_cache)
+
+    mock_daily.assert_called_once()
+    assert mock_daily.call_args[0][3] is caller_cache
+
+
+@pytest.mark.tier1
+def test_view_service_active_pnl_and_invested_use_current_size() -> None:
+    """Regression W6b_tm_views_abstract-09: Active unrealized PnL and invested use current_size."""
+    from app.services.trade_manager.view_service import TradeViewService
+
+    trade_repo = MagicMock()
+    market_repo = MagicMock()
+    market_repo.get_batch_history_raw.return_value = pd.DataFrame()
+    service = TradeViewService(trade_repo, market_repo)
+
+    active_trade = {
+        "id": 101,
+        "symbol": "AAPL",
+        "strategy": Strategies.DipBuyer.value,
+        "status": "ACTIVE",
+        "initial_size": 10.0,
+        "current_size": 4.0,
+        "entry_price": 100.0,
+        "current_price": 110.0,
+        "realized_pnl": 0.0,
+        "signal_context": "{}",
+    }
+    prices = {
+        "entry": 100.0,
+        "current": 110.0,
+        "exit": 0.0,
+        "initial_size": 10.0,
+        "current_size": 4.0,
+    }
+    metrics = service._compute_view_pnl_data(active_trade, {}, prices)
+    assert metrics["unrealized_pnl"] == pytest.approx(40.0)
+
+    active_view = dict(active_trade)
+    active_view["unrealized_pnl"] = metrics["unrealized_pnl"]
+    summary = service.get_portfolio_summary([active_view], closed_trades=[])  # type: ignore[list-item]
+    assert summary["invested"] == pytest.approx(400.0)
+
+
+@pytest.mark.tier1
+def test_broker_view_aggregate_strategy_metrics_handles_corrupt_values() -> None:
+    """Regression W6b_tm_views_abstract-03: Corrupt numeric fields must not raise InvalidOperation."""
+    from app.services.trade_manager.broker_view import _aggregate_strategy_metrics
+
+    corrupt_positions = [
+        {
+            "symbol": "AAPL",
+            "strategy": "DipBuyer",
+            "current_size": "not_a_number",
+            "entry_price": "100.0",
+            "current_price": "105.0",
+        },
+        {
+            "symbol": "MSFT",
+            "strategy": "DipBuyer",
+            "current_size": "10",
+            "entry_price": "bad_price",
+            "current_price": "bad_price",
+        },
+    ]
+    agg = _aggregate_strategy_metrics(corrupt_positions)
+    assert agg.counts["DipBuyer"] == 2
+    assert agg.totals["DipBuyer"] == Decimal("0.00")
+
+
+@pytest.mark.tier1
+def test_broker_view_reconciliation_detects_short_ghost_and_orphan_positions() -> None:
+    """Regression W6b_tm_views_abstract-02: Negative broker positions must be flagged as ghosts."""
+    from app.services.trade_manager.broker_view import (
+        build_reconciliation_discrepancies,
+    )
+
+    trade_repo = MagicMock()
+    trade_repo.get_by_status.side_effect = [
+        [],  # ACTIVE
+        [{"symbol": "SPY", "status": "CLOSED", "strategy": "DipBuyer"}],  # CLOSED
+    ]
+    broker_repo = MagicMock()
+    broker_repo.get_net_positions_by_symbol.return_value = {
+        "SPY": -10.0,  # Closed locally, short at broker -> ghost
+        "QQQ": -5.0,  # Not in local DB, short at broker -> orphan ghost
+    }
+    broker_repo.get_latest_strategy_for_symbols.return_value = {"QQQ": "DipBuyer"}
+
+    discrepancies = build_reconciliation_discrepancies(
+        trade_repo, broker_repo, lambda t: str(t.get("strategy", ""))
+    )
+    flagged_symbols = {d["symbol"] for d in discrepancies}
+    assert flagged_symbols == {"SPY", "QQQ"}
+    assert all(d["discrepancy_type"] == "GHOST_POSITION" for d in discrepancies)
+
+
+@pytest.mark.tier1
+def test_broker_view_short_equity_valuation_reports_positive_invested_basis() -> None:
+    """Regression W6b_tm_views_abstract-02: Short equity invested basis must be positive."""
+    from app.services.trade_manager.broker_view import _compute_position_valuation
+
+    val = _compute_position_valuation(
+        symbol="SPY",
+        raw_strategy="DipBuyer",
+        size=Decimal("-10"),
+        entry_price=Decimal("100.00"),
+        current_price=Decimal("90.00"),
+    )
+    assert val.invested == Decimal("1000.00")
+    assert val.unrealized_pnl == Decimal("100.00")
+    assert val.pnl_percentage == pytest.approx(10.0)

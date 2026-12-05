@@ -1,4 +1,5 @@
 import logging
+import math
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import final, override
@@ -17,6 +18,20 @@ from .abstract import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_valid_open_price(candle: pd.Series) -> float | None:
+    """Extracts a finite, strictly positive open price from a candle, or None."""
+    raw_open = candle.get("open")
+    if raw_open is None or pd.isna(raw_open):
+        return None
+    try:
+        fill_price = float(raw_open)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fill_price) or fill_price <= 0:
+        return None
+    return fill_price
 
 
 def ndx_created_trade_sort_key(trade: dict[str, object]) -> tuple[float, str]:
@@ -108,7 +123,9 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
             )
 
         date_string = str(candle["date"])
-        fill_price = float(candle["open"])
+        fill_price = _extract_valid_open_price(candle)
+        if fill_price is None:
+            return None
 
         return self._execute_activation(
             trade, fill_price, "REBALANCE_ENTRY", date_string

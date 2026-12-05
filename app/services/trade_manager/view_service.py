@@ -374,6 +374,11 @@ class TradeViewService:
         )
 
         if status == TradeStatus.ACTIVE:
+            active_size = (
+                prices["current_size"]
+                if prices.get("current_size", 0.0) > 0.0
+                else prices["initial_size"]
+            )
             (
                 unrealized_pnl,
                 pnl_pct,
@@ -384,7 +389,7 @@ class TradeViewService:
                 context_dict,
                 prices["entry"],
                 prices["current"],
-                prices["initial_size"],
+                active_size,
             )
             return {
                 "unrealized_pnl": unrealized_pnl,
@@ -714,7 +719,11 @@ class TradeViewService:
         total_invested_decimal = sum(
             (
                 _safe_decimal(trade.get("entry_price"))
-                * _safe_decimal(trade.get("initial_size"))
+                * (
+                    _safe_decimal(trade.get("current_size"))
+                    if _safe_decimal(trade.get("current_size")) > _ZERO_DECIMAL
+                    else _safe_decimal(trade.get("initial_size"))
+                )
                 for trade in active_trades
             ),
             _ZERO_DECIMAL,

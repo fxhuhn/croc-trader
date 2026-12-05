@@ -314,7 +314,12 @@ class DipBuyerStrategy(BaseTradeStrategy):
         reference_date: str | None = None,
     ) -> Order | None:
         """Generates exit orders for ACTIVE trades (Take Profit and EOD exit)."""
-        quantity = self._determine_order_quantity(trade, budget)
+        raw_current_size = trade.get("current_size")
+        quantity = (
+            int(float(raw_current_size))
+            if raw_current_size is not None and float(raw_current_size) > 0
+            else self._determine_order_quantity(trade, budget)
+        )
         if quantity <= 0:
             return None
         symbol = trade.get("symbol", "UNKNOWN")
