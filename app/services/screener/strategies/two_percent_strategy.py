@@ -10,7 +10,12 @@ from ....const import Strategies
 from ....database.repositories.market_data_provider import MarketDataProvider
 from ....database.repositories.trade import TradeRepository
 from ....tools.market_holidays import MarketHolidayChecker
-from ....tools.trading_calendar import FRIDAY, THURSDAY, WEDNESDAY
+from ....tools.trading_calendar import (
+    FRIDAY,
+    THURSDAY,
+    WEDNESDAY,
+    is_last_trading_day_of_week,
+)
 from ...telegram import TelegramBot
 from ..models import SignalReportItem
 from .base import BaseStrategy
@@ -226,9 +231,9 @@ class TwoPercentStrategy(BaseStrategy[int]):
         analysis_date: datetime.date,
     ) -> bool:
         """Checks if the candle represents Friday or a valid fallback weekday."""
-        weekday = candle_date.weekday()
-        if weekday == FRIDAY_WEEKDAY:
+        if is_last_trading_day_of_week(candle_date, self.holiday_checker):
             return True
+        weekday = candle_date.weekday()
         if weekday < FRIDAY_WEEKDAY:
             return self._is_fallback_weekday_end_of_week(
                 candle_date, weekday, set(date_column)
@@ -260,6 +265,9 @@ class TwoPercentStrategy(BaseStrategy[int]):
         Returns:
             bool: True if this is the last trading day of the week.
         """
+        if is_last_trading_day_of_week(candle_date, self.holiday_checker):
+            return True
+
         # Check for any future days in the same week using standard python set membership
         future_days = [
             candle_date + datetime.timedelta(days=i)
@@ -270,10 +278,6 @@ class TwoPercentStrategy(BaseStrategy[int]):
                 # A subsequent day in this week exists in the DB.
                 # Therefore, this candle is NOT the end of the week.
                 return False
-
-        # If all subsequent days in this week are market holidays, this candle is the weekly EOD
-        if future_days and all(self.holiday_checker.is_holiday(d) for d in future_days):
-            return True
 
         # Ensure those missing days have actually happened in real time (or mocked time)
         real_today = self._get_real_today()

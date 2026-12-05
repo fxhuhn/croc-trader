@@ -608,3 +608,77 @@ def test_get_precheck_candidates_formats_and_limits(
             "status": "QUALIFIED",
         }
     ]
+
+
+@pytest.mark.tier1
+def test_get_precheck_candidates_deduplicates_across_indices(
+    strategy: TurnoverTimingStrategy, mock_market_data_provider: MagicMock
+) -> None:
+    """Regression W5b_screener_strats-12: Precheck must merge duplicate symbols across indices."""
+    mock_market_data_provider.get_latest_date.return_value = "2026-07-17"
+    close_df = pd.DataFrame({"AAPL": [150.0]}, index=[pd.Timestamp("2026-07-17")])
+    mock_market_data_provider.get_universe_daily_data.return_value = {"close": close_df}
+    duplicate_candidates: list[TurnoverCandidate] = [
+        {
+            "symbol": "AAPL",
+            "close": 150.0,
+            "sma_price": 140.0,
+            "sma_turnover": 5_000_000.0,
+            "atr": 4.0,
+            "indices": "NDX",
+        },
+        {
+            "symbol": "AAPL",
+            "close": 150.0,
+            "sma_price": 140.0,
+            "sma_turnover": 5_000_000.0,
+            "atr": 4.0,
+            "indices": "SPX",
+        },
+    ]
+
+    with (
+        patch(
+            "app.services.screener.strategies.turnover_timing.ExchangeSymbol"
+        ) as mock_exchange_cls,
+        patch.object(strategy, "_compile_target_universe", return_value=["AAPL"]),
+        patch.object(strategy, "_calculate_required_lookback", return_value=250),
+        patch.object(
+            strategy,
+            "_identify_strategy_candidates",
+            return_value=duplicate_candidates,
+        ),
+    ):
+        mock_exchange_cls.return_value.nasdaq_100 = ["AAPL"]
+        mock_exchange_cls.return_value.sp_500 = ["AAPL"]
+        mock_exchange_cls.return_value.russell_1000 = []
+
+        result = strategy.get_precheck_candidates(limit=10)
+
+    assert len(result) == 1
+    assert result[0]["symbol"] == "AAPL"
+    assert result[0]["indices"] == "NDX, SPX"
+
+
+@pytest.mark.tier1
+def test_analyze_single_symbol_handles_nan_indicators_without_crash(
+    strategy: TurnoverTimingStrategy, mock_market_data_provider: MagicMock
+) -> None:
+    """Regression W5b_screener_strats-12: NaN turnover/close must return INSUFFICIENT_DATA, not crash."""
+    dates = pd.date_range(end="2026-07-17", periods=200, freq="B")
+    volumes = [1_000_000.0] * 199 + [float("nan")]
+    df = pd.DataFrame(
+        {
+            "date": dates,
+            "open": [150.0] * 200,
+            "high": [152.0] * 200,
+            "low": [148.0] * 200,
+            "close": [150.0] * 200,
+            "volume": volumes,
+        }
+    )
+    mock_market_data_provider.get_symbol_history.return_value = df
+
+    result = strategy.analyze_single_symbol("AAPL")
+    assert result["data_valid"] is False
+    assert result["status"] == "INSUFFICIENT_DATA"

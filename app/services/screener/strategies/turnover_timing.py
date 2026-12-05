@@ -1,5 +1,6 @@
 import datetime
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any, TypedDict, override
 
@@ -365,7 +366,9 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
 
             # Filter: Close > SMA 150 (Uptrend) and ATR > 0
             final_selection = (
-                top_m_candidates.dropna(subset=["close", "sma_price", "atr"])
+                top_m_candidates.dropna(
+                    subset=["close", "sma_price", "atr", "turnover_sma"]
+                )
                 .query("close > sma_price and atr > 0")
                 .head(self.configuration.top_n_candidates)
             )
@@ -389,6 +392,32 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
 
         return candidates
 
+    @staticmethod
+    def _deduplicate_candidates(
+        candidates: list[TurnoverCandidate],
+    ) -> list[TurnoverCandidate]:
+        """Merges duplicate symbol entries across indices while preserving order."""
+        merged_candidates: dict[str, TurnoverCandidate] = {}
+        for candidate in candidates:
+            symbol = str(candidate["symbol"])
+            if symbol not in merged_candidates:
+                merged_candidates[symbol] = TurnoverCandidate(
+                    symbol=symbol,
+                    close=float(candidate["close"]),
+                    sma_price=float(candidate["sma_price"]),
+                    sma_turnover=float(candidate["sma_turnover"]),
+                    atr=float(candidate["atr"]),
+                    indices=str(candidate["indices"]),
+                )
+                continue
+
+            existing_indices = str(merged_candidates[symbol]["indices"]).split(", ")
+            if str(candidate["indices"]) not in existing_indices:
+                merged_candidates[symbol]["indices"] = (
+                    f"{merged_candidates[symbol]['indices']}, {candidate['indices']}"
+                )
+        return list(merged_candidates.values())
+
     def _process_and_store_signals(
         self,
         candidates: list[TurnoverCandidate],
@@ -402,20 +431,7 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         signal_count = 0
         setup_date_str = str(setup_date.date())
 
-        # Deduplicate candidates across indices
-        merged_candidates: dict[str, TurnoverCandidate] = {}
-        for candidate in candidates:
-            symbol = str(candidate["symbol"])
-            if symbol not in merged_candidates:
-                merged_candidates[symbol] = candidate
-            else:
-                existing_indices = str(merged_candidates[symbol]["indices"]).split(", ")
-                if str(candidate["indices"]) not in existing_indices:
-                    merged_candidates[symbol]["indices"] = (
-                        f"{merged_candidates[symbol]['indices']}, {candidate['indices']}"
-                    )
-
-        unique_candidates = merged_candidates.values()
+        unique_candidates = self._deduplicate_candidates(candidates)
 
         for candidate in unique_candidates:
             signal_count += self._store_turnover_signals_for_candidate(
@@ -548,8 +564,8 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         if not data_frames or "close" not in data_frames or data_frames["close"].empty:
             return []
 
-        candidates = self._identify_strategy_candidates(
-            data_frames, setup_date, indices_map
+        candidates = self._deduplicate_candidates(
+            self._identify_strategy_candidates(data_frames, setup_date, indices_map)
         )
         return [
             {
@@ -668,6 +684,38 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         current_sma150 = float(sma_price.iloc[-1])
         current_turnover_sma = float(sma_turnover.iloc[-1])
         current_atr = float(atr_series.iloc[-1])
+
+        if not all(
+            math.isfinite(val)
+            for val in (
+                current_close,
+                current_sma150,
+                current_turnover_sma,
+                current_atr,
+            )
+        ):
+            latest_date_str = str(dataframe["date"].iloc[-1].date())
+            return SingleSymbolAnalysisResult(
+                symbol=symbol,
+                strategy=self.STRATEGY_IDENTIFIER.value,
+                as_of_market_date=latest_date_str,
+                upcoming_eod_date=latest_date_str,
+                status=SingleSymbolStatus.INSUFFICIENT_DATA,
+                overall_passed=False,
+                requires_universe_ranking=True,
+                calendar_active_today=None,
+                macro_regime_passed=None,
+                intrinsic_filters={},
+                metric_values={},
+                relative_ranking=None,
+                rejection_reasons=["Non-finite indicator values on latest bar"],
+                checks={},
+                values={},
+                technical_filters={},
+                all_technical_filters_pass=False,
+                data_valid=False,
+                error="Non-finite indicator values on latest bar",
+            )
 
         uptrend = bool(current_close > current_sma150)
         status = (
