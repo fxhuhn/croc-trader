@@ -2,6 +2,9 @@ import datetime
 
 import pandas as pd
 
+MIN_RSI_INVERSION_WINDOW = 2
+MAX_RSI_VALUE = 100.0
+
 
 def calculate_sma[T: (pd.Series, pd.DataFrame)](series: T, window: int) -> T:
     """Calculates the Simple Moving Average (SMA)."""
@@ -68,17 +71,25 @@ def calculate_ibs(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Serie
     return (close - low) / high_low_range
 
 
+def _calculate_wilder_gain_loss(
+    series: pd.Series, window: int
+) -> tuple[pd.Series, pd.Series]:
+    """Computes Wilder's smoothed average gain and average loss series."""
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).fillna(0)
+    loss = (-delta.where(delta < 0, 0)).fillna(0)
+    alpha = 1.0 / window
+    return (
+        gain.ewm(alpha=alpha, adjust=False).mean(),
+        loss.ewm(alpha=alpha, adjust=False).mean(),
+    )
+
+
 def calculate_rsi(series: pd.Series, window: int = 14) -> pd.Series:
     """Calculates the Relative Strength Index (RSI)."""
     if series.empty:
         raise ValueError("Cannot calculate RSI: series is empty.")
-    delta = series.diff()
-    gain = (delta.where(delta > 0, 0)).fillna(0)
-    loss = (-delta.where(delta < 0, 0)).fillna(0)
-
-    # Wilder's exponential moving average smoothing (standard RSI definition)
-    avg_gain = gain.ewm(alpha=1 / window, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / window, adjust=False).mean()
+    avg_gain, avg_loss = _calculate_wilder_gain_loss(series, window)
 
     rs = avg_gain / avg_loss
     rsi = 100 - (100 / (1 + rs))
@@ -97,30 +108,33 @@ def calculate_max_close_for_rsi(
     Uses Wilder's EWM smoothing matching calculate_rsi. The close_series parameter
     must contain price history up to yesterday (t-1).
     """
+    if window < MIN_RSI_INVERSION_WINDOW or not (0.0 < rsi_target < MAX_RSI_VALUE):
+        return float("nan")
     min_required_len = window + 1
     if close_series.empty or len(close_series) < min_required_len:
         return float("nan")
 
-    delta = close_series.diff()
-    gain = (delta.where(delta > 0, 0)).fillna(0)
-    loss = (-delta.where(delta < 0, 0)).fillna(0)
+    avg_gain_series, avg_loss_series = _calculate_wilder_gain_loss(close_series, window)
 
-    avg_gain_series = gain.ewm(alpha=1 / window, adjust=False).mean()
-    avg_loss_series = loss.ewm(alpha=1 / window, adjust=False).mean()
+    previous_avg_gain = float(avg_gain_series.iloc[-1])
+    previous_avg_loss = float(avg_loss_series.iloc[-1])
+    previous_close = float(close_series.iloc[-1])
 
-    ag_prev = float(avg_gain_series.iloc[-1])
-    al_prev = float(avg_loss_series.iloc[-1])
-    close_prev = float(close_series.iloc[-1])
-
+    decay_weight = float(window - 1)
     rs_target = rsi_target / (100.0 - rsi_target)
+    total_movement = previous_avg_gain + previous_avg_loss
     rsi_decay = (
-        (100.0 * ag_prev / (ag_prev + al_prev)) if (ag_prev + al_prev) > 0 else 50.0
+        (100.0 * previous_avg_gain / total_movement) if total_movement > 0 else 50.0
     )
 
     if rsi_decay >= rsi_target:
-        return close_prev + al_prev - ag_prev * (100.0 / rsi_target - 1.0)
+        required_loss = decay_weight * (
+            previous_avg_gain * (100.0 / rsi_target - 1.0) - previous_avg_loss
+        )
+        return previous_close - required_loss
 
-    return close_prev + rs_target * al_prev - ag_prev
+    allowed_gain = decay_weight * (rs_target * previous_avg_loss - previous_avg_gain)
+    return previous_close + allowed_gain
 
 
 def calculate_rsi_exit_target(
@@ -130,24 +144,24 @@ def calculate_rsi_exit_target(
 
     Uses Wilder's EWM smoothing matching calculate_rsi.
     """
+    if window < MIN_RSI_INVERSION_WINDOW or not (0.0 < rsi_target < MAX_RSI_VALUE):
+        return float("nan")
     min_required_len = window + 1
     if close_series.empty or len(close_series) < min_required_len:
         return float("nan")
 
-    delta = close_series.diff()
-    gain = (delta.where(delta > 0, 0)).fillna(0)
-    loss = (-delta.where(delta < 0, 0)).fillna(0)
+    avg_gain_series, avg_loss_series = _calculate_wilder_gain_loss(close_series, window)
 
-    avg_gain_series = gain.ewm(alpha=1 / window, adjust=False).mean()
-    avg_loss_series = loss.ewm(alpha=1 / window, adjust=False).mean()
+    previous_avg_gain = float(avg_gain_series.iloc[-1])
+    previous_avg_loss = float(avg_loss_series.iloc[-1])
+    previous_close = float(close_series.iloc[-1])
 
-    last_avg_gain = float(avg_gain_series.iloc[-1])
-    last_avg_loss = float(avg_loss_series.iloc[-1])
-    last_close = float(close_series.iloc[-1])
-
+    decay_weight = float(window - 1)
     rs_multiplier = rsi_target / (100.0 - rsi_target)
-    required_delta_rsi = max(0.0, (rs_multiplier * last_avg_loss) - last_avg_gain)
-    return last_close + required_delta_rsi + 0.01
+    required_delta_rsi = max(
+        0.0, decay_weight * ((rs_multiplier * previous_avg_loss) - previous_avg_gain)
+    )
+    return previous_close + required_delta_rsi + 0.01
 
 
 def extract_safe_float(value: object, default: float = 0.0) -> float:

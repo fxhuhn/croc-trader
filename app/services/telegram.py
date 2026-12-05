@@ -282,7 +282,7 @@ class TelegramBot:
             )
             return self.send_message(message, parse_mode="HTML")
 
-        table_string = format_dataframe_to_compact_table(dataframe)
+        table_string = html.escape(format_dataframe_to_compact_table(dataframe))
         message = (
             f"<b>{escaped_title}</b>\n<pre>{table_string}</pre>"
             if escaped_title

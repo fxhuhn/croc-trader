@@ -166,3 +166,33 @@ def test_telegram_send_dataframe() -> None:
         assert "AAPL" in call_args
         assert "150.00" in call_args
         assert mock_send_message.call_args[1].get("parse_mode") == "HTML"
+
+
+def test_telegram_send_dataframe_escapes_html_special_chars() -> None:
+    """Regression W4_services_infra-09: <, >, & inside DataFrame must be HTML-escaped."""
+    bot = TelegramBot(token="12345:TOKEN", chat_id="9999", enabled=True)
+    dataframe = pd.DataFrame(
+        [{"Symbol": "AT&T", "Signal": "RSI < 40 & > 10", "Price": 25.5}]
+    )
+
+    with patch.object(
+        bot, "send_message", return_value={"ok": True}
+    ) as mock_send_message:
+        result = bot.send_dataframe(dataframe, title="S&P <500>")
+        assert result == {"ok": True}
+        sent_text = mock_send_message.call_args[0][0]
+        assert "<b>S&amp;P &lt;500&gt;</b>" in sent_text
+        assert "AT&amp;T" in sent_text
+        assert "RSI &lt; 40 &amp; &gt; 10" in sent_text
+        assert "< 40" not in sent_text
+        assert "> 10" not in sent_text
+
+    # Without title, still wraps escaped table in <pre>
+    with patch.object(
+        bot, "send_message", return_value={"ok": True}
+    ) as mock_send_message:
+        bot.send_dataframe(dataframe, title="")
+        sent_no_title = mock_send_message.call_args[0][0]
+        assert sent_no_title.startswith("<pre>")
+        assert sent_no_title.endswith("</pre>")
+        assert "AT&amp;T" in sent_no_title

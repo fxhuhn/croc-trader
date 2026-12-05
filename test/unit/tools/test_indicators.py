@@ -417,3 +417,119 @@ def test_up_days_count_and_mtd_return_boundaries() -> None:
         )
         == 0.0
     )
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize("window", [2, 5, 14])
+def test_calculate_max_close_for_rsi_exact_inverse_across_windows(window: int) -> None:
+    """Regression W3_tools-01: Wilder (window - 1) factor must hold for window != 2."""
+    uptrend = pd.Series([100.0 + i * 1.5 for i in range(window + 6)])
+    max_close_up = calculate_max_close_for_rsi(uptrend, window=window, rsi_target=40.0)
+    rsi_up = calculate_rsi(
+        pd.concat([uptrend, pd.Series([max_close_up])], ignore_index=True),
+        window=window,
+    ).iloc[-1]
+    assert rsi_up == pytest.approx(40.0, abs=1e-4)
+
+    downtrend = pd.Series([200.0 - i * 1.5 for i in range(window + 6)])
+    max_close_down = calculate_max_close_for_rsi(
+        downtrend, window=window, rsi_target=40.0
+    )
+    rsi_down = calculate_rsi(
+        pd.concat([downtrend, pd.Series([max_close_down])], ignore_index=True),
+        window=window,
+    ).iloc[-1]
+    assert rsi_down == pytest.approx(40.0, abs=1e-4)
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize("window", [2, 5, 14])
+def test_calculate_rsi_exit_target_exact_threshold_across_windows(window: int) -> None:
+    """Regression W3_tools-01: exit target must exceed rsi_target for any window >= 2."""
+    downtrend = pd.Series([200.0 - i * 1.5 for i in range(window + 6)])
+    exit_target = calculate_rsi_exit_target(downtrend, window=window, rsi_target=75.0)
+    exact_threshold = exit_target - 0.01
+    rsi_at_threshold = calculate_rsi(
+        pd.concat([downtrend, pd.Series([exact_threshold])], ignore_index=True),
+        window=window,
+    ).iloc[-1]
+    assert rsi_at_threshold == pytest.approx(75.0, abs=1e-4)
+
+    rsi_at_target = calculate_rsi(
+        pd.concat([downtrend, pd.Series([exit_target])], ignore_index=True),
+        window=window,
+    ).iloc[-1]
+    assert rsi_at_target > 75.0
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    ("window", "rsi_target"),
+    [
+        (2, 0.0),
+        (2, -10.0),
+        (2, 100.0),
+        (2, 110.0),
+        (0, 40.0),
+        (-3, 40.0),
+        (1, 40.0),
+    ],
+)
+def test_rsi_target_functions_return_nan_on_degenerate_bounds(
+    window: int, rsi_target: float
+) -> None:
+    """BVA W3_tools-01: Degenerate window <= 1 or rsi_target outside (0, 100) never crash."""
+    prices = pd.Series([100.0, 102.0, 101.0, 103.0, 104.0])
+    assert pd.isna(
+        calculate_max_close_for_rsi(prices, window=window, rsi_target=rsi_target)
+    )
+    assert pd.isna(
+        calculate_rsi_exit_target(prices, window=window, rsi_target=rsi_target)
+    )
+
+
+@pytest.mark.tier2
+def test_rsi_inverse_property_hypothesis() -> None:
+    """Property fuzzing: max_close and exit_target invert Wilder RSI across random series."""
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    @given(
+        window=st.integers(min_value=2, max_value=14),
+        rsi_target=st.floats(min_value=10.0, max_value=90.0),
+        deltas=st.lists(
+            st.floats(
+                min_value=-5.0, max_value=5.0, allow_nan=False, allow_infinity=False
+            ),
+            min_size=16,
+            max_size=25,
+        ),
+    )
+    @settings(max_examples=40, deadline=None)
+    def check_inverse(window: int, rsi_target: float, deltas: list[float]) -> None:
+        prices_list = [500.0]
+        for delta in deltas:
+            prices_list.append(max(10.0, prices_list[-1] + delta))
+        series = pd.Series(prices_list)
+        if series.nunique() <= 1:
+            return
+
+        max_close = calculate_max_close_for_rsi(
+            series, window=window, rsi_target=rsi_target
+        )
+        rsi_val = calculate_rsi(
+            pd.concat([series, pd.Series([max_close])], ignore_index=True),
+            window=window,
+        ).iloc[-1]
+        assert rsi_val == pytest.approx(rsi_target, abs=1e-3)
+
+        exit_target = calculate_rsi_exit_target(
+            series, window=window, rsi_target=rsi_target
+        )
+        rsi_exit = calculate_rsi(
+            pd.concat([series, pd.Series([exit_target])], ignore_index=True),
+            window=window,
+        ).iloc[-1]
+        assert rsi_exit > rsi_target
+
+    check_inverse()

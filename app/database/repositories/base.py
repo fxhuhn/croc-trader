@@ -72,6 +72,8 @@ class BaseRepository:
         if row is None:
             return None
         value = row[0]
+        if value is None:
+            return None
         if isinstance(value, int | float | str):
             return value
         return str(value)
