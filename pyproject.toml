@@ -66,6 +66,7 @@ max-statements = 50
 # Festlegen der Sektionen für die Import-Sortierung
 section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]
 known-first-party = ["app"]
+known-third-party = ["tvDatafeed"]
 
 [tool.ruff.format]
 # Standard-Formatierungseinstellungen
