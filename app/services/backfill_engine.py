@@ -404,11 +404,15 @@ def run_strategy_backfill(
         )
 
     screener_cls, engine_cls, lookback = STRATEGY_MAP[key]
+    engine_name = getattr(engine_cls, "name", key)
+    canonical_name = str(
+        engine_name.value if hasattr(engine_name, "value") else engine_name
+    ).lower()
 
     return run_generic_backfill(
         stocks_session=stocks_session,
         signals_session=signals_session,
-        strategy_name=key,
+        strategy_name=canonical_name,
         screener_class=screener_cls,
         strategy_engine_class=engine_cls,
         lookback_days=lookback,

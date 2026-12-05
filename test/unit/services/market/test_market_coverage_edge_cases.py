@@ -178,7 +178,7 @@ def test_updater_signals_session_fallback_and_get_symbols(
     ):
         mock_market_repo.get_ignored_symbols.return_value = set()
         updater = MarketDataUpdater(session, signals_session=None)
-        assert updater.trade_repository is not None
+        assert updater.trade_repository is None
 
         symbols = updater._get_symbols_to_process(["AAPL", "MSFT"])
         assert set(symbols) == {"AAPL", "MSFT"}

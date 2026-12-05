@@ -203,3 +203,31 @@ def test_run_generic_backfill_clear_existing(tmp_path: Path) -> None:
 
     # Pre-existing trade was deleted
     assert trade_repo.get_by_status([TradeStatus.CREATED, TradeStatus.ACTIVE]) == []
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    ("alias", "expected_canonical"),
+    [
+        ("wbs", "wounded_bull_sprint"),
+        ("woundedbullsprint", "wounded_bull_sprint"),
+        ("qqq_eom", "bridge_scout"),
+        ("bridgescout", "bridge_scout"),
+        ("bouncebandit", "bounce_bandit"),
+        ("thank_god_its_monday", "tgim"),
+    ],
+)
+@patch("app.services.backfill_engine.run_generic_backfill")
+def test_run_strategy_backfill_resolves_alias_to_canonical_name(
+    mock_run_generic: MagicMock, alias: str, expected_canonical: str
+) -> None:
+    """Regression W4_services_infra-04: Alias keys must dispatch canonical DB strategy names."""
+    mock_run_generic.return_value = {"status": "ok"}
+
+    run_strategy_backfill(
+        stocks_session=MagicMock(),
+        signals_session=MagicMock(),
+        strategy_name=alias,
+    )
+
+    assert mock_run_generic.call_args.kwargs["strategy_name"] == expected_canonical

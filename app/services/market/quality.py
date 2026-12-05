@@ -214,19 +214,20 @@ class MarketQualityService:
         # Build critical symbols set (Fixed benchmarks + active strategy trades)
         critical_symbols = set(self.DEFAULT_CRITICAL_SYMBOLS)
 
-        try:
-            active_and_created = self.updater.trade_repository.get_by_status(
-                [TradeStatus.CREATED, TradeStatus.ACTIVE]
-            )
-            for trade_record in active_and_created:
-                symbol = trade_record.get("symbol")
-                if symbol and isinstance(symbol, str):
-                    critical_symbols.add(symbol)
-        except Exception as repo_error:
-            logger.warning(
-                "Could not load active trade symbols for completeness check: %s",
-                repo_error,
-            )
+        if self.updater.trade_repository is not None:
+            try:
+                active_and_created = self.updater.trade_repository.get_by_status(
+                    [TradeStatus.CREATED, TradeStatus.ACTIVE]
+                )
+                for trade_record in active_and_created:
+                    symbol = trade_record.get("symbol")
+                    if symbol and isinstance(symbol, str):
+                        critical_symbols.add(symbol)
+            except Exception as repo_error:
+                logger.warning(
+                    "Could not load active trade symbols for completeness check: %s",
+                    repo_error,
+                )
 
         missing_critical = sorted(
             [symbol for symbol in critical_symbols if symbol in outdated_symbols]

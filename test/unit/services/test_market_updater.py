@@ -333,3 +333,36 @@ def test_fallback_to_tradingview_filters_today_invalid_rows_and_propagates_memor
     updater.tv_provider.fetch_symbol_history.side_effect = MemoryError("OOM")
     with pytest.raises(MemoryError, match="OOM"):
         updater._fallback_to_tradingview(["AAPL"], full_reload=False)
+
+
+@pytest.mark.tier1
+def test_market_updater_without_signals_session_leaves_trade_repo_none() -> None:
+    """Regression W4_services_infra-18: Missing signals_session must not bind TradeRepository to stocks.db."""
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    assert updater.trade_repository is None
+
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.repo.get_ignored_symbols.return_value = set()
+    updater.repo.get_all_known_symbols.return_value = ["AAPL"]
+    with patch("app.services.market.updater.ExchangeSymbol") as mock_exchange:
+        mock_exchange.return_value.all = ["MSFT"]
+        symbols = updater._get_symbols_to_process(None)
+    assert "AAPL" in symbols
+    assert "MSFT" in symbols
+
+
+@pytest.mark.tier1
+def test_market_updater_resets_reconcile_eod_after_run_update() -> None:
+    """Regression W4_services_infra-18: _reconcile_eod must not leak across run_update calls."""
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.repo.get_ignored_symbols.return_value = set()
+    updater.provider = MagicMock(spec=YahooDataProvider)
+    updater.provider.fetch_batch_raw.return_value = (pd.DataFrame(), [])
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+    updater.tv_provider.fetch_symbol_history.return_value = []
+
+    updater.run_update(specific_symbols=["AAPL"], reconcile_eod=True)
+    assert updater._reconcile_eod is False

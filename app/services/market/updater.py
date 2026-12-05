@@ -42,17 +42,9 @@ class MarketDataUpdater:
         self.session = session_factory
         self.repo = MarketRepository(self.session)
 
-        # Use provided signals session or Fallback (graceful degradation if not provided, though ideally required)
-        # If signals_session is None, TradeRepository might fail if used.
-        # But we handle this via dependency injection now.
-        if signals_session:
-            self.trade_repository = TradeRepository(signals_session)
-        else:
-            # Fallback: Try to use the same session (legacy behavior, but mostly wrong for dual-db setup)
-            # Or better: initializing it with None and checking before use?
-            # For now, let's assume if it's not provided, we might not be able to fetch traded symbols.
-            # But to keep 'self.trade_repository' valid type-wise:
-            self.trade_repository = TradeRepository(self.session)
+        self.trade_repository: TradeRepository | None = (
+            TradeRepository(signals_session) if signals_session else None
+        )
 
         self.provider = YahooDataProvider()
         self.tv_provider = TradingViewDataProvider()
@@ -144,6 +136,7 @@ class MarketDataUpdater:
                 except Exception as e:
                     logger.error("Critical Error in Batch %d: %s", i, e, exc_info=True)
         finally:
+            self._reconcile_eod = False
             gc.collect()
 
         duration = datetime.now() - start_time
@@ -155,11 +148,16 @@ class MarketDataUpdater:
         if specific:
             candidates = set(specific)
         else:
+            traded_symbols = (
+                set(self.trade_repository.get_all_traded_symbols())
+                if self.trade_repository is not None
+                else set()
+            )
             # Combine known DB symbols + Exchange Lists + Traded Symbols + Continuous Futures
             candidates = (
                 set(ExchangeSymbol().all)
                 .union(set(self.repo.get_all_known_symbols()))
-                .union(set(self.trade_repository.get_all_traded_symbols()))
+                .union(traded_symbols)
                 .union(set(CONTINUOUS_FUTURES_SYMBOLS))
             )
 

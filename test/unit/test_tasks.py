@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from flask import Flask
 
 from app.database.session import DatabaseSession
@@ -462,3 +463,30 @@ def test_run_daily_strategy_check_handles_telegram_dispatch_error() -> None:
     run_daily_strategy_check(app)
 
     mock_bot.send_message.assert_called_once()
+
+
+@pytest.mark.tier1
+def test_run_daily_eod_pipeline_fails_closed_when_preflight_sync_errors(
+    tmp_path: Path,
+) -> None:
+    """Regression W4_services_infra-01: Pre-flight sync failure must abort EOD pipeline before TradeManager."""
+    app = Flask(__name__)
+    mock_config = MagicMock()
+    mock_config.get_db_path.side_effect = lambda key: str(tmp_path / f"{key}.db")
+    app.config["APP_CONFIG"] = mock_config
+
+    mock_tm = MagicMock()
+    mock_engine = MagicMock()
+    app.extensions["trade_manager"] = mock_tm
+    app.extensions["screener_engine"] = mock_engine
+
+    with patch(
+        "app.tasks.run_active_positions_market_sync",
+        side_effect=RuntimeError("stocks.db locked"),
+    ):
+        summary = run_daily_eod_pipeline(app, include_preflight=True)
+
+    assert summary["status"] == "error"
+    assert "stocks.db locked" in str(summary.get("preflight_sync", ""))
+    mock_tm.run_daily_cycle.assert_not_called()
+    mock_engine.run_all.assert_not_called()

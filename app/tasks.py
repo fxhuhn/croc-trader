@@ -177,14 +177,8 @@ def run_daily_eod_pipeline(
                 "orders": None,
             }
 
-            if include_preflight:
-                app_config = app.config.get("APP_CONFIG")
-                stocks_db = (
-                    Path(app_config.get_db_path("stocks"))
-                    if app_config is not None
-                    else Path("data") / "stocks.db"
-                )
-                run_active_positions_market_sync(stocks_db)
+            if include_preflight and not _run_pipeline_preflight_step(app, summary):
+                return summary
 
             trade_manager = app.extensions.get("trade_manager")
             if trade_manager and not _run_pipeline_trade_manager_step(
@@ -350,9 +344,34 @@ def run_market_data_update(
         logger.error("Market data update error: %s", error, exc_info=True)
 
 
+def _run_pipeline_preflight_step(app: Flask, summary: dict[str, Any]) -> bool:
+    """Runs pre-flight active-position market sync; aborts pipeline on failure."""
+    app_config = app.config.get("APP_CONFIG")
+    stocks_db = (
+        Path(app_config.get_db_path("stocks"))
+        if app_config is not None
+        else Path("data") / "stocks.db"
+    )
+    try:
+        synced_symbols = run_active_positions_market_sync(
+            stocks_db,
+            telegram_bot=app.extensions.get("telegram"),
+            raise_on_error=True,
+        )
+        summary["preflight_sync"] = synced_symbols
+        return True
+    except Exception as error:
+        logger.error("Pipeline Pre-Flight Sync error: %s", error, exc_info=True)
+        summary["preflight_sync"] = f"error: {error}"
+        summary["status"] = "error"
+        return False
+
+
 def run_active_positions_market_sync(
     db_path: Path,
     telegram_bot: TelegramBot | None = None,
+    *,
+    raise_on_error: bool = False,
 ) -> list[str]:
     """Refreshes market data specifically for active and pending trade symbols.
 
@@ -404,6 +423,8 @@ def run_active_positions_market_sync(
 
     except Exception as error:
         logger.error("Active positions market sync error: %s", error, exc_info=True)
+        if raise_on_error:
+            raise
         return []
 
 
