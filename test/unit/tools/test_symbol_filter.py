@@ -203,3 +203,39 @@ def test_build_mapping_generic_error_and_no_duplicates() -> None:
         # AAPL has no duplicates -> returns empty dict
         res = sf._build_mapping(["AAPL", "FAIL_SYM"])
         assert res == {}
+
+
+@pytest.mark.tier1
+def test_save_to_cache_is_atomic_on_write_failure(tmp_path: Path) -> None:
+    """Regression W3_tools-11: Crash during JSON dump must preserve existing valid cache."""
+    sf = SymbolFilter()
+    cache_file = tmp_path / "preferred_symbols.json"
+    original_content = json.dumps({"GOOG": ["GOOGL"]})
+    cache_file.write_text(original_content, encoding="utf-8")
+
+    with (
+        patch("app.tools.symbol_filter.CACHE_DIR", tmp_path),
+        patch("app.tools.symbol_filter.CACHE_FILE", cache_file),
+        patch("json.dump", side_effect=OSError("disk full")),
+    ):
+        sf._mapping = {"BROKEN": ["DATA"]}
+        sf._save_to_cache()
+
+    assert cache_file.read_text(encoding="utf-8") == original_content
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.tier1
+def test_refresh_mapping_background_does_not_sleep_five_seconds() -> None:
+    """Regression W3_tools-11: Background refresh must not rely on time.sleep(5) heuristic."""
+    sf = SymbolFilter()
+    with (
+        patch("time.sleep") as mock_sleep,
+        patch(
+            "app.tools.symbol_filter.ExchangeSymbol.all",
+            new_callable=PropertyMock,
+            return_value=[],
+        ),
+    ):
+        sf._refresh_mapping_background()
+        mock_sleep.assert_not_called()

@@ -40,6 +40,7 @@ class MarketDataProvider:
         self.session: DatabaseSession = session
         self._in_memory_cache: MarketDataDict | None = None
         self._cache_lookback: int = 0
+        self._cache_start_date: pd.Timestamp | None = None
         self._all_daily_data_cache: dict[int, MarketDataDict] = {}
 
     def _build_ranked_query(
@@ -93,6 +94,7 @@ class MarketDataProvider:
         if not dataframe.empty:
             self._in_memory_cache = self._pivot_data(dataframe)
             self._cache_lookback = days
+            self._cache_start_date = pd.Timestamp(start_date)
             logger.info(
                 "[MarketData] Scoped cache warm (%d rows, lookback=%dd).",
                 len(dataframe),
@@ -120,9 +122,13 @@ class MarketDataProvider:
 
         start_ts = pd.Timestamp(start_date)
         end_ts = pd.Timestamp(end_date)
+        if self._cache_start_date is not None and start_ts < self._cache_start_date:
+            return None
         date_mask = (close_matrix.index >= start_ts) & (close_matrix.index <= end_ts)
         sliced_dates = close_matrix.index[date_mask]
         if sliced_dates.empty:
+            if end_ts < close_matrix.index.min():
+                return None
             return {}
 
         result_dict: dict[str, pd.DataFrame] = {}
@@ -173,6 +179,7 @@ class MarketDataProvider:
             if not dataframe.empty:
                 self._in_memory_cache = self._pivot_data(dataframe)
                 self._cache_lookback = days
+                self._cache_start_date = pd.Timestamp(start_date)
                 logger.info("[MarketData] Cache Warm! Loaded %d rows.", len(dataframe))
             else:
                 logger.warning("[MarketData] Preload returned empty dataset.")
@@ -323,6 +330,7 @@ class MarketDataProvider:
         self._all_daily_data_cache.clear()
         self._in_memory_cache = None
         self._cache_lookback = 0
+        self._cache_start_date = None
         logger.info("[MarketData] Cache cleared.")
 
     def get_symbol_history(self, symbol: str, days: int = 400) -> pd.DataFrame:

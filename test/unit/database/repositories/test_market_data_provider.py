@@ -234,3 +234,50 @@ def test_market_data_provider_propagates_load_errors(
         pytest.raises(MarketDataLoadError),
     ):
         provider.get_all_daily_data(days=365)
+
+
+@pytest.mark.tier1
+def test_get_batch_history_falls_back_to_db_when_request_predates_cache(
+    tmp_path: Path,
+) -> None:
+    """Regression W2_database-04: Warm cache must never silently truncate or hide older DB bars."""
+    session = DatabaseSession(str(tmp_path / "historical_cache.db"))
+    with session.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE market_prices (
+                symbol TEXT NOT NULL,
+                date TEXT NOT NULL,
+                open REAL, high REAL, low REAL, close REAL, volume INTEGER,
+                timeframe TEXT DEFAULT '1D',
+                provider TEXT DEFAULT 'yahoo',
+                PRIMARY KEY (symbol, date, timeframe, provider)
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT INTO market_prices VALUES (?, ?, ?, ?, ?, ?, ?, '1D', 'yahoo')",
+            [
+                ("AAPL", "2024-01-02", 100.0, 102.0, 99.0, 101.0, 1000),
+                ("AAPL", "2024-01-03", 101.0, 103.0, 100.0, 102.0, 1100),
+                ("AAPL", "2026-08-01", 150.0, 155.0, 149.0, 154.0, 1200),
+                ("AAPL", "2026-08-02", 154.0, 158.0, 153.0, 157.0, 1300),
+            ],
+        )
+
+    provider = MarketDataProvider(session)
+    # Warm cache with only recent 100 days (covers 2026-08, excludes 2024-01)
+    with patch("pandas.Timestamp.now", return_value=pd.Timestamp("2026-08-03")):
+        provider.preload_all_data(days=100)
+
+    # Case 1: Request completely before cache start -> must fall back to SQLite, not return {}
+    old_batch = provider.get_batch_history(["AAPL"], days=10, end_date="2024-01-05")
+    assert "AAPL" in old_batch
+    assert len(old_batch["AAPL"]) == 2
+
+    # Case 2: Request partially before cache start -> must fall back to SQLite, not truncate
+    spanning_batch = provider.get_batch_history(
+        ["AAPL"], days=1000, end_date="2026-08-02"
+    )
+    assert "AAPL" in spanning_batch
+    assert len(spanning_batch["AAPL"]) == 4

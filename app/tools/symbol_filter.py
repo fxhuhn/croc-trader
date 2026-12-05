@@ -1,9 +1,11 @@
 import json
 import logging
+import os
+import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import pandas as pd
 import yfinance as yf
@@ -17,6 +19,40 @@ logger = logging.getLogger(__name__)
 CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 CACHE_FILE = CACHE_DIR / "preferred_symbols.json"
 CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60  # 30 days
+
+
+class SymbolMetadata(TypedDict):
+    """Normalized ticker metadata used to rank duplicate company listings."""
+
+    symbol: str
+    longName: str
+    averageVolume: int
+
+
+def _compute_preference_mapping(
+    raw_metadata: list[SymbolMetadata],
+) -> dict[str, list[str]]:
+    """Pure Core: Ranks duplicate company listings by descending average volume."""
+    if not raw_metadata:
+        return {}
+
+    metadata_dataframe = pd.DataFrame(raw_metadata)
+    duplicates = metadata_dataframe[
+        metadata_dataframe.duplicated(subset=["longName"], keep=False)
+    ]
+    if duplicates.empty:
+        return {}
+
+    duplicates = duplicates.sort_values(
+        ["longName", "averageVolume"], ascending=[True, False]
+    )
+    mapping: dict[str, list[str]] = {}
+    for _, group in duplicates.groupby("longName", sort=False):
+        if len(group) > 1:
+            winner_ticker = str(group["symbol"].iloc[0])
+            loser_tickers = [str(item) for item in group["symbol"].iloc[1:].tolist()]
+            mapping[winner_ticker] = loser_tickers
+    return mapping
 
 
 class SymbolFilter:
@@ -89,30 +125,30 @@ class SymbolFilter:
             logger.error("Failed to load symbol preference cache: %s", error)
 
     def _save_to_cache(self) -> None:
-        """
-        Saves current mapping to local cache.
-
-        Writes the internal mapping to disk in JSON format.
-        Creates parent directories if necessary.
-        """
+        """Atomically persists the current symbol preference mapping to disk."""
+        temp_path: Path | None = None
         try:
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            with CACHE_FILE.open("w", encoding="utf-8") as cache_file:
-                json.dump(self._mapping, cache_file, indent=2)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=CACHE_DIR,
+                suffix=".tmp",
+                delete=False,
+            ) as temp_file:
+                temp_path = Path(temp_file.name)
+                json.dump(self._mapping, temp_file, indent=2)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            temp_path.replace(CACHE_FILE)
             logger.debug("✓ Symbol preference cache saved to %s", CACHE_FILE)
         except Exception as error:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
             logger.error("Failed to save symbol preference cache: %s", error)
 
     def _refresh_mapping_background(self) -> None:
-        """
-        Fetches volume data for all symbols and builds preference mapping.
-
-        Orchestrates the background process of gathering ticker metadata
-        and identifying preferred symbols (winners) based on liquidity.
-        """
-        # Wait a bit for ExchangeSymbol to populate (heuristic)
-        time.sleep(5)
-
+        """Fetches volume data for all symbols and builds preference mapping."""
         exchange: ExchangeSymbol = ExchangeSymbol()
         all_symbols: list[str] = exchange.all
 
@@ -144,16 +180,8 @@ class SymbolFilter:
             logger.error("Symbol preference analysis failed: %s", error)
 
     def _build_mapping(self, symbols: list[str]) -> dict[str, list[str]]:
-        """
-        Fetches metadata and determines winner symbols for duplicate companies.
-
-        Args:
-            symbols: A list of tickers to evaluate.
-
-        Returns:
-            A dictionary mapping winner symbols to lists of excluded (loser) tickers.
-        """
-        # Fail-fast test: Check connection to fc.yahoo.com before sequential loops
+        """Fetches ticker metadata from Yahoo Finance and builds preference rules."""
+        # Fail-fast probe before sequential metadata loop
         try:
             _ = yf.Ticker("SPY").info
         except Exception as error:
@@ -164,22 +192,22 @@ class SymbolFilter:
             )
             return {}
 
-        raw_metadata_list: list[dict[str, Any]] = []
-        processed_count: int = 0
-
-        for symbol in symbols:
+        raw_metadata_list: list[SymbolMetadata] = []
+        for processed_count, symbol in enumerate(symbols, start=1):
             try:
-                ticker_metadata: dict[str, Any] = yf.Ticker(symbol).info
+                ticker_metadata = yf.Ticker(symbol).info
+                raw_volume = ticker_metadata.get("averageVolume") or 0
                 raw_metadata_list.append(
-                    {
-                        "symbol": symbol,
-                        "longName": ticker_metadata.get("longName")
-                        or ticker_metadata.get("shortName")
-                        or symbol,
-                        "averageVolume": ticker_metadata.get("averageVolume", 0),
-                    }
+                    SymbolMetadata(
+                        symbol=symbol,
+                        longName=str(
+                            ticker_metadata.get("longName")
+                            or ticker_metadata.get("shortName")
+                            or symbol
+                        ),
+                        averageVolume=int(raw_volume),
+                    )
                 )
-                processed_count += 1
                 if processed_count % 100 == 0:
                     logger.debug(
                         "Processed %d/%d symbols for preference mapping",
@@ -187,43 +215,16 @@ class SymbolFilter:
                         len(symbols),
                     )
             except Exception as error:
-                error_message: str = str(error)
+                error_message = str(error)
                 if "Too Many Requests" in error_message or "429" in error_message:
                     logger.error(
                         "ERROR: Yahoo Finance rate limit (429) hit. "
                         "Aborting refresh to preserve existing cache."
                     )
                     return {}
-
                 logger.warning("Failed to fetch info for %s: %s", symbol, error)
-                continue
 
-        if not raw_metadata_list:
-            return {}
-
-        metadata_dataframe: pd.DataFrame = pd.DataFrame(raw_metadata_list)
-
-        # Filter duplicates based on Name
-        duplicates: pd.DataFrame = metadata_dataframe[
-            metadata_dataframe.duplicated(subset=["longName"], keep=False)
-        ]
-
-        if duplicates.empty:
-            return {}
-
-        # Sort by Name (asc) and Volume (desc) -> Winner is first
-        duplicates = duplicates.sort_values(
-            ["longName", "averageVolume"], ascending=[True, False]
-        )
-
-        mapping: dict[str, list[str]] = {}
-        for _, group in duplicates.groupby("longName", sort=False):
-            if len(group) > 1:
-                winner_ticker: str = group["symbol"].iloc[0]
-                loser_tickers: list[str] = group["symbol"].iloc[1:].tolist()
-                mapping[winner_ticker] = loser_tickers
-
-        return mapping
+        return _compute_preference_mapping(raw_metadata_list)
 
     def filter_symbols(self, candidates: list[str]) -> list[str]:
         """
@@ -240,8 +241,9 @@ class SymbolFilter:
         """
         candidates_set: set[str] = set(candidates)
         to_remove: set[str] = set()
+        mapping_snapshot = self._mapping
 
-        for winner_ticker, loser_tickers in self._mapping.items():
+        for winner_ticker, loser_tickers in mapping_snapshot.items():
             for loser_ticker in loser_tickers:
                 if loser_ticker in candidates_set and winner_ticker in candidates_set:
                     to_remove.add(loser_ticker)
@@ -258,7 +260,8 @@ class SymbolFilter:
             A set of related ticker symbols belonging to the same company.
         """
         clean_symbol = symbol.upper().strip()
-        for winner_ticker, loser_tickers in self._mapping.items():
+        mapping_snapshot = self._mapping
+        for winner_ticker, loser_tickers in mapping_snapshot.items():
             company_group = {winner_ticker, *loser_tickers}
             if clean_symbol in company_group:
                 return company_group

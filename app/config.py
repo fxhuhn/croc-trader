@@ -484,7 +484,7 @@ class ConfigManager:
         """Retrieves a configured file path with path-traversal protection."""
         filename = self.app.database.files.get(key)
         if not filename:
-            return self.db_root_path / f"MISSING_CONFIG_{key}"
+            raise KeyError(f"Missing configured path key: {key}")
 
         target_path = (self.db_root_path / filename).resolve()
 

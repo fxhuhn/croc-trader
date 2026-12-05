@@ -217,9 +217,9 @@ def test_config_manager_path_resolution_and_security(tmp_path: Path) -> None:
         assert signals_path.name == "signals.db"
         assert cm.get_db_path("signals") == str(signals_path)
 
-        # Missing key handling
-        missing_path = cm.get_path("unknown_db_key")
-        assert "MISSING_CONFIG" in missing_path.name
+        # Missing key handling (Fail-Fast: W1_core-04)
+        with pytest.raises(KeyError, match="unknown_db_key"):
+            cm.get_path("unknown_db_key")
 
         # Folder resolution
         orders_folder = cm.get_folder("orders")

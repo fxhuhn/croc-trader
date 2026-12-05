@@ -305,27 +305,43 @@ class FuturesPrice:
             row: Dictionary record from TvDatafeed containing OHLCV and datetime.
 
         Raises:
-            ValueError: If the close price is negative.
+            CandleIntegrityError: If bar_time is missing or OHLCV values violate candle invariants.
         """
         close_price = float(str(row.get("close") or 0.0))
-        if close_price < 0:
-            raise ValueError(f"Negative close price for {contract}")
+        open_price = float(str(row.get("open") or 0.0))
+        high_price = float(str(row.get("high") or 0.0))
+        low_price = float(str(row.get("low") or 0.0))
+        volume = int(float(str(row.get("volume") or 0)))
 
         datetime_value = row.get("datetime") or row.get("date")
         if hasattr(datetime_value, "strftime"):
             bar_time_string = str(datetime_value.strftime("%Y-%m-%dT%H:%M:%S"))
         else:
-            bar_time_string = str(datetime_value) if datetime_value else ""
+            bar_time_string = str(datetime_value).strip() if datetime_value else ""
+
+        if not bar_time_string:
+            raise CandleIntegrityError(f"Missing bar_time for {contract}")
+
+        bar = CandleBar(
+            symbol=contract,
+            date=bar_time_string,
+            open_price=open_price,
+            high_price=high_price,
+            low_price=low_price,
+            close_price=close_price,
+            volume=volume,
+        )
+        MarketPrice.validate_candle(bar)
 
         return cls(
             symbol=symbol,
             contract=contract,
             bar_time=bar_time_string,
-            open=float(str(row.get("open") or 0.0)),
-            high=float(str(row.get("high") or 0.0)),
-            low=float(str(row.get("low") or 0.0)),
+            open=open_price,
+            high=high_price,
+            low=low_price,
             close=close_price,
-            volume=int(float(str(row.get("volume") or 0))),
+            volume=volume,
         )
 
     def to_db_row(self) -> tuple[object, ...]:

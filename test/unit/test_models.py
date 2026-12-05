@@ -72,3 +72,66 @@ def test_market_price_factories() -> None:
     tup = mp_y.to_db_row()
     assert tup[0] == "AAPL"
     assert tup[5] == 153.0
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        {
+            "datetime": "2026-08-29T14:00:00",
+            "open": 100.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 0.0,
+            "volume": 10,
+        },
+        {
+            "datetime": "2026-08-29T14:00:00",
+            "open": 0.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 102.0,
+            "volume": 10,
+        },
+        {
+            "datetime": "2026-08-29T14:00:00",
+            "open": 100.0,
+            "high": 95.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10,
+        },
+        {
+            "datetime": "2026-08-29T14:00:00",
+            "open": 100.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 102.0,
+            "volume": -5,
+        },
+        {
+            "open": 100.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 102.0,
+            "volume": 10,
+        },
+        {
+            "datetime": "",
+            "open": 100.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 102.0,
+            "volume": 10,
+        },
+    ],
+)
+def test_futures_price_from_tradingview_rejects_invalid_candles(
+    bad_row: dict[str, object],
+) -> None:
+    """Regression W1_core-12: FuturesPrice enforces candle integrity and non-empty bar_time."""
+    from app.models import CandleIntegrityError, FuturesPrice
+
+    with pytest.raises(CandleIntegrityError):
+        FuturesPrice.from_tradingview("MNQ", "MNQU2026", bad_row)
