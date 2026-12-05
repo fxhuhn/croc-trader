@@ -206,15 +206,22 @@ def test_trades_backfill_daily_process(api_app: Flask) -> None:
 @patch("app.routes.api.require_ip_whitelist", lambda f: f)
 @patch("app.routes.api.Thread")
 def test_market_sync_and_reload(mock_thread_cls: MagicMock, api_app: Flask) -> None:
+    from app.routes.api import _market_sync_lock
+
     client = api_app.test_client()
+    try:
+        res_sync = client.post("/api/market/sync?full=true&provider=yahoo")
+        assert res_sync.status_code == 202
+        assert res_sync.get_json()["status"] == "accepted"
+        if _market_sync_lock.locked():
+            _market_sync_lock.release()
 
-    res_sync = client.post("/api/market/sync?full=true&provider=yahoo")
-    assert res_sync.status_code == 202
-    assert res_sync.get_json()["status"] == "accepted"
-
-    res_reload = client.post("/api/market/reload?ignore_today=true")
-    assert res_reload.status_code == 200
-    assert res_reload.get_json()["status"] == "queued"
+        res_reload = client.post("/api/market/reload?ignore_today=true")
+        assert res_reload.status_code == 200
+        assert res_reload.get_json()["status"] == "queued"
+    finally:
+        if _market_sync_lock.locked():
+            _market_sync_lock.release()
 
 
 @patch("app.routes.api.require_ip_whitelist", lambda f: f)

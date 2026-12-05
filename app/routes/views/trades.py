@@ -15,6 +15,7 @@ from .dependencies import (
     cache,
     filter_non_croc_trades,
     make_whitelisted_cache_key,
+    parse_clamped_int_param,
 )
 
 STRATEGY_DISPLAY_MAP: dict[Strategies | str, str] = {
@@ -149,7 +150,7 @@ def _render_standard_strategy_trades(
     include_index_stats: bool = True,
 ) -> str:
     """Renders standard strategy trade history and active positions view."""
-    limit = request.args.get("limit", 100, type=int)
+    limit = parse_clamped_int_param("limit", 100)
     service = _get_trade_view_service()
 
     active = service.get_trades(strategies=strategy, status=TradeStatus.ACTIVE)
@@ -191,7 +192,7 @@ def view_trades_croc() -> str:
         DeprecationWarning,
         stacklevel=2,
     )
-    limit = request.args.get("limit", 100, type=int)
+    limit = parse_clamped_int_param("limit", 100)
     service = _get_trade_view_service()
 
     active = service.get_trades(strategies=CROC_STRATEGIES, status=TradeStatus.ACTIVE)
@@ -262,7 +263,7 @@ def _aggregate_croc_signals(
 @cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_dip_buyer() -> str:
     """Displays the Dip Buyer trade history and active positions."""
-    limit = request.args.get("limit", 100, type=int)
+    limit = parse_clamped_int_param("limit", 100)
     service = _get_trade_view_service()
 
     active = service.get_trades(
@@ -300,7 +301,7 @@ def view_trades_dip_buyer() -> str:
 @cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
 def view_trades_turnover() -> str:
     """Displays the Turnover Timing trade history and active positions."""
-    limit = request.args.get("limit", 100, type=int)
+    limit = parse_clamped_int_param("limit", 100)
     service = _get_trade_view_service()
 
     active = service.get_trades(

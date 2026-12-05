@@ -352,20 +352,27 @@ def test_market_sync_parameter_variations(
     mock_thread_cls: MagicMock, baseline_app: Flask
 ) -> None:
     """Verifies market sync route accepts parameters via query string and JSON body."""
+    from app.routes.api import _market_sync_lock
+
     client = baseline_app.test_client()
+    try:
+        # Query string parameters
+        res1 = client.post("/api/market/sync?full=true&provider=tv&ignore_today=true")
+        assert res1.status_code == 202
+        assert res1.get_json()["status"] == "accepted"
+        if _market_sync_lock.locked():
+            _market_sync_lock.release()
 
-    # Query string parameters
-    res1 = client.post("/api/market/sync?full=true&provider=tv&ignore_today=true")
-    assert res1.status_code == 202
-    assert res1.get_json()["status"] == "accepted"
-
-    # JSON body parameters
-    res2 = client.post(
-        "/api/market/sync",
-        json={"provider": "yahoo", "ignore_today": False},
-    )
-    assert res2.status_code == 202
-    assert res2.get_json()["status"] == "accepted"
+        # JSON body parameters
+        res2 = client.post(
+            "/api/market/sync",
+            json={"provider": "yahoo", "ignore_today": False},
+        )
+        assert res2.status_code == 202
+        assert res2.get_json()["status"] == "accepted"
+    finally:
+        if _market_sync_lock.locked():
+            _market_sync_lock.release()
 
 
 @patch("app.routes.api.require_ip_whitelist", lambda f: f)

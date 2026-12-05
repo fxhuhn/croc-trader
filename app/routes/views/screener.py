@@ -2,7 +2,7 @@
 
 from typing import TypedDict
 
-from flask import render_template, request
+from flask import render_template
 
 from ...const import Strategies
 from .blueprint import views_bp
@@ -12,6 +12,7 @@ from .dependencies import (
     _get_signal_repository,
     cache,
     make_whitelisted_cache_key,
+    parse_clamped_int_param,
 )
 
 
@@ -157,7 +158,7 @@ def view_screener_dip_buyer() -> str:
     Returns:
         str: Rendered HTML template with Dip Buyer candidates list.
     """
-    limit = request.args.get("limit", 100, type=int)
+    limit = parse_clamped_int_param("limit", 100)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.DipBuyer, limit=limit)
     return render_template("screener_dip_buyer.html", results=results)
@@ -171,7 +172,7 @@ def view_screener_turnover() -> str:
     Returns:
         str: Rendered HTML template with Turnover candidates list.
     """
-    limit = request.args.get("limit", 200, type=int)
+    limit = parse_clamped_int_param("limit", 200)
     service = _get_screener_view_service()
     results = service.get_turnover_candidates(limit=limit)
     return render_template("screener_turnover.html", results=results)
@@ -185,7 +186,7 @@ def view_screener_twopercent() -> str:
     Returns:
         str: Rendered HTML template with Two Percent candidates list.
     """
-    limit = request.args.get("limit", 50, type=int)
+    limit = parse_clamped_int_param("limit", 50)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.TwoPercent, limit=limit)
     return render_template("screener_twopercent.html", results=results)
@@ -199,7 +200,7 @@ def view_screener_ndx_momentum() -> str:
     Returns:
         str: Rendered HTML template with Momentum candidates list.
     """
-    limit = request.args.get("limit", 50, type=int)
+    limit = parse_clamped_int_param("limit", 50)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.NDXMomentum, limit=limit)
     return render_template("screener_ndx_momentum.html", results=results)
@@ -213,7 +214,7 @@ def view_screener_tgim() -> str:
     Returns:
         str: Rendered HTML template with TGIM candidates list.
     """
-    limit = request.args.get("limit", 50, type=int)
+    limit = parse_clamped_int_param("limit", 50)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.TGIM, limit=limit)
     return render_template("screener_tgim.html", results=results)
@@ -227,7 +228,7 @@ def view_screener_bridge_scout() -> str:
     Returns:
         str: Rendered HTML template with Bridge Scout candidates list.
     """
-    limit = request.args.get("limit", 50, type=int)
+    limit = parse_clamped_int_param("limit", 50)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.BridgeScout, limit=limit)
     return render_template("screener_bridge_scout.html", results=results)
@@ -242,7 +243,7 @@ def view_screener_bounce_bandit() -> str:
     Returns:
         str: Rendered HTML template with Bounce Bandit candidates list.
     """
-    limit = request.args.get("limit", 50, type=int)
+    limit = parse_clamped_int_param("limit", 50)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.BounceBandit, limit=limit)
     return render_template("screener_bounce_bandit.html", results=results)
@@ -257,7 +258,7 @@ def view_screener_wounded_bull_sprint() -> str:
     Returns:
         str: Rendered HTML template with Wounded Bull Sprint candidates list.
     """
-    limit = request.args.get("limit", 50, type=int)
+    limit = parse_clamped_int_param("limit", 50)
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.WoundedBullSprint, limit=limit)
     return render_template("screener_wounded_bull_sprint.html", results=results)

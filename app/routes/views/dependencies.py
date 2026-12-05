@@ -58,6 +58,7 @@ __all__ = [
     "generate_donut_chart",
     "generate_sparkline",
     "make_whitelisted_cache_key",
+    "parse_clamped_int_param",
 ]
 
 _CACHE_PARAM_BOUNDS: dict[str, tuple[int, int]] = {
@@ -78,6 +79,22 @@ def _normalize_cache_param(name: str, raw_value: str | None) -> str:
             return ""
         return str(max(low, min(parsed, high)))
     return raw_value.strip()[:64]
+
+
+def parse_clamped_int_param(name: str, default: int) -> int:
+    """Parses and clamps an integer query parameter using the canonical cache bounds."""
+    raw_value = request.args.get(name)
+    if raw_value is None:
+        return default
+    try:
+        parsed = int(raw_value)
+    except (ValueError, TypeError):
+        return default
+    bounds = _CACHE_PARAM_BOUNDS.get(name)
+    if bounds is None:
+        return parsed
+    low, high = bounds
+    return max(low, min(parsed, high))
 
 
 def make_whitelisted_cache_key(*allowed_params: str) -> Callable[..., str]:

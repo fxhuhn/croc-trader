@@ -673,16 +673,16 @@ def _parse_market_update_params() -> tuple[str, bool]:
     return provider_mode, ignore_today
 
 
-@api_blueprint.route("/market/sync", methods=["POST"])
-@limiter.limit("10 per minute")
-@require_ip_whitelist(strict=True)
-def sync_market_data() -> ApiResponse:
-    """Triggers background market data synchronization.
-
-    Returns:
-        ApiResponse: JSON status accepted or 409 if sync is already running.
-    """
-    if _market_sync_lock.locked():
+def _trigger_background_market_update(
+    *,
+    full_reload: bool,
+    task_label: str,
+    success_status: str,
+    success_message: str,
+    http_status: int,
+) -> ApiResponse:
+    """Acquires _market_sync_lock synchronously and spawns the background update thread."""
+    if not _market_sync_lock.acquire(blocking=False):
         return (
             jsonify(
                 {
@@ -693,47 +693,70 @@ def sync_market_data() -> ApiResponse:
             409,
         )
 
-    should_full_sync = request.args.get("full", "false").lower() == "true"
-    provider_mode, ignore_today = _parse_market_update_params()
-
-    configuration = current_app.config.get("APP_CONFIG")
-    if not configuration:
-        return jsonify({"status": "error", "message": "Configuration missing"}), 500
-
-    database_path = configuration.get_db_path("stocks")
-    signals_database_path = configuration.get_db_path("signals")
-    telegram_bot = current_app.extensions.get("telegram")
-    app = cast(Any, current_app)._get_current_object()
-
-    def _execute_sync_task() -> None:
-        """Background task for market synchronization."""
-        if not _market_sync_lock.acquire(blocking=False):
-            logger.warning("Market sync skipped: Synchronization already running")
-            return
-        try:
-            with app.app_context():
-                try:
-                    market_session = DatabaseSession(str(database_path))
-                    signals_session = DatabaseSession(str(signals_database_path))
-                    updater = MarketDataUpdater(market_session, signals_session)
-                    updater.run_update(
-                        full_reload=should_full_sync,
-                        provider_mode=provider_mode,
-                        ignore_today=ignore_today,
-                    )
-
-                    quality_service = MarketQualityService(
-                        updater, telegram_bot=telegram_bot
-                    )
-                    quality_service.perform_gap_check()
-                    quality_service.check_last_trading_day_completeness()
-                except (RuntimeError, ValueError) as sync_error:
-                    logger.error("Market Sync Task Error: %s", sync_error)
-        finally:
+    try:
+        provider_mode, ignore_today = _parse_market_update_params()
+        configuration = current_app.config.get("APP_CONFIG")
+        if not configuration:
             _market_sync_lock.release()
+            return (
+                jsonify({"status": "error", "message": "Configuration missing"}),
+                500,
+            )
 
-    Thread(target=_execute_sync_task, daemon=True).start()
-    return jsonify({"status": "accepted", "message": "Sync started"}), 202
+        database_path = configuration.get_db_path("stocks")
+        signals_database_path = configuration.get_db_path("signals")
+        telegram_bot = current_app.extensions.get("telegram")
+        app = cast(Any, current_app)._get_current_object()
+
+        def _execute_update_task() -> None:
+            try:
+                with app.app_context():
+                    try:
+                        if full_reload:
+                            logger.info("Manual full reload via API started...")
+                        market_session = DatabaseSession(str(database_path))
+                        signals_session = DatabaseSession(str(signals_database_path))
+                        updater = MarketDataUpdater(market_session, signals_session)
+                        updater.run_update(
+                            full_reload=full_reload,
+                            provider_mode=provider_mode,
+                            ignore_today=ignore_today,
+                        )
+                        quality_service = MarketQualityService(
+                            updater, telegram_bot=telegram_bot
+                        )
+                        quality_service.perform_gap_check()
+                        quality_service.check_last_trading_day_completeness()
+                    except Exception:
+                        logger.exception("%s Task Error", task_label)
+            finally:
+                _market_sync_lock.release()
+
+        Thread(target=_execute_update_task, daemon=True).start()
+    except Exception:
+        _market_sync_lock.release()
+        raise
+
+    return jsonify({"status": success_status, "message": success_message}), http_status
+
+
+@api_blueprint.route("/market/sync", methods=["POST"])
+@limiter.limit("10 per minute")
+@require_ip_whitelist(strict=True)
+def sync_market_data() -> ApiResponse:
+    """Triggers background market data synchronization.
+
+    Returns:
+        ApiResponse: JSON status accepted or 409 if sync is already running.
+    """
+    should_full_sync = request.args.get("full", "false").lower() == "true"
+    return _trigger_background_market_update(
+        full_reload=should_full_sync,
+        task_label="Market Sync",
+        success_status="accepted",
+        success_message="Sync started",
+        http_status=202,
+    )
 
 
 @api_blueprint.route("/market/reload", methods=["POST"])
@@ -745,58 +768,13 @@ def reload_market_data() -> ApiResponse:
     Returns:
         ApiResponse: JSON status queued or 409 if sync is already running.
     """
-    if _market_sync_lock.locked():
-        return (
-            jsonify(
-                {
-                    "status": "error",
-                    "message": "Market synchronization already in progress",
-                }
-            ),
-            409,
-        )
-
-    provider_mode, ignore_today = _parse_market_update_params()
-
-    configuration = current_app.config.get("APP_CONFIG")
-    if not configuration:
-        return jsonify({"status": "error", "message": "Configuration missing"}), 500
-
-    database_path = configuration.get_db_path("stocks")
-    signals_database_path = configuration.get_db_path("signals")
-    telegram_bot = current_app.extensions.get("telegram")
-    app = cast(Any, current_app)._get_current_object()
-
-    def _execute_reload_task() -> None:
-        """Background task for full market reload."""
-        if not _market_sync_lock.acquire(blocking=False):
-            logger.warning("Market reload skipped: Synchronization already running")
-            return
-        try:
-            with app.app_context():
-                try:
-                    logger.info("Manual full reload via API started...")
-                    market_session = DatabaseSession(str(database_path))
-                    signals_session = DatabaseSession(str(signals_database_path))
-                    updater = MarketDataUpdater(market_session, signals_session)
-                    updater.run_update(
-                        full_reload=True,
-                        provider_mode=provider_mode,
-                        ignore_today=ignore_today,
-                    )
-
-                    quality_service = MarketQualityService(
-                        updater, telegram_bot=telegram_bot
-                    )
-                    quality_service.perform_gap_check()
-                    quality_service.check_last_trading_day_completeness()
-                except (RuntimeError, ValueError) as reload_error:
-                    logger.error("Market Reload Task Error: %s", reload_error)
-        finally:
-            _market_sync_lock.release()
-
-    Thread(target=_execute_reload_task, daemon=True).start()
-    return jsonify({"status": "queued", "message": "Full reload triggered"}), 200
+    return _trigger_background_market_update(
+        full_reload=True,
+        task_label="Market Reload",
+        success_status="queued",
+        success_message="Full reload triggered",
+        http_status=200,
+    )
 
 
 @api_blueprint.route("/symbols/reload", methods=["POST"])
