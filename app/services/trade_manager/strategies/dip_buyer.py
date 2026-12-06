@@ -60,18 +60,19 @@ class DipBuyerStrategy(BaseTradeStrategy):
         Returns:
             TradeTransition | None: Description of transition if triggered.
         """
-        if active_symbols and trade.get("symbol") in active_symbols:
-            return self._reject_setup(
-                trade, str(candle["date"]), "Symbol already active"
-            )
-
-        if (
-            active_symbols is not None
-            and len(active_symbols) >= self.configuration.max_positions
+        date_string = str(candle["date"])
+        if guard := self._check_active_symbol_guard(
+            trade, date_string, active_symbols, reason="Symbol already active"
         ):
-            return self._reject_setup(
-                trade, str(candle["date"]), "Max Positions Reached"
-            )
+            return guard
+        if guard := self._check_max_positions_guard(
+            trade,
+            date_string,
+            active_symbols,
+            self.configuration.max_positions,
+            reason="Max Positions Reached",
+        ):
+            return guard
 
         limit_price = self._extract_entry_price(trade)
         if limit_price <= 0:

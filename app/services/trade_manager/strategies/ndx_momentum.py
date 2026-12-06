@@ -93,16 +93,16 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
             TradeTransition | None: Computed transition if entry occurred.
         """
         # 1. Regime Check
-        symbol = trade.get("symbol")
         regime_rejection = self._evaluate_regime_rejection_reason(trade)
         if regime_rejection is not None:
             return self._reject_setup(trade, str(candle["date"]), regime_rejection)
 
         # 2. Duplicate Check (Active positions in the same strategy)
-        if active_symbols and symbol in active_symbols:
-            return self._reject_setup(
-                trade, str(candle["date"]), "Position already exists"
-            )
+        date_string = str(candle["date"])
+        if guard := self._check_active_symbol_guard(
+            trade, date_string, active_symbols, reason="Position already exists"
+        ):
+            return guard
 
         # 3. Execution (Market On Open)
         # We ensure at least one trading day has passed since the signal
@@ -115,14 +115,15 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
 
         # 4. Portfolio Capacity Check (evaluated after Tag-1 exits have settled)
         max_positions = self.configuration.maximum_ticker_count
-        if active_symbols is not None and len(active_symbols) >= max_positions:
-            return self._reject_setup(
-                trade,
-                str(candle["date"]),
-                f"Max positions reached ({max_positions})",
-            )
+        if guard := self._check_max_positions_guard(
+            trade,
+            date_string,
+            active_symbols,
+            max_positions,
+            reason=f"Max positions reached ({max_positions})",
+        ):
+            return guard
 
-        date_string = str(candle["date"])
         fill_price = _extract_valid_open_price(candle)
         if fill_price is None:
             return None

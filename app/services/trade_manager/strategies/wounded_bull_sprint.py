@@ -193,9 +193,13 @@ class WoundedBullSprintTradeStrategy(BaseTradeStrategy):
         related_symbols = self._symbol_filter.get_related_symbols(symbol)
         if related_symbols & normalized_active:
             return self._reject_setup(trade, date_string, "Position already active")
-        if len(normalized_active) >= self.max_positions:
-            return self._reject_setup(trade, date_string, "Max positions reached")
-        return None
+        return self._check_max_positions_guard(
+            trade,
+            date_string,
+            normalized_active,
+            self.max_positions,
+            reason="Max positions reached",
+        )
 
     @override
     def check_entry(

@@ -783,6 +783,33 @@ class BaseTradeStrategy(ABC):
             message=f"{reason} @ {exit_price:.2f} (PnL: {total_pnl:.2f})",
         )
 
+    def _check_active_symbol_guard(
+        self,
+        trade: TradeData,
+        date_string: str,
+        active_symbols: set[str] | None,
+        *,
+        reason: str = "Symbol already active",
+    ) -> TradeTransition | None:
+        """Rejects a setup when its symbol is already present in active_symbols."""
+        if active_symbols and trade.get("symbol") in active_symbols:
+            return self._reject_setup(trade, date_string, reason)
+        return None
+
+    def _check_max_positions_guard(
+        self,
+        trade: TradeData,
+        date_string: str,
+        active_symbols: set[str] | None,
+        max_positions: int,
+        *,
+        reason: str = "Max positions reached",
+    ) -> TradeTransition | None:
+        """Rejects a setup when active_symbols has reached the strategy capacity limit."""
+        if active_symbols is not None and len(active_symbols) >= max_positions:
+            return self._reject_setup(trade, date_string, reason)
+        return None
+
     @staticmethod
     def _build_invalidation_transition(
         date_string: str,

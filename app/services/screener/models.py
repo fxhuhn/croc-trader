@@ -42,6 +42,55 @@ class SingleSymbolAnalysisResult(TypedDict, total=False):
 
 
 @dataclass(frozen=True)
+class SingleSymbolErrorOptions:
+    """Optional overrides when building an error SingleSymbolAnalysisResult."""
+
+    status: SingleSymbolStatus = SingleSymbolStatus.INSUFFICIENT_DATA
+    requires_universe_ranking: bool = False
+    as_of_market_date: str = ""
+    upcoming_eod_date: str = ""
+    rejection_reason: str | None = None
+    include_legacy_fields: bool = False
+
+
+def build_single_symbol_error_result(
+    symbol: str,
+    strategy: str,
+    error: str,
+    *,
+    options: SingleSymbolErrorOptions | None = None,
+) -> SingleSymbolAnalysisResult:
+    """Builds a standardized SingleSymbolAnalysisResult for error or unsupported states."""
+    resolved = options or SingleSymbolErrorOptions()
+    reason = (
+        resolved.rejection_reason if resolved.rejection_reason is not None else error
+    )
+    result = SingleSymbolAnalysisResult(
+        symbol=symbol,
+        strategy=strategy,
+        as_of_market_date=resolved.as_of_market_date,
+        upcoming_eod_date=resolved.upcoming_eod_date,
+        status=resolved.status,
+        overall_passed=False,
+        requires_universe_ranking=resolved.requires_universe_ranking,
+        calendar_active_today=None,
+        macro_regime_passed=None,
+        intrinsic_filters={},
+        metric_values={},
+        relative_ranking=None,
+        rejection_reasons=[reason],
+        data_valid=False,
+        error=error,
+    )
+    if resolved.include_legacy_fields:
+        result["checks"] = {}
+        result["values"] = {}
+        result["technical_filters"] = {}
+        result["all_technical_filters_pass"] = False
+    return result
+
+
+@dataclass(frozen=True)
 class SignalReportItem:
     """Immutable representation of an individual strategy signal for reporting.
 

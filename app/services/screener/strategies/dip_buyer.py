@@ -15,7 +15,9 @@ from ....tools.symbol_lists import ExchangeSymbol
 from ..models import (
     SignalReportItem,
     SingleSymbolAnalysisResult,
+    SingleSymbolErrorOptions,
     SingleSymbolStatus,
+    build_single_symbol_error_result,
 )
 from .base import BaseStrategy
 
@@ -646,27 +648,21 @@ class DipBuyerStrategy(BaseStrategy[int]):
             clean_symbol, days=historical_lookback_days
         )
         if df.empty:
-            return SymbolAnalysisResult(
+            base_error = build_single_symbol_error_result(
                 symbol=clean_symbol,
                 strategy=self.name,
-                as_of_market_date="",
-                upcoming_eod_date="",
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=False,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=["No price data found for symbol"],
+                error="No data found",
+                options=SingleSymbolErrorOptions(
+                    rejection_reason="No price data found for symbol",
+                ),
+            )
+            return SymbolAnalysisResult(
+                **base_error,
                 indices=[],
                 last_date="",
-                data_valid=False,
                 checks={},
                 values={},
                 result="FAIL",
-                error="No data found",
             )
 
         # 2. Pivot to match _compute_indicators expectation
@@ -680,27 +676,22 @@ class DipBuyerStrategy(BaseStrategy[int]):
 
         if len(closes) < self.configuration.min_history_bars:
             last_date_str = str(df["date"].iloc[-1].date()) if not df.empty else ""
-            return SymbolAnalysisResult(
+            base_error = build_single_symbol_error_result(
                 symbol=clean_symbol,
                 strategy=self.name,
-                as_of_market_date=last_date_str,
-                upcoming_eod_date="",
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=False,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=["Not enough price history bars"],
+                error="Not enough data",
+                options=SingleSymbolErrorOptions(
+                    as_of_market_date=last_date_str,
+                    rejection_reason="Not enough price history bars",
+                ),
+            )
+            return SymbolAnalysisResult(
+                **base_error,
                 indices=[],
                 last_date=last_date_str,
-                data_valid=False,
                 checks={},
                 values={},
                 result="FAIL",
-                error="Not enough data",
             )
 
         return self._build_symbol_analysis_result(

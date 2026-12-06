@@ -21,7 +21,9 @@ from ...telegram import TelegramBot
 from ..models import (
     SignalReportItem,
     SingleSymbolAnalysisResult,
+    SingleSymbolErrorOptions,
     SingleSymbolStatus,
+    build_single_symbol_error_result,
 )
 from .base import BaseStrategy
 
@@ -591,26 +593,14 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
             clean_symbol, days=days_lookback
         )
         if dataframe.empty:
-            return SingleSymbolAnalysisResult(
+            return build_single_symbol_error_result(
                 symbol=clean_symbol,
                 strategy=self.STRATEGY_IDENTIFIER.value,
-                as_of_market_date="",
-                upcoming_eod_date="",
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=True,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=[f"No data found for {clean_symbol}"],
-                checks={},
-                values={},
-                technical_filters={},
-                all_technical_filters_pass=False,
-                data_valid=False,
                 error=f"No data found for {clean_symbol}",
+                options=SingleSymbolErrorOptions(
+                    requires_universe_ranking=True,
+                    include_legacy_fields=True,
+                ),
             )
 
         return self._compute_single_symbol_analysis(clean_symbol, dataframe)
@@ -625,51 +615,28 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
             lows = pd.Series(dataframe["low"].values, index=dataframe["date"])
             volumes = pd.Series(dataframe["volume"].values, index=dataframe["date"])
         except (KeyError, ValueError, TypeError) as error:
-            return SingleSymbolAnalysisResult(
+            return build_single_symbol_error_result(
                 symbol=symbol,
                 strategy=self.STRATEGY_IDENTIFIER.value,
-                as_of_market_date="",
-                upcoming_eod_date="",
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=True,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=[f"DataFrame Error: {error}"],
-                checks={},
-                values={},
-                technical_filters={},
-                all_technical_filters_pass=False,
-                data_valid=False,
                 error=f"DataFrame Error: {error}",
+                options=SingleSymbolErrorOptions(
+                    requires_universe_ranking=True,
+                    include_legacy_fields=True,
+                ),
             )
 
         if len(closes) < self.configuration.min_sma_lookback_bars:
-            return SingleSymbolAnalysisResult(
+            return build_single_symbol_error_result(
                 symbol=symbol,
                 strategy=self.STRATEGY_IDENTIFIER.value,
-                as_of_market_date="",
-                upcoming_eod_date="",
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=True,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=[
-                    f"Not enough data (Found {len(closes)}, Need {self.configuration.min_sma_lookback_bars}+)"
-                ],
-                checks={},
-                values={},
-                technical_filters={},
-                all_technical_filters_pass=False,
-                data_valid=False,
-                error=f"Not enough data (Found {len(closes)}, Need {self.configuration.min_sma_lookback_bars}+)",
+                error=(
+                    f"Not enough data (Found {len(closes)}, "
+                    f"Need {self.configuration.min_sma_lookback_bars}+)"
+                ),
+                options=SingleSymbolErrorOptions(
+                    requires_universe_ranking=True,
+                    include_legacy_fields=True,
+                ),
             )
 
         turnover = closes * volumes
@@ -698,26 +665,16 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
             )
         ):
             latest_date_str = str(dataframe["date"].iloc[-1].date())
-            return SingleSymbolAnalysisResult(
+            return build_single_symbol_error_result(
                 symbol=symbol,
                 strategy=self.STRATEGY_IDENTIFIER.value,
-                as_of_market_date=latest_date_str,
-                upcoming_eod_date=latest_date_str,
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=True,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=["Non-finite indicator values on latest bar"],
-                checks={},
-                values={},
-                technical_filters={},
-                all_technical_filters_pass=False,
-                data_valid=False,
                 error="Non-finite indicator values on latest bar",
+                options=SingleSymbolErrorOptions(
+                    requires_universe_ranking=True,
+                    as_of_market_date=latest_date_str,
+                    upcoming_eod_date=latest_date_str,
+                    include_legacy_fields=True,
+                ),
             )
 
         uptrend = bool(current_close > current_sma150)

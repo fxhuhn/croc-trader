@@ -47,7 +47,9 @@ from ...telegram import TelegramBot
 from ..models import (
     SignalReportItem,
     SingleSymbolAnalysisResult,
+    SingleSymbolErrorOptions,
     SingleSymbolStatus,
+    build_single_symbol_error_result,
 )
 from .base import BaseStrategy
 
@@ -851,26 +853,14 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
             clean_symbol, days=self.configuration.history_fetch_days
         )
         if history.empty:
-            return SingleSymbolAnalysisResult(
+            return build_single_symbol_error_result(
                 symbol=clean_symbol,
                 strategy=self.STRATEGY_IDENTIFIER.value,
-                as_of_market_date="",
-                upcoming_eod_date="",
-                status=SingleSymbolStatus.INSUFFICIENT_DATA,
-                overall_passed=False,
-                requires_universe_ranking=True,
-                calendar_active_today=None,
-                macro_regime_passed=None,
-                intrinsic_filters={},
-                metric_values={},
-                relative_ranking=None,
-                rejection_reasons=[f"No market data found for {clean_symbol}"],
-                checks={},
-                values={},
-                technical_filters={},
-                all_technical_filters_pass=False,
-                data_valid=False,
                 error=f"No market data found for {clean_symbol}",
+                options=SingleSymbolErrorOptions(
+                    requires_universe_ranking=True,
+                    include_legacy_fields=True,
+                ),
             )
 
         latest_date_raw = self.data_provider.get_latest_date()

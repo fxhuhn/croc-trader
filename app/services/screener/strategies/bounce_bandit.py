@@ -167,9 +167,6 @@ class BounceBanditStrategy(BaseStrategy[int]):
     ATR_LEN = 10
     MAX_ATR_PCT = 2.5
     RSI_ENTRY_THRESHOLD = 20.0
-    EXIT_SMA_LEN = 8
-    RSI_WINDOW = 2
-    RSI_EXIT_TARGET = 75.0
 
     def __init__(
         self,
