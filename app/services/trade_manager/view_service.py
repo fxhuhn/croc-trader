@@ -1,6 +1,5 @@
 """Presentation and aggregation service preparing trade, portfolio, and broker data for UI views."""
 
-import json
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -23,6 +22,7 @@ from ...database.repositories.broker import (
 )
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.trade import TradeRepository
+from ...tools.formatting import parse_signal_context
 from ...types import TradeData
 from .broker_view import (
     _map_order_strategy_filter,
@@ -186,16 +186,10 @@ class TradeViewService:
     def _parse_context(self, trade: dict[str, object]) -> dict[str, object]:
         """Parses the JSON context string safely."""
         try:
-            raw_context = trade.get("signal_context")
-            if isinstance(raw_context, str) and raw_context:
-                parsed = json.loads(raw_context)
-                if isinstance(parsed, dict):
-                    return {str(k): v for k, v in parsed.items()}
-                return {}
-            if isinstance(raw_context, dict):
-                return {str(k): v for k, v in raw_context.items()}
-            return {}
-        except (json.JSONDecodeError, TypeError) as parse_error:
+            return parse_signal_context(
+                trade.get("signal_context"), raise_on_error=True
+            )
+        except ValueError as parse_error:
             logger.warning(
                 "Failed to parse signal_context for trade %s: %s",
                 trade.get("id"),

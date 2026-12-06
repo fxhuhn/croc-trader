@@ -3,6 +3,36 @@ from typing import Any
 
 from ..session import DatabaseSession
 
+IN_PLACEHOLDERS_MARKER = "{in_placeholders}"
+
+
+def build_in_clause_sql(sql_template: str, *placeholder_counts: int) -> str:
+    """Safely expands ``{in_placeholders}`` markers into parameterized ``?`` lists.
+
+    Only literal ``?`` SQLite parameter markers are generated, preventing SQL
+    injection while avoiding repetitive f-string ``IN (...)`` assembly across
+    repositories.
+    """
+    if not placeholder_counts:
+        raise ValueError("At least one placeholder count is required.")
+
+    query = sql_template
+    for count in placeholder_counts:
+        if count <= 0:
+            raise ValueError(f"Placeholder count must be positive, got {count}.")
+        if IN_PLACEHOLDERS_MARKER not in query:
+            raise ValueError(
+                "SQL template has fewer {in_placeholders} markers than counts."
+            )
+        placeholders = ",".join("?" for _ in range(count))
+        query = query.replace(IN_PLACEHOLDERS_MARKER, placeholders, 1)
+
+    if IN_PLACEHOLDERS_MARKER in query:
+        raise ValueError(
+            "SQL template still contains unexpanded {in_placeholders} markers."
+        )
+    return query
+
 
 class BaseRepository:
     """Abstract base providing query execution and row fetching helpers."""

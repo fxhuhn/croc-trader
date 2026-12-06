@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ...config import settings
-from ...const import Strategies
+from ...const import STRATEGY_REGISTRY, Strategies
 from ...models import Order, OrderLeg
 from ...types import TradeData
 
@@ -80,18 +80,9 @@ _CSV_SUPPORTED_STRATEGIES: frozenset[Strategies] = frozenset(
 )
 
 _STRATEGY_DISPLAY_NAMES: dict[Strategies, str] = {
-    Strategies.NDXMomentum: "NDXMomentum",
-    Strategies.TurnOverTiming: "TurnoverTiming",
-    Strategies.TurnOverTiming_10: "TurnoverTiming_1.0",
-    Strategies.TurnOverTiming_05: "TurnoverTiming_0.5",
-    Strategies.DipBuyer: "DipBuyer",
-    Strategies.TwoPercent: "TwoPercent",
-    Strategies.HoldTarget: "HoldTarget",
-    Strategies.SplitTarget: "SplitTarget",
-    Strategies.BounceBandit: "BounceBandit",
-    Strategies.TGIM: "TGIM",
-    Strategies.BridgeScout: "BridgeScout",
-    Strategies.WoundedBullSprint: "WoundedBullSprint",
+    strategy: meta.export_name
+    for strategy, meta in STRATEGY_REGISTRY.items()
+    if strategy != Strategies.CrocSetup
 }
 
 CSV_ORDER_HEADER: tuple[str, ...] = (
@@ -115,7 +106,7 @@ def get_strategy_display_name(strategy_enum: Strategies) -> str:
     """Returns the standardized display name of a strategy for order reporting.
 
     Falls back to the raw enum value for any strategy not listed in the
-    display-name table — new strategies are covered automatically.
+    canonical strategy registry — new strategies are covered automatically.
 
     Args:
         strategy_enum: The resolved Strategies enum member.
@@ -123,7 +114,10 @@ def get_strategy_display_name(strategy_enum: Strategies) -> str:
     Returns:
         str: Human-readable display name used in CSV output.
     """
-    return _STRATEGY_DISPLAY_NAMES.get(strategy_enum, str(strategy_enum.value))
+    metadata = STRATEGY_REGISTRY.get(strategy_enum)
+    if metadata is None:
+        return str(strategy_enum.value)
+    return metadata.export_name
 
 
 def write_csv_orders_file(

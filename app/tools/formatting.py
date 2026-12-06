@@ -1,7 +1,9 @@
-"""Formatting utilities for localization and display presentation."""
+"""Formatting utilities for localization, dates, and signal context parsing."""
 
+import json
 import math
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 
 
 def format_german_number(
@@ -54,3 +56,66 @@ def format_german_number(
         prefix = "+"
 
     return f"{prefix}{german_formatted}"
+
+
+def format_iso_date(value: object, default: str = "") -> str:
+    """Extracts the YYYY-MM-DD date prefix from an ISO timestamp or date-like value.
+
+    Args:
+        value: Date, datetime, pandas Timestamp, ISO string, or None.
+        default: Fallback string returned when value is None or blank.
+
+    Returns:
+        Normalized date prefix (e.g. '2026-07-07') or default.
+    """
+    if value is None:
+        return default
+    raw_text = str(value).strip()
+    if not raw_text:
+        return default
+    return raw_text.split("T", maxsplit=1)[0].split(" ", maxsplit=1)[0]
+
+
+def parse_signal_context(
+    raw_context: object,
+    *,
+    raise_on_error: bool = False,
+) -> dict[str, Any]:
+    """Parses a trade or screener signal_context payload into a plain dictionary.
+
+    Args:
+        raw_context: Raw dict, JSON string, or None stored in ``signal_context``.
+        raise_on_error: When True, raises ValueError on malformed JSON or
+            non-object JSON payloads so shell callers can log contextual warnings.
+
+    Returns:
+        Parsed dictionary copy, or empty dict when empty/invalid (non-strict).
+    """
+    if raw_context is None:
+        return {}
+    if isinstance(raw_context, dict):
+        return dict(raw_context)
+
+    error_message: str | None = None
+    parsed: object = None
+
+    if not isinstance(raw_context, str):
+        error_message = f"Unsupported signal_context type: {type(raw_context).__name__}"
+    elif stripped := raw_context.strip():
+        try:
+            parsed = json.loads(stripped)
+        except (json.JSONDecodeError, TypeError) as parse_error:
+            if raise_on_error:
+                raise ValueError(
+                    f"Invalid signal_context JSON: {parse_error}"
+                ) from parse_error
+            return {}
+        if isinstance(parsed, dict):
+            return parsed
+        error_message = (
+            f"Expected JSON object in signal_context, got {type(parsed).__name__}"
+        )
+
+    if error_message and raise_on_error:
+        raise ValueError(error_message)
+    return {}

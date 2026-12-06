@@ -1,6 +1,5 @@
 """Portfolio and position inspection tools for Croc-Trader MCP."""
 
-import json
 import logging
 from typing import Any
 
@@ -13,6 +12,7 @@ from ...routes.views.dependencies import (
     _get_database_path,
     _get_trade_view_service,
 )
+from ...tools.formatting import parse_signal_context
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +32,7 @@ def _sanitize_trade_view(trade_view: dict[str, Any]) -> dict[str, Any]:
     clean = {k: v for k, v in trade_view.items() if k != "sparkline"}
     raw_context = clean.get("context") or clean.get("signal_context")
     if isinstance(raw_context, str):
-        try:
-            clean["context"] = json.loads(raw_context)
-        except Exception:
-            clean["context"] = {}
+        clean["context"] = parse_signal_context(raw_context)
     return clean
 
 
@@ -142,8 +139,10 @@ def get_trade_detail(trade_id: int) -> dict[str, Any]:
         raw_context = clean_trade.get("signal_context")
         if isinstance(raw_context, str):
             try:
-                clean_trade["signal_context"] = json.loads(raw_context)
-            except (json.JSONDecodeError, TypeError):
+                clean_trade["signal_context"] = parse_signal_context(
+                    raw_context, raise_on_error=True
+                )
+            except ValueError:
                 logger.debug("Signal context for trade %d is not valid JSON.", trade_id)
 
         logs_rows = repo.fetch_all(

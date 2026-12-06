@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Any, NotRequired, TypedDict, cast, override
 
 from ...const import Strategies
-from .base import BaseRepository
+from .base import BaseRepository, build_in_clause_sql
 
 logger = logging.getLogger(__name__)
 
@@ -247,15 +247,17 @@ class BrokerRepository(BaseRepository):
         if not unique_identifiers:
             return {}
 
-        placeholders = ",".join("?" for _ in unique_identifiers)
-        query_string = f"""
+        query_string = build_in_clause_sql(
+            """
             SELECT e.*, o.trade_group_id, o.strategy_name, o.action, o.symbol,
                    o.bracket_role, o.order_type, o.target_price
             FROM executions e
             JOIN orders o ON e.order_id = o.order_id
-            WHERE o.trade_group_id IN ({placeholders})
+            WHERE o.trade_group_id IN ({in_placeholders})
             ORDER BY e.executed_at ASC
-        """  # nosec B608
+            """,
+            len(unique_identifiers),
+        )
         rows = self.fetch_all(query_string, tuple(unique_identifiers))
         grouped: dict[str, list[ExecutionRecord]] = {
             identifier: [] for identifier in unique_identifiers
@@ -280,16 +282,18 @@ class BrokerRepository(BaseRepository):
         if not unique_symbols:
             return {}
 
-        symbol_placeholders = ",".join("?" for _ in unique_symbols)
-        excluded_placeholders = ",".join("?" for _ in EXCLUDED_STRATEGIES)
-        query_string = f"""
+        query_string = build_in_clause_sql(
+            """
             SELECT o.symbol, o.strategy_name
             FROM executions e
             JOIN orders o ON e.order_id = o.order_id
-            WHERE o.symbol IN ({symbol_placeholders})
-              AND o.strategy_name NOT IN ({excluded_placeholders})
+            WHERE o.symbol IN ({in_placeholders})
+              AND o.strategy_name NOT IN ({in_placeholders})
             ORDER BY e.executed_at DESC
-        """  # nosec B608
+            """,
+            len(unique_symbols),
+            len(EXCLUDED_STRATEGIES),
+        )
         params = (*unique_symbols, *EXCLUDED_STRATEGIES)
         rows = self.fetch_all(query_string, params)
         latest_by_symbol: dict[str, str] = {}
@@ -318,16 +322,18 @@ class BrokerRepository(BaseRepository):
         Returns:
             dict[str, float]: Mapping of symbol to net executed position quantity.
         """
-        placeholders = ",".join("?" for _ in EXCLUDED_STRATEGIES)
-        query_string = f"""
+        query_string = build_in_clause_sql(
+            """
             SELECT
                 o.symbol,
                 SUM(CASE WHEN o.action = 'BUY' THEN e.qty ELSE -e.qty END) AS net_quantity
             FROM executions e
             JOIN orders o ON e.order_id = o.order_id
-            WHERE o.strategy_name NOT IN ({placeholders})
+            WHERE o.strategy_name NOT IN ({in_placeholders})
             GROUP BY o.symbol
-        """  # nosec B608
+            """,
+            len(EXCLUDED_STRATEGIES),
+        )
         rows = self.fetch_all(query_string, EXCLUDED_STRATEGIES)
         return {
             str(row["symbol"]): float(row["net_quantity"])
@@ -355,8 +361,8 @@ class BrokerRepository(BaseRepository):
         Returns:
             list[ActivePositionRecord]: Active positions list.
         """
-        placeholders = ",".join("?" for _ in EXCLUDED_STRATEGIES)
-        active_groups_query = f"""
+        active_groups_query = build_in_clause_sql(
+            """
             SELECT
                 o.trade_group_id,
                 o.symbol,
@@ -364,10 +370,12 @@ class BrokerRepository(BaseRepository):
                 SUM(CASE WHEN o.action = 'BUY' THEN e.qty ELSE -e.qty END) AS net_quantity
             FROM executions e
             JOIN orders o ON e.order_id = o.order_id
-            WHERE o.strategy_name NOT IN ({placeholders})
+            WHERE o.strategy_name NOT IN ({in_placeholders})
             GROUP BY o.trade_group_id
             HAVING net_quantity > 0.0
-        """  # nosec B608
+            """,
+            len(EXCLUDED_STRATEGIES),
+        )
         active_group_rows = [
             dict(row)
             for row in self.fetch_all(active_groups_query, EXCLUDED_STRATEGIES)

@@ -7,7 +7,8 @@ from enum import Enum
 from typing import Any
 
 from ...const import TradeStatus
-from .base import BaseRepository
+from ...tools.formatting import parse_signal_context
+from .base import BaseRepository, build_in_clause_sql
 
 logger = logging.getLogger(__name__)
 
@@ -222,8 +223,10 @@ class TradeRepository(BaseRepository):
                 "SELECT * FROM trades WHERE status = ?", (statuses[0],)
             )
         else:
-            placeholders = ",".join("?" for _ in statuses)
-            sql = f"SELECT * FROM trades WHERE status IN ({placeholders})"  # nosec B608
+            sql = build_in_clause_sql(
+                "SELECT * FROM trades WHERE status IN ({in_placeholders})",
+                len(statuses),
+            )
             rows = self.fetch_all(sql, tuple(statuses))
 
         return [dict(row) for row in rows]
@@ -245,8 +248,10 @@ class TradeRepository(BaseRepository):
             signal_context_raw = trade_dict.get("signal_context")
             if signal_context_raw:
                 try:
-                    trade_dict["signal_context"] = json.loads(str(signal_context_raw))
-                except (json.JSONDecodeError, TypeError) as parse_error:
+                    trade_dict["signal_context"] = parse_signal_context(
+                        signal_context_raw, raise_on_error=True
+                    )
+                except ValueError as parse_error:
                     trade_dict["signal_context"] = {}
                     logger.warning(
                         "Failed to decode signal_context for strategy trade: %s",

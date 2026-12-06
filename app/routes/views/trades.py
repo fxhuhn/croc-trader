@@ -6,7 +6,12 @@ from typing import Any
 
 from flask import abort, render_template, request
 
-from ...const import ExitReason, Strategies
+from ...const import (
+    ACTIVE_STRATEGY_GROUP_NAMES,
+    STRATEGY_REGISTRY,
+    ExitReason,
+    Strategies,
+)
 from ...services.trade_manager.view_service import TradeViewData
 from ...types import TradeStatus
 from .blueprint import views_bp
@@ -19,19 +24,7 @@ from .dependencies import (
 )
 
 STRATEGY_DISPLAY_MAP: dict[Strategies | str, str] = {
-    Strategies.CrocSetup: "Croc Setup",
-    Strategies.HoldTarget: "Croc Setup",
-    Strategies.SplitTarget: "Croc Setup",
-    Strategies.DipBuyer: "Dip Buyer",
-    Strategies.TurnOverTiming: "Turnover",
-    Strategies.TurnOverTiming_05: "Turnover",
-    Strategies.TurnOverTiming_10: "Turnover",
-    Strategies.TwoPercent: "Two Percent",
-    Strategies.NDXMomentum: "NDX Momentum",
-    Strategies.TGIM: "TGIM",
-    Strategies.BridgeScout: "Bridge Scout",
-    Strategies.BounceBandit: "Bounce Bandit",
-    Strategies.WoundedBullSprint: "Wounded Bull Sprint",
+    strategy: meta.display_name for strategy, meta in STRATEGY_REGISTRY.items()
 }
 logger = logging.getLogger(__name__)
 
@@ -112,14 +105,8 @@ def _build_strategy_overview_stats(
 ) -> dict[str, dict[str, float]]:
     """Builds aggregated trade counts, PnL, and invested volume per strategy group."""
     stats: dict[str, dict[str, float]] = {
-        "Dip Buyer": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "Turnover": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "Two Percent": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "NDX Momentum": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "TGIM": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "Bridge Scout": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "Bounce Bandit": {"count": 0, "pnl": 0.0, "invested": 0.0},
-        "Wounded Bull Sprint": {"count": 0, "pnl": 0.0, "invested": 0.0},
+        group_name: {"count": 0, "pnl": 0.0, "invested": 0.0}
+        for group_name in ACTIVE_STRATEGY_GROUP_NAMES
     }
 
     for trade in active_trades:

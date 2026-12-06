@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypedDict
 
+from ...const import get_strategy_bg_color_map, get_strategy_display_label_map
 from ...types import TradeData
 
 
@@ -262,35 +263,7 @@ FUTURES_INSTRUMENT_SPECS: dict[str, FutureInstrumentSpec] = {
     ),
 }
 
-STRATEGY_COLOR_MAP: dict[str, str] = {
-    "DipBuyer": "bg-indigo-500",
-    "Dip Buyer": "bg-indigo-500",
-    "TurnoverTiming": "bg-amber-500",
-    "Turnover": "bg-amber-500",
-    "TwoPercent": "bg-purple-500",
-    "Two Percent": "bg-purple-500",
-    "NDXMomentum": "bg-rose-500",
-    "NDX Momentum": "bg-rose-500",
-    "TGIM": "bg-sky-500",
-    "BridgeScout": "bg-teal-500",
-    "Bridge Scout": "bg-teal-500",
-    "BounceBandit": "bg-violet-500",
-    "Bounce Bandit": "bg-violet-500",
-    "WoundedBullSprint": "bg-emerald-600",
-    "Wounded Bull Sprint": "bg-emerald-600",
-    "FreeCash": "bg-emerald-500",
-    "Free Cash": "bg-emerald-500",
-}
+STRATEGY_COLOR_MAP: dict[str, str] = get_strategy_bg_color_map()
 DEFAULT_STRATEGY_COLOR: str = "bg-slate-400"
 
-STRATEGY_DISPLAY_LABEL_MAP: dict[str, str] = {
-    "DipBuyer": "Dip Buyer",
-    "TurnoverTiming": "Turnover",
-    "TwoPercent": "Two Percent",
-    "NDXMomentum": "NDX Momentum",
-    "TGIM": "TGIM",
-    "BridgeScout": "Bridge Scout",
-    "BounceBandit": "Bounce Bandit",
-    "WoundedBullSprint": "Wounded Bull Sprint",
-    "FreeCash": "Free Cash",
-}
+STRATEGY_DISPLAY_LABEL_MAP: dict[str, str] = get_strategy_display_label_map()

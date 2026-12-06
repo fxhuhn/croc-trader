@@ -7,6 +7,7 @@ import pandas as pd
 
 from ...const import IndexAliases, TargetColumn
 from ...tools import metrics
+from ...tools.formatting import format_iso_date
 from .view_models import HistoryTradeGroup, SymbolTradeGroup, TradeViewData
 
 logger = logging.getLogger(__name__)
@@ -73,7 +74,7 @@ def _extract_past_price_and_date(rows: pd.DataFrame) -> tuple[float, str]:
     past_row = (
         rows.iloc[-2] if len(rows) >= MIN_ROWS_FOR_PREVIOUS_CANDLE else rows.iloc[0]
     )
-    past_date_str = str(past_row["date"]).split("T")[0].split(" ")[0]
+    past_date_str = format_iso_date(past_row["date"])
     return float(past_row["close"]), past_date_str
 
 
@@ -93,7 +94,7 @@ def calculate_single_trade_5d_change(trade: TradeViewData, rows: pd.DataFrame) -
 
     past_price, past_date_str = _extract_past_price_and_date(rows)
 
-    entry_date_str = str(trade.get("entry_date") or "").split("T")[0].split(" ")[0]
+    entry_date_str = format_iso_date(trade.get("entry_date"))
     if entry_date_str and entry_date_str > past_date_str:
         return float(trade.get("unrealized_pnl") or 0.0)
 

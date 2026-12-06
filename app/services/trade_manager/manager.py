@@ -28,6 +28,7 @@ from ...services.screener.strategies.wounded_bull_sprint import (
     wbs_created_trade_sort_key,
 )
 from ...services.telegram import TelegramBot
+from ...tools.formatting import format_iso_date, parse_signal_context
 from ...tools.market_holidays import MarketHolidayChecker
 from ...tools.symbol_filter import SymbolFilter
 from ...tools.symbol_lists import ExchangeSymbol
@@ -1144,25 +1145,21 @@ def _extract_anchor_date(trade: dict[str, object]) -> str | None:
     """Extracts the anchor date string from trade record or signal context."""
     entry_date = trade.get("entry_date")
     if entry_date:
-        return str(entry_date).split(" ")[0]
+        return format_iso_date(entry_date)
 
     signal_context = trade.get("signal_context")
     if signal_context:
         try:
-            context_dict = (
-                json.loads(str(signal_context))
-                if isinstance(signal_context, str)
-                else signal_context
-            )
-            if isinstance(context_dict, dict) and "date" in context_dict:
-                return str(context_dict["date"]).split(" ")[0]
-        except (json.JSONDecodeError, TypeError) as parse_error:
+            context_dict = parse_signal_context(signal_context, raise_on_error=True)
+            if "date" in context_dict:
+                return format_iso_date(context_dict["date"])
+        except ValueError as parse_error:
             logger.warning("Failed to parse date from signal_context: %s", parse_error)
 
     for date_key in ("created_at", "signal_date"):
         date_value = trade.get(date_key)
         if date_value:
-            return str(date_value).split(" ")[0]
+            return format_iso_date(date_value)
 
     return None
 
@@ -1217,14 +1214,10 @@ def _merge_signal_context(
         return None
 
     try:
-        raw_source = raw_context or "{}"
-        context_dict = (
-            json.loads(str(raw_source)) if isinstance(raw_source, str) else raw_source
-        )
-        if isinstance(context_dict, dict):
-            context_dict.update(daily_updates)
-            return json.dumps(context_dict, ensure_ascii=False)
-    except (json.JSONDecodeError, TypeError) as parse_error:
+        context_dict = parse_signal_context(raw_context, raise_on_error=True)
+        context_dict.update(daily_updates)
+        return json.dumps(context_dict, ensure_ascii=False)
+    except ValueError as parse_error:
         logger.warning(
             "Failed to parse signal_context JSON for trade %s: %s",
             trade_id,

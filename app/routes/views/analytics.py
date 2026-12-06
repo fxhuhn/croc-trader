@@ -6,7 +6,12 @@ import numpy as np
 import pandas as pd
 from flask import render_template
 
-from ...const import ExitReason, Strategies
+from ...const import (
+    ExitReason,
+    Strategies,
+    get_strategy_groups,
+    get_strategy_hex_colors,
+)
 from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
@@ -53,31 +58,9 @@ _calculate_monthly_drawdown_max_intramonth = calculate_monthly_drawdown_max_intr
 
 DEFAULT_INITIAL_CAPITAL: float = 100_000.0
 
-STRATEGY_GROUPS: dict[str, list[Strategies | str]] = {
-    "Dip Buyer": [Strategies.DipBuyer],
-    "Turnover": [
-        Strategies.TurnOverTiming,
-        Strategies.TurnOverTiming_05,
-        Strategies.TurnOverTiming_10,
-    ],
-    "Two Percent": [Strategies.TwoPercent],
-    "NDX Momentum": [Strategies.NDXMomentum],
-    "TGIM": [Strategies.TGIM],
-    "Bridge Scout": [Strategies.BridgeScout],
-    "Bounce Bandit": [Strategies.BounceBandit],
-    "Wounded Bull Sprint": [Strategies.WoundedBullSprint],
-}
+STRATEGY_GROUPS: dict[str, list[Strategies | str]] = get_strategy_groups()
 
-STRATEGY_COLORS: dict[str, str] = {
-    "Dip Buyer": "#6366f1",
-    "Turnover": "#f59e0b",
-    "Two Percent": "#a855f7",
-    "NDX Momentum": "#f43f5e",
-    "TGIM": "#0284c7",
-    "Bridge Scout": "#0ea5e9",
-    "Bounce Bandit": "#8b5cf6",
-    "Wounded Bull Sprint": "#10b981",
-}
+STRATEGY_COLORS: dict[str, str] = get_strategy_hex_colors()
 
 _filter_non_croc_trades = filter_non_croc_trades
 

@@ -7,7 +7,8 @@ from typing import Any
 import pandas
 
 from ...const import Strategies, TradeStatus
-from .base import BaseRepository
+from ...tools.formatting import format_iso_date, parse_signal_context
+from .base import BaseRepository, build_in_clause_sql
 
 logger = logging.getLogger(__name__)
 
@@ -238,24 +239,29 @@ class SignalRepository(BaseRepository):
 
         # Use string conversion as StrEnum handles this correctly
         status_list = [str(s) for s in statuses]
-        status_placeholders = ", ".join("?" for _ in status_list)
 
         if isinstance(strategy_prefix, list | tuple):
             strategy_list = [str(s).lower() for s in strategy_prefix]
-            strategy_placeholders = ", ".join("?" for _ in strategy_list)
-            strategy_filter = f"LOWER(strategy) IN ({strategy_placeholders})"
+            sql = build_in_clause_sql(
+                "SELECT * FROM trades "
+                "WHERE status IN ({in_placeholders}) "
+                "AND LOWER(strategy) IN ({in_placeholders}) "
+                "ORDER BY created_at DESC "
+                "LIMIT ?",
+                len(status_list),
+                len(strategy_list),
+            )
             params = tuple(status_list) + tuple(strategy_list) + (limit,)
         else:
-            strategy_filter = "LOWER(strategy) LIKE LOWER(?)"
+            sql = build_in_clause_sql(
+                "SELECT * FROM trades "
+                "WHERE status IN ({in_placeholders}) "
+                "AND LOWER(strategy) LIKE LOWER(?) "
+                "ORDER BY created_at DESC "
+                "LIMIT ?",
+                len(status_list),
+            )
             params = tuple(status_list) + (f"{strategy_prefix}%", limit)
-
-        sql = (
-            f"SELECT * FROM trades "  # nosec B608
-            f"WHERE status IN ({status_placeholders}) "
-            f"AND {strategy_filter} "
-            f"ORDER BY created_at DESC "
-            f"LIMIT ?"
-        )
         rows = self.fetch_all(sql, params)
 
         results = []
@@ -263,17 +269,13 @@ class SignalRepository(BaseRepository):
             row_dict = dict(row)
 
             # 1. Parse context (JSON)
-            context = {}
-            signal_context_raw = row_dict.get("signal_context")
-            if signal_context_raw:
-                try:
-                    if isinstance(signal_context_raw, str):
-                        context = json.loads(signal_context_raw)
-                    else:
-                        context = signal_context_raw
-                except (json.JSONDecodeError, TypeError) as parse_error:
-                    context = {}
-                    logger.warning("Failed to parse signal context: %s", parse_error)
+            try:
+                context = parse_signal_context(
+                    row_dict.get("signal_context"), raise_on_error=True
+                )
+            except ValueError as parse_error:
+                context = {}
+                logger.warning("Failed to parse signal context: %s", parse_error)
 
             row_dict["context"] = context
 
@@ -294,9 +296,7 @@ class SignalRepository(BaseRepository):
                 display_ts = None
 
             # String cleaning (remove separator from ISO format)
-            row_dict["display_date"] = (
-                str(display_ts).split("T")[0].split(" ")[0] if display_ts else "-"
-            )
+            row_dict["display_date"] = format_iso_date(display_ts, default="-")
 
             results.append(row_dict)
 

@@ -10,7 +10,7 @@ from typing import Any
 
 import pandas as pd
 
-from .base import BaseRepository
+from .base import BaseRepository, build_in_clause_sql
 
 logger = logging.getLogger(__name__)
 
@@ -220,16 +220,16 @@ class MarketRepository(BaseRepository):
         if not unique_symbols:
             return {}
 
-        placeholders = ",".join("?" for _ in unique_symbols)
-        sql_query = f"""
+        sql_query = build_in_clause_sql(
+            """
             WITH provider_ranked AS (
                 SELECT symbol, date, close,
                        ROW_NUMBER() OVER (
                            PARTITION BY symbol, date
-                           ORDER BY {PROVIDER_RANK_ORDER}
+                           ORDER BY CASE WHEN provider = 'tradingview' THEN 1 WHEN provider = 'yahoo' THEN 2 ELSE 3 END
                        ) AS provider_rank
                 FROM market_prices
-                WHERE symbol IN ({placeholders}) AND timeframe = '1D'
+                WHERE symbol IN ({in_placeholders}) AND timeframe = '1D'
             ),
             latest_ranked AS (
                 SELECT symbol, close,
@@ -241,7 +241,9 @@ class MarketRepository(BaseRepository):
                 WHERE provider_rank = 1
             )
             SELECT symbol, close FROM latest_ranked WHERE date_rank = 1
-        """  # nosec B608
+            """,
+            len(unique_symbols),
+        )
         rows = self.fetch_all(sql_query, tuple(unique_symbols))
         return {
             str(row["symbol"]): float(row["close"])
@@ -418,21 +420,21 @@ class MarketRepository(BaseRepository):
             end_date = date.today().strftime("%Y-%m-%d")
         if not symbols:
             return pd.DataFrame()
-        placeholders = ",".join("?" for _ in symbols)
-        sql_query = (
+        sql_query = build_in_clause_sql(
             "WITH ranked AS ("
             "    SELECT symbol, date, open, high, low, close, volume, "
             "           ROW_NUMBER() OVER ( "
             "               PARTITION BY symbol, date "
-            f"               ORDER BY {PROVIDER_RANK_ORDER} "
+            "               ORDER BY CASE WHEN provider = 'tradingview' THEN 1 WHEN provider = 'yahoo' THEN 2 ELSE 3 END "
             "           ) as rank_idx "
             "    FROM market_prices "
-            f"   WHERE symbol IN ({placeholders}) AND date >= ? AND date <= ? AND timeframe = '1D'"  # nosec B608
+            "   WHERE symbol IN ({in_placeholders}) AND date >= ? AND date <= ? AND timeframe = '1D'"
             ") "
             "SELECT symbol, date, open, high, low, close, volume "
             "FROM ranked "
             "WHERE rank_idx = 1 "
-            "ORDER BY date ASC"
+            "ORDER BY date ASC",
+            len(symbols),
         )
         params = symbols + [start_date, end_date]
         with self.session.connect() as connection:
@@ -483,8 +485,10 @@ class MarketRepository(BaseRepository):
         clean_dates = [str(d).split(" ")[0] for d in dates if d]
         if not clean_dates:
             return 0
-        placeholders = ",".join("?" for _ in clean_dates)
-        sql_query = f"DELETE FROM market_prices WHERE symbol = ? AND provider = ? AND timeframe = '1D' AND date IN ({placeholders})"  # nosec B608
+        sql_query = build_in_clause_sql(
+            "DELETE FROM market_prices WHERE symbol = ? AND provider = ? AND timeframe = '1D' AND date IN ({in_placeholders})",
+            len(clean_dates),
+        )
         params: list[Any] = [symbol.upper().strip(), provider] + clean_dates
         with self.session.connect() as connection:
             cursor = connection.execute(sql_query, params)
@@ -539,21 +543,14 @@ class MarketRepository(BaseRepository):
         Returns:
             Count of deleted rows.
         """
-        symbol_clause = ""
         params: list[Any] = [start_date, provider]
-        if symbols:
-            clean_symbols = [s.upper().strip() for s in symbols if s]
-            if clean_symbols:
-                placeholders = ",".join("?" for _ in clean_symbols)
-                symbol_clause = f" AND symbol IN ({placeholders})"
-                params.extend(clean_symbols)
-
-        sql_query = f"""
+        clean_symbols = [s.upper().strip() for s in symbols if s] if symbols else []
+        base_delete_sql = """
             DELETE FROM market_prices
             WHERE date >= ?
               AND provider = ?
               AND timeframe = '1D'
-              {symbol_clause}
+              {symbol_filter}
               AND (
                   high < open - 0.0001
                   OR high < close - 0.0001
@@ -565,7 +562,17 @@ class MarketRepository(BaseRepository):
                   OR high <= 0
                   OR low <= 0
               )
-        """  # nosec B608
+        """
+        if clean_symbols:
+            params.extend(clean_symbols)
+            sql_query = build_in_clause_sql(
+                base_delete_sql.replace(
+                    "{symbol_filter}", "AND symbol IN ({in_placeholders})"
+                ),
+                len(clean_symbols),
+            )
+        else:
+            sql_query = base_delete_sql.replace("{symbol_filter}", "")
         with self.session.connect() as connection:
             cursor = connection.execute(sql_query, params)
             return cursor.rowcount or 0

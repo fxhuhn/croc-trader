@@ -1,5 +1,6 @@
 """Domain constants and enumerations for trade management."""
 
+from dataclasses import dataclass
 from enum import StrEnum
 
 
@@ -217,3 +218,216 @@ def resolve_strategy_enum(strategy_name: str) -> Strategies | None:
         ):
             return item
     return None
+
+
+@dataclass(frozen=True)
+class StrategyMetadata:
+    """Canonical display, grouping, export, and styling metadata for a strategy."""
+
+    strategy: Strategies
+    display_name: str
+    export_name: str
+    allocator_label: str
+    hex_color: str
+    bg_color_class: str
+    badge_class: str
+    is_active_group: bool = True
+
+
+_DEFAULT_BADGE_CLASS = "bg-slate-100 text-slate-700 border-slate-200"
+_TURNOVER_BADGE_CLASS = "bg-amber-50 text-amber-700 border-amber-200/60"
+_CROC_BADGE_CLASS = _DEFAULT_BADGE_CLASS
+
+STRATEGY_REGISTRY: dict[Strategies, StrategyMetadata] = {
+    Strategies.DipBuyer: StrategyMetadata(
+        strategy=Strategies.DipBuyer,
+        display_name="Dip Buyer",
+        export_name="DipBuyer",
+        allocator_label="DipBuyer",
+        hex_color="#6366f1",
+        bg_color_class="bg-indigo-500",
+        badge_class="bg-indigo-50 text-indigo-700 border-indigo-200/60",
+    ),
+    Strategies.TurnOverTiming: StrategyMetadata(
+        strategy=Strategies.TurnOverTiming,
+        display_name="Turnover",
+        export_name="TurnoverTiming",
+        allocator_label="Turnover",
+        hex_color="#f59e0b",
+        bg_color_class="bg-amber-500",
+        badge_class=_TURNOVER_BADGE_CLASS,
+    ),
+    Strategies.TurnOverTiming_05: StrategyMetadata(
+        strategy=Strategies.TurnOverTiming_05,
+        display_name="Turnover",
+        export_name="TurnoverTiming_0.5",
+        allocator_label="Turnover",
+        hex_color="#f59e0b",
+        bg_color_class="bg-amber-500",
+        badge_class=_TURNOVER_BADGE_CLASS,
+    ),
+    Strategies.TurnOverTiming_10: StrategyMetadata(
+        strategy=Strategies.TurnOverTiming_10,
+        display_name="Turnover",
+        export_name="TurnoverTiming_1.0",
+        allocator_label="Turnover",
+        hex_color="#f59e0b",
+        bg_color_class="bg-amber-500",
+        badge_class=_TURNOVER_BADGE_CLASS,
+    ),
+    Strategies.TwoPercent: StrategyMetadata(
+        strategy=Strategies.TwoPercent,
+        display_name="Two Percent",
+        export_name="TwoPercent",
+        allocator_label="TwoPercent",
+        hex_color="#a855f7",
+        bg_color_class="bg-purple-500",
+        badge_class="bg-purple-50 text-purple-700 border-purple-200/60",
+    ),
+    Strategies.NDXMomentum: StrategyMetadata(
+        strategy=Strategies.NDXMomentum,
+        display_name="NDX Momentum",
+        export_name="NDXMomentum",
+        allocator_label="NDXMomentum",
+        hex_color="#f43f5e",
+        bg_color_class="bg-rose-500",
+        badge_class="bg-rose-50 text-rose-700 border-rose-200/60",
+    ),
+    Strategies.TGIM: StrategyMetadata(
+        strategy=Strategies.TGIM,
+        display_name="TGIM",
+        export_name="TGIM",
+        allocator_label="TGIM",
+        hex_color="#0284c7",
+        bg_color_class="bg-sky-500",
+        badge_class="bg-sky-50 text-sky-700 border-sky-200/60",
+    ),
+    Strategies.BridgeScout: StrategyMetadata(
+        strategy=Strategies.BridgeScout,
+        display_name="Bridge Scout",
+        export_name="BridgeScout",
+        allocator_label="BridgeScout",
+        hex_color="#0ea5e9",
+        bg_color_class="bg-teal-500",
+        badge_class="bg-teal-50 text-teal-700 border-teal-200/60",
+    ),
+    Strategies.BounceBandit: StrategyMetadata(
+        strategy=Strategies.BounceBandit,
+        display_name="Bounce Bandit",
+        export_name="BounceBandit",
+        allocator_label="BounceBandit",
+        hex_color="#8b5cf6",
+        bg_color_class="bg-violet-500",
+        badge_class="bg-violet-50 text-violet-700 border-violet-200/60",
+    ),
+    Strategies.WoundedBullSprint: StrategyMetadata(
+        strategy=Strategies.WoundedBullSprint,
+        display_name="Wounded Bull Sprint",
+        export_name="WoundedBullSprint",
+        allocator_label="WoundedBullSprint",
+        hex_color="#10b981",
+        bg_color_class="bg-emerald-600",
+        badge_class="bg-emerald-50 text-emerald-700 border-emerald-200/60",
+    ),
+    Strategies.CrocSetup: StrategyMetadata(
+        strategy=Strategies.CrocSetup,
+        display_name="Croc Setup",
+        export_name="croc_setup",
+        allocator_label="",
+        hex_color="#64748b",
+        bg_color_class="bg-slate-400",
+        badge_class=_CROC_BADGE_CLASS,
+        is_active_group=False,
+    ),
+    Strategies.HoldTarget: StrategyMetadata(
+        strategy=Strategies.HoldTarget,
+        display_name="Croc Setup",
+        export_name="HoldTarget",
+        allocator_label="",
+        hex_color="#64748b",
+        bg_color_class="bg-slate-400",
+        badge_class=_CROC_BADGE_CLASS,
+        is_active_group=False,
+    ),
+    Strategies.SplitTarget: StrategyMetadata(
+        strategy=Strategies.SplitTarget,
+        display_name="Croc Setup",
+        export_name="SplitTarget",
+        allocator_label="",
+        hex_color="#64748b",
+        bg_color_class="bg-slate-400",
+        badge_class=_CROC_BADGE_CLASS,
+        is_active_group=False,
+    ),
+}
+
+ACTIVE_STRATEGY_GROUP_NAMES: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        meta.display_name for meta in STRATEGY_REGISTRY.values() if meta.is_active_group
+    )
+)
+
+
+def get_strategy_metadata(strategy: Strategies | str) -> StrategyMetadata | None:
+    """Returns canonical StrategyMetadata for a Strategies enum or raw alias string."""
+    resolved = (
+        strategy
+        if isinstance(strategy, Strategies)
+        else resolve_strategy_enum(strategy)
+    )
+    if resolved is None:
+        return None
+    return STRATEGY_REGISTRY.get(resolved)
+
+
+def get_strategy_groups() -> dict[str, list[Strategies | str]]:
+    """Builds the ordered active UI strategy-group mapping from STRATEGY_REGISTRY."""
+    groups: dict[str, list[Strategies | str]] = {}
+    for meta in STRATEGY_REGISTRY.values():
+        if not meta.is_active_group:
+            continue
+        groups.setdefault(meta.display_name, []).append(meta.strategy)
+    return groups
+
+
+def get_strategy_hex_colors() -> dict[str, str]:
+    """Builds the UI chart hex color mapping per active strategy group."""
+    return {
+        meta.display_name: meta.hex_color
+        for meta in STRATEGY_REGISTRY.values()
+        if meta.is_active_group
+    }
+
+
+def get_strategy_bg_color_map() -> dict[str, str]:
+    """Builds the Tailwind background color map keyed by export and display names."""
+    color_map: dict[str, str] = {}
+    for meta in STRATEGY_REGISTRY.values():
+        if not meta.is_active_group:
+            continue
+        if meta.strategy in (
+            Strategies.TurnOverTiming_05,
+            Strategies.TurnOverTiming_10,
+        ):
+            continue
+        color_map[meta.export_name] = meta.bg_color_class
+        color_map[meta.display_name] = meta.bg_color_class
+    color_map["FreeCash"] = "bg-emerald-500"
+    color_map["Free Cash"] = "bg-emerald-500"
+    return color_map
+
+
+def get_strategy_display_label_map() -> dict[str, str]:
+    """Builds the export-name to display-label map for broker overview widgets."""
+    label_map: dict[str, str] = {}
+    for meta in STRATEGY_REGISTRY.values():
+        if not meta.is_active_group:
+            continue
+        if meta.strategy in (
+            Strategies.TurnOverTiming_05,
+            Strategies.TurnOverTiming_10,
+        ):
+            continue
+        label_map[meta.export_name] = meta.display_name
+    label_map["FreeCash"] = "Free Cash"
+    return label_map

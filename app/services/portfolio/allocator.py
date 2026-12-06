@@ -1,11 +1,11 @@
-import json
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
 from ...config import PortfolioConfig
-from ...const import STRATEGY_ALIASES, Strategies
+from ...const import STRATEGY_REGISTRY, Strategies, resolve_strategy_enum
+from ...tools.formatting import parse_signal_context
 
 logger = logging.getLogger(__name__)
 
@@ -50,20 +50,8 @@ class PortfolioAllocator:
                 trade, symbol, strategy_enum, entry_price
             )
 
-        strategy_labels = {
-            Strategies.DipBuyer: "DipBuyer",
-            Strategies.TurnOverTiming: "Turnover",
-            Strategies.TurnOverTiming_05: "Turnover",
-            Strategies.TurnOverTiming_10: "Turnover",
-            Strategies.TwoPercent: "TwoPercent",
-            Strategies.NDXMomentum: "NDXMomentum",
-            Strategies.TGIM: "TGIM",
-            Strategies.BridgeScout: "BridgeScout",
-            Strategies.BounceBandit: "BounceBandit",
-            Strategies.WoundedBullSprint: "WoundedBullSprint",
-        }
-
-        label = strategy_labels.get(strategy_enum)
+        metadata = STRATEGY_REGISTRY.get(strategy_enum)
+        label = metadata.allocator_label if metadata else ""
         if label:
             return self._allocate_budget_strategy(strategy_enum, entry_price, label)
 
@@ -72,14 +60,9 @@ class PortfolioAllocator:
 
     def _resolve_strategy_enum(self, raw_strategy: str) -> Strategies | None:
         """Resolves strategy string to canonical Strategies enum."""
-        strategy_enum = STRATEGY_ALIASES.get(raw_strategy)
-        if strategy_enum:
-            return strategy_enum
-
-        try:
-            return Strategies(raw_strategy)
-        except ValueError:
-            pass
+        resolved = resolve_strategy_enum(raw_strategy)
+        if resolved is not None:
+            return resolved
 
         for option in Strategies:
             if raw_strategy.startswith(option.value):
@@ -156,18 +139,15 @@ class PortfolioAllocator:
 
     def _extract_direction(self, trade: dict[str, Any], symbol: str) -> str:
         """Extracts order direction from trade context."""
-        raw_context = trade.get("signal_context", "")
-        if isinstance(raw_context, dict):
-            return str(raw_context.get("direction", "long"))
-        if isinstance(raw_context, str) and raw_context:
-            try:
-                context = json.loads(raw_context)
-                if isinstance(context, dict):
-                    return str(context.get("direction", "long"))
-            except (json.JSONDecodeError, TypeError) as decode_error:
-                logger.warning(
-                    "[%s] Failed to decode signal_context: %s",
-                    symbol,
-                    decode_error,
-                )
-        return "long"
+        try:
+            context = parse_signal_context(
+                trade.get("signal_context"), raise_on_error=True
+            )
+        except ValueError as decode_error:
+            logger.warning(
+                "[%s] Failed to decode signal_context: %s",
+                symbol,
+                decode_error,
+            )
+            return "long"
+        return str(context.get("direction", "long"))

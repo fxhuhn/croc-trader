@@ -1,10 +1,10 @@
-import json
 import logging
 import warnings
 from typing import Any
 
 from ...const import STRATEGY_ALIASES, Strategies, TradeStatus
 from ...database.repositories.signal import SignalRepository
+from ...tools.formatting import format_iso_date, parse_signal_context
 from ...tools.indicators import extract_safe_float
 
 logger = logging.getLogger(__name__)
@@ -59,7 +59,7 @@ def _extract_display_date(context: dict[str, Any], symbol: object = "") -> str:
     """Extracts and formats display date from context or logs warning if missing."""
     date_value = context.get("date") or context.get("setup_date")
     if date_value:
-        return str(date_value).split("T")[0].split(" ")[0]
+        return format_iso_date(date_value, default="-")
     logger.warning("No date found in signal context for %s", symbol)
     return "-"
 
@@ -120,7 +120,7 @@ def _update_turnover_metrics_from_context(
 
     date_value = context.get("date") or context.get("setup_date")
     if date_value:
-        candidate_dict["display_date"] = str(date_value).split("T")[0].split(" ")[0]
+        candidate_dict["display_date"] = format_iso_date(date_value)
 
     raw_indices = context.get("indices") or context.get("bucket")
     if raw_indices:
@@ -149,27 +149,16 @@ class ScreenerViewService:
 
     def _parse_context(self, raw_signal_context: object) -> dict[str, Any]:
         """Safely parses signal context from JSON string or returns dictionary."""
-        if isinstance(raw_signal_context, dict):
-            return dict(raw_signal_context)
-
-        if not raw_signal_context:
-            return {}
-
-        if isinstance(raw_signal_context, str):
-            try:
-                parsed = json.loads(raw_signal_context)
-                if isinstance(parsed, dict):
-                    return parsed
-                return {}
-            except (json.JSONDecodeError, TypeError) as error:
+        try:
+            return parse_signal_context(raw_signal_context, raise_on_error=True)
+        except ValueError as error:
+            if isinstance(raw_signal_context, str):
                 logger.warning(
                     "Failed to parse signal context: %s. Error: %s",
                     raw_signal_context,
                     error,
                 )
-                return {}
-
-        return {}
+            return {}
 
     def get_candidates(
         self, strategy: str | Strategies | list[str], limit: int = 100

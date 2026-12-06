@@ -13,6 +13,7 @@ import pandas as pd
 from app.const import CONTINUOUS_FUTURES_SYMBOLS
 
 from ..session import DatabaseSession
+from .base import build_in_clause_sql
 from .market import PROVIDER_RANK_ORDER
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ class MarketDataProvider:
         )
         symbol_col = "symbol, " if include_symbol_in_select else ""
         query_str = (
-            "WITH ranked AS ("  # nosec B608
+            "WITH ranked AS ("
             f"    SELECT date, {symbol_col}open, high, low, close, volume, "
             "           ROW_NUMBER() OVER ( "
             f"               {partition_clause} "
@@ -289,9 +290,11 @@ class MarketDataProvider:
             with self.session.connect() as connection:
                 for index in range(0, len(symbols), chunk_size):
                     symbol_chunk = symbols[index : index + chunk_size]
-                    placeholders = ",".join("?" for _ in symbol_chunk)
-                    query = self._build_ranked_query(  # nosec B608
-                        f"symbol IN ({placeholders}) AND date >= ?"
+                    query = build_in_clause_sql(
+                        self._build_ranked_query(
+                            "symbol IN ({in_placeholders}) AND date >= ?"
+                        ),
+                        len(symbol_chunk),
                     )
                     query_params = tuple(symbol_chunk) + (start_date,)
                     chunk_dataframe = pd.read_sql_query(
@@ -420,9 +423,11 @@ class MarketDataProvider:
                 return cached_batch
 
         with self.session.connect() as connection:
-            placeholders = ",".join("?" for _ in symbols)
-            query = self._build_ranked_query(  # nosec B608
-                f"symbol IN ({placeholders}) AND date >= ? AND date <= ?"
+            query = build_in_clause_sql(
+                self._build_ranked_query(
+                    "symbol IN ({in_placeholders}) AND date >= ? AND date <= ?"
+                ),
+                len(symbols),
             )
 
             dataframe = pd.read_sql(
@@ -470,10 +475,10 @@ class MarketDataProvider:
         try:
             with self.session.connect() as connection:
                 if CONTINUOUS_FUTURES_SYMBOLS:
-                    placeholders = ", ".join("?" for _ in CONTINUOUS_FUTURES_SYMBOLS)
-                    query = (  # nosec B608
+                    query = build_in_clause_sql(
                         "SELECT MAX(date) FROM market_prices "
-                        f"WHERE timeframe = '1D' AND symbol NOT IN ({placeholders})"  # nosec B608
+                        "WHERE timeframe = '1D' AND symbol NOT IN ({in_placeholders})",
+                        len(CONTINUOUS_FUTURES_SYMBOLS),
                     )
                     row = connection.execute(
                         query, list(CONTINUOUS_FUTURES_SYMBOLS)

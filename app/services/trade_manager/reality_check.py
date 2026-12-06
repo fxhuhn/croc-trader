@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from ...const import Strategies
+from ...const import STRATEGY_REGISTRY, Strategies
 
 # Canonical future symbol mappings
 FUTURES_STRATEGY_MAP: dict[str, str] = {
@@ -253,53 +253,57 @@ def is_future_strategy(strategy_name: str) -> bool:
 
 
 STRATEGY_DISPLAY_MAP: tuple[tuple[tuple[str, ...], str, str], ...] = (
-    (("dip",), "Dip Buyer", "bg-indigo-50 text-indigo-700 border-indigo-200/60"),
+    (("dip",), "Dip Buyer", STRATEGY_REGISTRY[Strategies.DipBuyer].badge_class),
     (
         ("turnover", "0.5"),
         "Turnover 0.5",
-        "bg-amber-50 text-amber-700 border-amber-200/60",
+        STRATEGY_REGISTRY[Strategies.TurnOverTiming_05].badge_class,
     ),
     (
         ("turnover", "05"),
         "Turnover 0.5",
-        "bg-amber-50 text-amber-700 border-amber-200/60",
+        STRATEGY_REGISTRY[Strategies.TurnOverTiming_05].badge_class,
     ),
     (
         ("turnover", "1.0"),
         "Turnover 1.0",
-        "bg-amber-50 text-amber-700 border-amber-200/60",
+        STRATEGY_REGISTRY[Strategies.TurnOverTiming_10].badge_class,
     ),
     (
         ("turnover", "10"),
         "Turnover 1.0",
-        "bg-amber-50 text-amber-700 border-amber-200/60",
+        STRATEGY_REGISTRY[Strategies.TurnOverTiming_10].badge_class,
     ),
-    (("turnover",), "Turnover", "bg-amber-50 text-amber-700 border-amber-200/60"),
+    (
+        ("turnover",),
+        "Turnover",
+        STRATEGY_REGISTRY[Strategies.TurnOverTiming].badge_class,
+    ),
     (
         ("two", "2"),
         "Two Percent",
-        "bg-purple-50 text-purple-700 border-purple-200/60",
+        STRATEGY_REGISTRY[Strategies.TwoPercent].badge_class,
     ),
     (
         ("ndx", "momentum"),
         "NDX Momentum",
-        "bg-rose-50 text-rose-700 border-rose-200/60",
+        STRATEGY_REGISTRY[Strategies.NDXMomentum].badge_class,
     ),
-    (("tgim", "monday"), "TGIM", "bg-sky-50 text-sky-700 border-sky-200/60"),
+    (("tgim", "monday"), "TGIM", STRATEGY_REGISTRY[Strategies.TGIM].badge_class),
     (
         ("bridge", "scout", "qqq_eom"),
         "Bridge Scout",
-        "bg-teal-50 text-teal-700 border-teal-200/60",
+        STRATEGY_REGISTRY[Strategies.BridgeScout].badge_class,
     ),
     (
         ("bounce", "bandit", "qqq_meanrev"),
         "Bounce Bandit",
-        "bg-violet-50 text-violet-700 border-violet-200/60",
+        STRATEGY_REGISTRY[Strategies.BounceBandit].badge_class,
     ),
     (
         ("wounded", "bull", "wbs"),
         "Wounded Bull Sprint",
-        "bg-emerald-50 text-emerald-700 border-emerald-200/60",
+        STRATEGY_REGISTRY[Strategies.WoundedBullSprint].badge_class,
     ),
 )
 

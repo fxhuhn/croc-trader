@@ -1,5 +1,4 @@
 import datetime
-import json
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ import pandas as pd
 from ....config import settings
 from ....const import Strategies
 from ....models import Order, OrderLeg
+from ....tools.formatting import parse_signal_context
 from ....tools.trading_calendar import (
     FRIDAY,
     THURSDAY,
@@ -503,12 +503,9 @@ class BaseTradeStrategy(ABC):
         context_data = trade.get("signal_context")
         if not context_data:
             return {}
-        if isinstance(context_data, dict):
-            return context_data
         try:
-            parsed = json.loads(str(context_data))
-            return parsed if isinstance(parsed, dict) else {}
-        except (json.JSONDecodeError, TypeError) as error:
+            return parse_signal_context(context_data, raise_on_error=True)
+        except ValueError as error:
             logger.warning(
                 "Failed to parse signal_context for trade %s: %s",
                 trade.get("id"),
