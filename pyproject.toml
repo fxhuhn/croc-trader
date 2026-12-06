@@ -127,6 +127,7 @@ source_paths = ["app"]
 also_copy = [
     "settings.yaml",
     "scripts",
+    "tvDatafeed",
     "data/holidays.yaml",
     "data/preferred_symbols.json",
     "data/ranking_2026.yaml",

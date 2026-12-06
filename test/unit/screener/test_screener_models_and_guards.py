@@ -64,18 +64,36 @@ def test_base_trade_strategy_active_symbol_and_max_positions_guards() -> None:
     assert strategy._check_max_positions_guard(trade, "2026-07-10", None, 2) is None
     assert strategy._check_max_positions_guard(trade, "2026-07-10", {"MSFT"}, 2) is None
 
-    # Blocked when symbol is active
+    # Blocked when symbol is active (default reason + exit_date propagation)
+    dup_default = strategy._check_active_symbol_guard(trade, "2026-07-10", {"AAPL"})
+    assert dup_default is not None
+    assert dup_default.updates["status"] == TradeStatus.INVALIDATED
+    assert dup_default.updates["exit_date"] == "2026-07-10"
+    assert dup_default.reason == "REJECTED: Symbol already active"
+
+    # Blocked when symbol is active (custom reason)
     dup = strategy._check_active_symbol_guard(
         trade, "2026-07-10", {"AAPL"}, reason="Position already exists"
     )
     assert dup is not None
     assert dup.updates["status"] == TradeStatus.INVALIDATED
+    assert dup.updates["exit_date"] == "2026-07-10"
     assert dup.reason == "REJECTED: Position already exists"
 
-    # Blocked when max_positions reached
+    # Blocked when max_positions reached (default reason + exit_date propagation)
+    cap_default = strategy._check_max_positions_guard(
+        trade, "2026-07-10", {"MSFT", "NVDA"}, 2
+    )
+    assert cap_default is not None
+    assert cap_default.updates["status"] == TradeStatus.INVALIDATED
+    assert cap_default.updates["exit_date"] == "2026-07-10"
+    assert cap_default.reason == "REJECTED: Max positions reached"
+
+    # Blocked when max_positions reached (custom reason)
     cap = strategy._check_max_positions_guard(
         trade, "2026-07-10", {"MSFT", "NVDA"}, 2, reason="Max positions reached (2)"
     )
     assert cap is not None
     assert cap.updates["status"] == TradeStatus.INVALIDATED
+    assert cap.updates["exit_date"] == "2026-07-10"
     assert cap.reason == "REJECTED: Max positions reached (2)"
