@@ -10,6 +10,7 @@ from app.database.session import DatabaseSession
 from app.services.market.provider import ProviderInfrastructureError, YahooDataProvider
 from app.services.market.tv_provider import TradingViewDataProvider
 from app.services.market.updater import MarketDataUpdater
+from app.tools.trading_calendar import get_current_us_trading_date
 
 
 def test_yahoo_data_provider_fetch_batch_raw_finds_failures() -> None:
@@ -107,7 +108,10 @@ def test_market_updater_process_batch_identifies_empty_data_as_failure() -> None
     # Mock extract_symbol_data behavior
     def mock_extract(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
         if symbol == "AAPL":
-            return pd.DataFrame({"close": [100.0]})
+            return pd.DataFrame(
+                {"close": [100.0]},
+                index=pd.DatetimeIndex([get_current_us_trading_date()]),
+            )
         elif symbol == "PSTG":
             return pd.DataFrame({"close": [None]})
         return pd.DataFrame()

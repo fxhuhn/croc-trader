@@ -5,11 +5,11 @@ Provides database access operations for market_prices and ignored_symbols tables
 
 import logging
 from collections.abc import Sequence
-from datetime import date
 from typing import Any
 
 import pandas as pd
 
+from ...tools.trading_calendar import get_current_us_trading_date
 from .base import BaseRepository, build_in_clause_sql
 
 logger = logging.getLogger(__name__)
@@ -268,7 +268,7 @@ class MarketRepository(BaseRepository):
             Count of distinct trading days.
         """
         if end_date is None:
-            end_date = date.today().strftime("%Y-%m-%d")
+            end_date = get_current_us_trading_date().strftime("%Y-%m-%d")
         start_date_string = str(start_date).split(" ")[0]
         end_date_string = str(end_date).split(" ")[0]
         sql_query = "SELECT COUNT(DISTINCT date) FROM market_prices WHERE symbol = ? AND date >= ? AND date <= ? AND timeframe = '1D'"
@@ -417,7 +417,7 @@ class MarketRepository(BaseRepository):
             DataFrame containing ranked daily price records for the requested symbols.
         """
         if end_date is None:
-            end_date = date.today().strftime("%Y-%m-%d")
+            end_date = get_current_us_trading_date().strftime("%Y-%m-%d")
         if not symbols:
             return pd.DataFrame()
         sql_query = build_in_clause_sql(

@@ -1,4 +1,3 @@
-import datetime
 import logging
 import math
 from dataclasses import dataclass, field
@@ -13,7 +12,11 @@ from ....tools import indicators
 from ....tools.market_holidays import MarketHolidayChecker
 from ....tools.symbol_filter import SymbolFilter
 from ....tools.symbol_lists import ExchangeSymbol
-from ....tools.trading_calendar import is_last_trading_day_of_week
+from ....tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_current_us_trading_timestamp,
+    is_last_trading_day_of_week,
+)
 from ...telegram import TelegramBot
 from ..models import (
     SignalReportItem,
@@ -201,7 +204,7 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         """Determines the effective timestamp for signal generation."""
         if analysis_date:
             return pd.Timestamp(analysis_date).normalize()
-        return pd.Timestamp.now().normalize() - pd.Timedelta(days=days)
+        return get_current_us_trading_timestamp() - pd.Timedelta(days=days)
 
     def _is_setup_day(self, analysis_timestamp: pd.Timestamp) -> bool:
         """Verifies if today is Friday or a holiday-adjusted Thursday."""
@@ -239,7 +242,7 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
     def _calculate_required_lookback(self, analysis_timestamp: pd.Timestamp) -> int:
         """Calculates the necessary data lookback for indicator calculations."""
         base_lookback = self.configuration.minimum_lookback_days
-        days_diff = (pd.Timestamp.now() - analysis_timestamp).days
+        days_diff = (get_current_us_trading_timestamp() - analysis_timestamp).days
 
         if days_diff > (base_lookback - 100):
             return int(days_diff + 500)  # Buffer for historical runs
@@ -543,7 +546,7 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         target_date_str = (
             latest_date_str
             if isinstance(latest_date_str, str) and latest_date_str
-            else datetime.date.today().strftime("%Y-%m-%d")
+            else get_current_us_trading_date().strftime("%Y-%m-%d")
         )
         setup_date = pd.Timestamp(target_date_str)
 

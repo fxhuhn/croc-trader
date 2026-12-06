@@ -1,11 +1,14 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from app.const import TradeStatus
 from app.services.market.updater import MarketDataUpdater
 from app.services.telegram import TelegramBot
 from app.tools.market_holidays import MarketHolidayChecker
-from app.tools.trading_calendar import get_last_completed_trading_day
+from app.tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_last_completed_trading_day,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +41,17 @@ class MarketQualityService:
 
         # 1. Check Recency (Data Gap at the end)
         # Dynamic calculation based on trading days and market holidays
+        current_trading_date = get_current_us_trading_date()
         last_completed_trading_day = get_last_completed_trading_day(
-            datetime.now().date(), self.holiday_checker
+            current_trading_date, self.holiday_checker
         )
         thresh_recency = last_completed_trading_day.strftime("%Y-%m-%d")
 
         # 2. Check History (Data Gap at the start / Shallow History)
         # Symbols starting AFTER this date (e.g. less than 300 days history)
-        thresh_history = (datetime.now() - timedelta(days=300)).strftime("%Y-%m-%d")
+        thresh_history = (current_trading_date - timedelta(days=300)).strftime(
+            "%Y-%m-%d"
+        )
 
         try:
             outdated = self.repo.get_outdated_symbols(thresh_recency, provider=None)
@@ -104,9 +110,9 @@ class MarketQualityService:
         Returns:
             List of repaired ticker symbols.
         """
-        start_date = (datetime.now() - timedelta(days=lookback_days)).strftime(
-            "%Y-%m-%d"
-        )
+        start_date = (
+            get_current_us_trading_date() - timedelta(days=lookback_days)
+        ).strftime("%Y-%m-%d")
         logger.info("Performing candle integrity check (since %s)...", start_date)
 
         try:
@@ -198,7 +204,7 @@ class MarketQualityService:
             bool: True if data is complete, False if warning was triggered.
         """
         last_completed_trading_day = get_last_completed_trading_day(
-            datetime.now().date(), self.holiday_checker
+            get_current_us_trading_date(), self.holiday_checker
         )
         target_date_string = last_completed_trading_day.strftime("%Y-%m-%d")
 
@@ -294,9 +300,9 @@ class MarketQualityService:
             len(ignored_symbols),
         )
         symbols_list = sorted(ignored_symbols)
-        start_date = (datetime.now() - timedelta(days=lookback_days)).strftime(
-            "%Y-%m-%d"
-        )
+        start_date = (
+            get_current_us_trading_date() - timedelta(days=lookback_days)
+        ).strftime("%Y-%m-%d")
 
         batch_dataframe, failed_symbols = self.updater.provider.fetch_batch_raw(
             symbols_list, start_date

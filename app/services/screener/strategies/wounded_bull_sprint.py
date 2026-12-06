@@ -37,6 +37,7 @@ from ....tools.indicators import (
 from ....tools.market_holidays import MarketHolidayChecker
 from ....tools.symbol_filter import SymbolFilter
 from ....tools.trading_calendar import (
+    get_current_us_trading_date,
     get_next_trading_day,
     get_remaining_trading_days_in_month,
     get_trading_day_of_month,
@@ -810,7 +811,7 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
         target_date_str = (
             latest_date_str
             if isinstance(latest_date_str, str) and latest_date_str
-            else datetime.date.today().strftime("%Y-%m-%d")
+            else get_current_us_trading_date().strftime("%Y-%m-%d")
         )
 
         history_map = self.data_provider.get_batch_history(
@@ -882,12 +883,12 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
             else:
                 as_of_market_date = str(last_val)[:10]
         else:
-            as_of_market_date = datetime.date.today().strftime("%Y-%m-%d")
+            as_of_market_date = get_current_us_trading_date().strftime("%Y-%m-%d")
 
         try:
             target_date = datetime.date.fromisoformat(as_of_market_date)
         except (ValueError, TypeError):
-            target_date = datetime.date.today()
+            target_date = get_current_us_trading_date()
             as_of_market_date = target_date.strftime("%Y-%m-%d")
 
         next_trading_day = get_next_trading_day(target_date, self.holiday_checker)

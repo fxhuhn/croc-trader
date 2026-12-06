@@ -2,7 +2,7 @@ import gc
 import logging
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pandas as pd
 
@@ -19,7 +19,10 @@ from app.services.market.provider import (
 from app.services.market.tv_provider import TradingViewDataProvider
 from app.tools.market_holidays import MarketHolidayChecker
 from app.tools.symbol_lists import ExchangeSymbol
-from app.tools.trading_calendar import get_last_completed_trading_day
+from app.tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_last_completed_trading_day,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +75,7 @@ class MarketDataUpdater:
         :param ignore_today: If True, filters out bars matching today's date.
         :param reconcile_eod: If True, reconciles latest daily close against regularMarketPrice.
         """
-        start_time = datetime.now()
+        start_time = time.monotonic()
 
         if full_reload and not specific_symbols:
             logger.info("Full reload requested: clearing ignored_symbols blacklist.")
@@ -99,7 +102,9 @@ class MarketDataUpdater:
         start_date = (
             "2021-01-01"
             if full_reload
-            else (datetime.now() - timedelta(days=10)).strftime("%Y-%m-%d")
+            else (get_current_us_trading_date() - timedelta(days=10)).strftime(
+                "%Y-%m-%d"
+            )
         )
 
         total_records = 0
@@ -139,7 +144,7 @@ class MarketDataUpdater:
             self._reconcile_eod = False
             gc.collect()
 
-        duration = datetime.now() - start_time
+        duration = timedelta(seconds=time.monotonic() - start_time)
         logger.info("Update finished: %d records in %s.", total_records, duration)
 
     def _get_symbols_to_process(self, specific: list[str] | None) -> list[str]:
@@ -262,7 +267,7 @@ class MarketDataUpdater:
         ignore_today: bool = False,
     ) -> int:
         """Fetches and saves a single batch. Returns count of saved records."""
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = get_current_us_trading_date().strftime("%Y-%m-%d")
 
         if provider_mode == "tradingview":
             return self._fallback_to_tradingview(
@@ -281,7 +286,7 @@ class MarketDataUpdater:
             )
 
         target_trading_day = get_last_completed_trading_day(
-            datetime.now().date(), MarketHolidayChecker()
+            get_current_us_trading_date(), MarketHolidayChecker()
         ).strftime("%Y-%m-%d")
 
         bulk_data: list[MarketPrice] = []
@@ -411,7 +416,7 @@ class MarketDataUpdater:
         if not failed_symbols:
             return 0
 
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = get_current_us_trading_date().strftime("%Y-%m-%d")
         logger.info(
             "Triggering TradingView fetch/fallback for %d symbols...",
             len(failed_symbols),

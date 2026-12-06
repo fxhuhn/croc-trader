@@ -36,6 +36,10 @@ from ...tools.portfolio_analytics import (
     calculate_win_loss_rois,
     extract_roi_series,
 )
+from ...tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_current_us_trading_timestamp,
+)
 from ...types import TradeData, TradeStatus
 from .blueprint import views_bp
 from .dependencies import (
@@ -78,7 +82,7 @@ def view_analytics_dashboard() -> str:
     closed_trades = _filter_non_croc_trades(closed_trades, service)
     active_trades = _filter_non_croc_trades(active_trades, service)
 
-    today = pd.Timestamp.now()
+    today = get_current_us_trading_timestamp()
     current_month_name = f"{GERMAN_MONTH_NAMES[today.month]} {today.year}"
 
     if not closed_trades and not active_trades:
@@ -145,7 +149,7 @@ def _render_empty_dashboard(current_month_name: str) -> str:
         "win_count": 0,
         "loss_count": 0,
     }
-    today = pd.Timestamp.now()
+    today = get_current_us_trading_timestamp()
     start_of_year = pd.Timestamp(year=today.year, month=1, day=1)
     date_range = pd.date_range(start=start_of_year, end=today, freq="MS")
     dates_formatted = [date_val.strftime("%Y-%m-%d") for date_val in date_range]
@@ -215,7 +219,9 @@ def _calculate_summary_metrics(
     as_of_date: pd.Timestamp | None = None,
 ) -> dict[str, object]:
     """Calculates top-level summary metrics scoped to YTD on invested capital."""
-    current_date = as_of_date if as_of_date is not None else pd.Timestamp.now()
+    current_date = (
+        as_of_date if as_of_date is not None else get_current_us_trading_timestamp()
+    )
     start_of_year = pd.Timestamp(year=current_date.year, month=1, day=1)
 
     if dataframe.empty or "exit_date_dt" not in dataframe.columns:
@@ -574,7 +580,7 @@ def _build_weekly_trend_data(
 def view_analytics_monthly_matrix() -> str:
     """Displays the Desktop-optimized Monthly Performance Matrix view."""
     service = _get_trade_view_service()
-    current_year = pd.Timestamp.now().year
+    current_year = get_current_us_trading_date().year
     selected_year = parse_clamped_int_param("year", current_year)
 
     available_years = [2024, 2025, 2026]

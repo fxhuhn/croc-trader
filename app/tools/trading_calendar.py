@@ -42,6 +42,13 @@ def get_current_us_trading_date(
     return datetime.datetime.now(ZoneInfo(timezone_name)).date()
 
 
+def get_current_us_trading_timestamp(
+    timezone_name: str = US_MARKET_TIMEZONE,
+) -> pd.Timestamp:
+    """Returns the normalized midnight pd.Timestamp for the current US trading date."""
+    return pd.Timestamp(get_current_us_trading_date(timezone_name))
+
+
 def is_trading_day(
     check_date: datetime.date,
     holiday_checker: MarketHolidayChecker | None = None,

@@ -13,6 +13,7 @@ from ..database.repositories.trade import TradeRepository
 from ..database.session import DatabaseSession
 from ..tools.market_holidays import MarketHolidayChecker
 from ..tools.symbol_lists import ExchangeSymbol
+from ..tools.trading_calendar import get_current_us_trading_timestamp
 from ..types import TradeData, TradeStatus
 from .screener.strategies.bounce_bandit import BounceBanditStrategy
 from .screener.strategies.bridge_scout import BridgeScoutStrategy
@@ -313,7 +314,7 @@ def run_generic_backfill(
 
     data_provider.clear_cache()
     start_ts = pd.Timestamp(start_date)
-    end_ts = pd.Timestamp(end_date) if end_date else pd.Timestamp.now()
+    end_ts = pd.Timestamp(end_date) if end_date else get_current_us_trading_timestamp()
     date_range = pd.date_range(start=start_ts, end=end_ts, freq="B")
 
     stats = {"signals": 0, "filled": 0, "closed": 0}

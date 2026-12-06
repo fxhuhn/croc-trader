@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +32,7 @@ class Order:
     entry: OrderLeg | None = None
     exits: list[OrderLeg] = field(default_factory=list)
     last_status: str = "PendingSubmit"
-    last_update: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    last_update: str = ""
 
 
 class CandleIntegrityError(ValueError):
@@ -161,13 +160,10 @@ class MarketPrice:
         date_value = row.get("date")
         if hasattr(date_value, "strftime"):
             date_string = str(date_value.strftime("%Y-%m-%d"))  # type: ignore[union-attr]  # guarded by hasattr/date type check above
+        elif date_value is not None and str(date_value).strip():
+            date_string = str(date_value).strip()[:10]
         else:
-            # Fallback for string or index-based date passed as column
-            date_string = (
-                str(date_value)
-                if date_value
-                else datetime.now(UTC).strftime("%Y-%m-%d")
-            )
+            date_string = ""
 
         raw_open = row.get("open")
         raw_high = row.get("high")
@@ -192,6 +188,10 @@ class MarketPrice:
             volume=volume,
         )
         cls.validate_candle(bar)
+        if not date_string:
+            raise CandleIntegrityError(
+                f"Missing date for {symbol} in Yahoo market price row"
+            )
 
         return cls(
             symbol=symbol,
@@ -212,12 +212,10 @@ class MarketPrice:
         date_value = row.get("date") or row.get("datetime")
         if hasattr(date_value, "strftime"):
             date_string = str(date_value.strftime("%Y-%m-%d"))
+        elif date_value is not None and str(date_value).strip():
+            date_string = str(date_value).strip()[:10]
         else:
-            date_string = (
-                str(date_value)[:10]
-                if date_value
-                else datetime.now(UTC).strftime("%Y-%m-%d")
-            )
+            date_string = ""
 
         raw_open = row.get("open")
         raw_high = row.get("high")
@@ -244,6 +242,10 @@ class MarketPrice:
             volume=volume,
         )
         cls.validate_candle(bar)
+        if not date_string:
+            raise CandleIntegrityError(
+                f"Missing date for {symbol} in TradingView market price row"
+            )
 
         return cls(
             symbol=symbol,

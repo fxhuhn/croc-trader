@@ -13,7 +13,10 @@ from ...routes.views.dependencies import (
     _get_signal_repository,
 )
 from ...tools.market_holidays import MarketHolidayChecker
-from ...tools.trading_calendar import get_next_trading_day
+from ...tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_next_trading_day,
+)
 from .actions import _resolve_strategy_enum
 
 logger = logging.getLogger(__name__)
@@ -182,10 +185,10 @@ def _resolve_regime_dates(strategy: Any) -> _RegimeDateContext:
                 as_of_market_date_str, "%Y-%m-%d"
             ).date()
         except ValueError:
-            as_of_market_date = datetime.date.today()
+            as_of_market_date = get_current_us_trading_date()
             as_of_market_date_str = as_of_market_date.strftime("%Y-%m-%d")
     else:
-        as_of_market_date = datetime.date.today()
+        as_of_market_date = get_current_us_trading_date()
         as_of_market_date_str = as_of_market_date.strftime("%Y-%m-%d")
 
     holiday_checker = getattr(strategy, "holiday_checker", None)

@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -17,6 +16,7 @@ from ...database.repositories.broker import (
 )
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.trade import TradeRepository
+from ...tools.trading_calendar import get_current_us_trading_date
 from .reality_check import FUTURES_STRATEGY_MAP
 from .view_models import (
     DEFAULT_STRATEGY_COLOR,
@@ -773,7 +773,10 @@ def build_broker_active_trades(
         entry_date_string = pos["entry_date"]
         if entry_date_string and entry_date_string != "-":
             try:
-                delta = date.today() - pd.Timestamp(entry_date_string).date()
+                delta = (
+                    get_current_us_trading_date()
+                    - pd.Timestamp(entry_date_string).date()
+                )
                 pos["days_held"] = max(0, delta.days)
             except (ValueError, TypeError):
                 pos["days_held"] = 0

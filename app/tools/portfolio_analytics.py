@@ -20,6 +20,7 @@ from ..tools.portfolio_optimization import (
     optimize_max_sharpe_weights,
     optimize_risk_parity_weights,
 )
+from ..tools.trading_calendar import get_current_us_trading_timestamp
 
 
 @dataclass(frozen=True)
@@ -1462,7 +1463,9 @@ def calculate_rolling_3m_metrics(
     Returns:
         dict[str, object]: Dictionary containing rolling 3-month performance KPIs.
     """
-    current_date = as_of_date if as_of_date is not None else pd.Timestamp.now()
+    current_date = (
+        as_of_date if as_of_date is not None else get_current_us_trading_timestamp()
+    )
     start_date = (current_date - pd.DateOffset(months=3)).normalize()
 
     if dataframe.empty or "exit_date_dt" not in dataframe.columns:

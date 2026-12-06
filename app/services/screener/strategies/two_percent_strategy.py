@@ -14,6 +14,8 @@ from ....tools.trading_calendar import (
     FRIDAY,
     THURSDAY,
     WEDNESDAY,
+    get_current_us_trading_date,
+    get_current_us_trading_timestamp,
     is_last_trading_day_of_week,
 )
 from ...telegram import TelegramBot
@@ -165,14 +167,14 @@ class TwoPercentStrategy(BaseStrategy[int]):
         """Determines the effective timestamp for analysis."""
         if analysis_date:
             return pd.Timestamp(analysis_date)
-        return pd.Timestamp.now().normalize()
+        return get_current_us_trading_timestamp()
 
     def _get_real_today(self) -> datetime.date:
-        """Returns the current date in real time.
+        """Returns the current US market trading date.
 
-        This boundary helper isolates the side-effect of querying the system clock.
+        This boundary helper isolates the side-effect of querying the market clock.
         """
-        return datetime.date.today()
+        return get_current_us_trading_date()
 
     def _fetch_price_history(
         self, analysis_timestamp: pd.Timestamp, symbol: str | None = None
@@ -180,8 +182,9 @@ class TwoPercentStrategy(BaseStrategy[int]):
         """Fetches historical price data with sufficient lookback."""
         target_symbol = symbol or self.SYMBOL
         lookback = self.configuration.default_lookback_period
-        if analysis_timestamp < pd.Timestamp.now().normalize():
-            days_ago = (pd.Timestamp.now() - analysis_timestamp).days
+        current_trading_ts = get_current_us_trading_timestamp()
+        if analysis_timestamp < current_trading_ts:
+            days_ago = (current_trading_ts - analysis_timestamp).days
             lookback = max(self.configuration.default_lookback_period, days_ago + 20)
 
         history = self.data_provider.get_symbol_history(target_symbol, days=lookback)

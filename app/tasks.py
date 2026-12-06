@@ -513,7 +513,7 @@ def run_db_backup(db_path: Path) -> None:
         backup_directory = db_path.parent / "backup"
         backup_directory.mkdir(parents=True, exist_ok=True)
 
-        current_date_string = datetime.now().strftime("%Y-%m-%d")
+        current_date_string = get_current_us_trading_date().strftime("%Y-%m-%d")
         backup_file_name = f"{db_path.name}.{current_date_string}"
         backup_file_path = backup_directory / backup_file_name
 

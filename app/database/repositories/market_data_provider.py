@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import pandas as pd
 
 from app.const import CONTINUOUS_FUTURES_SYMBOLS
+from app.tools.trading_calendar import get_current_us_trading_timestamp
 
 from ..session import DatabaseSession
 from .base import build_in_clause_sql
@@ -80,9 +81,9 @@ class MarketDataProvider:
         """
         self.clear_cache()
         try:
-            start_date = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime(
-                "%Y-%m-%d"
-            )
+            start_date = (
+                get_current_us_trading_timestamp() - pd.Timedelta(days=days)
+            ).strftime("%Y-%m-%d")
             with self.session.connect() as connection:
                 query = self._build_ranked_query("date >= ?")
                 dataframe = pd.read_sql_query(query, connection, params=(start_date,))
@@ -170,9 +171,9 @@ class MarketDataProvider:
             days,
         )
         try:
-            start_date = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime(
-                "%Y-%m-%d"
-            )
+            start_date = (
+                get_current_us_trading_timestamp() - pd.Timedelta(days=days)
+            ).strftime("%Y-%m-%d")
             with self.session.connect() as connection:
                 query = self._build_ranked_query("date >= ?")
                 dataframe = pd.read_sql_query(query, connection, params=(start_date,))
@@ -202,7 +203,9 @@ class MarketDataProvider:
         if days in self._all_daily_data_cache:
             return self._all_daily_data_cache[days]
 
-        start_date = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+        start_date = (
+            get_current_us_trading_timestamp() - pd.Timedelta(days=days)
+        ).strftime("%Y-%m-%d")
         logger.info("[MarketData] Loading data from DB (Lookback: %dd)...", days)
 
         try:
@@ -253,7 +256,9 @@ class MarketDataProvider:
                     filtered_dict[column_name] = pd.DataFrame(index=dataframe.index)
             return filtered_dict
 
-        start_date = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+        start_date = (
+            get_current_us_trading_timestamp() - pd.Timedelta(days=days)
+        ).strftime("%Y-%m-%d")
         logger.info(
             "[MarketData] Loading universe data (%d symbols, %dd)...",
             len(symbols),
@@ -355,7 +360,7 @@ class MarketDataProvider:
                 anchor_date = (
                     anchor_series.index.max()
                     if anchor_series is not None and not anchor_series.empty
-                    else pd.Timestamp.now()
+                    else get_current_us_trading_timestamp()
                 )
                 cutoff_timestamp = anchor_date - pd.Timedelta(days=days)
 
@@ -375,9 +380,9 @@ class MarketDataProvider:
                 logger.warning("Failed to extract %s from cache: %s", symbol, error)
 
         with self.session.connect() as connection:
-            start_date = (pd.Timestamp.now() - pd.Timedelta(days=days)).strftime(
-                "%Y-%m-%d"
-            )
+            start_date = (
+                get_current_us_trading_timestamp() - pd.Timedelta(days=days)
+            ).strftime("%Y-%m-%d")
 
             query = self._build_ranked_query(
                 "symbol = ? AND date >= ?",
@@ -410,7 +415,9 @@ class MarketDataProvider:
         if not symbols:
             return {}
 
-        resolved_end_date = end_date or pd.Timestamp.now().strftime("%Y-%m-%d")
+        resolved_end_date = end_date or get_current_us_trading_timestamp().strftime(
+            "%Y-%m-%d"
+        )
         start_date = (
             pd.Timestamp(resolved_end_date) - pd.Timedelta(days=days)
         ).strftime("%Y-%m-%d")

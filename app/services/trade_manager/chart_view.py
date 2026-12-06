@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import plotly.graph_objects as go
 
+from ...tools.trading_calendar import get_current_us_trading_date
 from .view_models import (
     TradeCandleRecord,
     TradeChartContext,
@@ -52,7 +53,9 @@ def _calculate_chart_date_range(
         except ValueError:
             end_date = "2099-12-31"
     else:
-        end_date = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d")
+        end_date = (get_current_us_trading_date() + timedelta(days=2)).strftime(
+            "%Y-%m-%d"
+        )
 
     return start_date, end_date
 

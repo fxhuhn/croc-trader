@@ -3,7 +3,6 @@
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
-from datetime import date
 from decimal import Decimal
 from typing import Any, cast
 
@@ -23,6 +22,10 @@ from ...database.repositories.broker import (
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.trade import TradeRepository
 from ...tools.formatting import parse_signal_context
+from ...tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_current_us_trading_timestamp,
+)
 from ...types import TradeData
 from .broker_view import (
     _map_order_strategy_filter,
@@ -220,7 +223,7 @@ class TradeViewService:
         if exit_date:
             end_date_string = str(exit_date).split(" ")[0]
         else:
-            end_date_string = date.today().strftime("%Y-%m-%d")
+            end_date_string = get_current_us_trading_date().strftime("%Y-%m-%d")
 
         return self.market_repository.get_trading_days_count(
             symbol, start_date_string, end_date_string
@@ -561,12 +564,16 @@ class TradeViewService:
         Args:
             trades: List of prepared trade view objects.
             reference_date: Override for the current date (injectable for tests).
-                            Defaults to pd.Timestamp.now() when None.
+                            Defaults to the current US trading date when None.
         """
         if not trades:
             return
 
-        today = reference_date if reference_date is not None else pd.Timestamp.now()
+        today = (
+            reference_date
+            if reference_date is not None
+            else get_current_us_trading_timestamp()
+        )
         start_date = (today - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
         symbols = list({trade["symbol"] for trade in trades})
 
@@ -651,7 +658,11 @@ class TradeViewService:
         if not active_trades:
             return 0.0
 
-        today = reference_date if reference_date is not None else pd.Timestamp.now()
+        today = (
+            reference_date
+            if reference_date is not None
+            else get_current_us_trading_timestamp()
+        )
         start_date = (today - pd.Timedelta(days=20)).strftime("%Y-%m-%d")
         symbols = list({trade["symbol"] for trade in active_trades})
 

@@ -32,7 +32,10 @@ from ...tools.formatting import format_iso_date, parse_signal_context
 from ...tools.market_holidays import MarketHolidayChecker
 from ...tools.symbol_filter import SymbolFilter
 from ...tools.symbol_lists import ExchangeSymbol
-from ...tools.trading_calendar import get_last_completed_trading_day
+from ...tools.trading_calendar import (
+    get_current_us_trading_date,
+    get_last_completed_trading_day,
+)
 from ...types import TradeData, TradeStatus
 from .order_export import write_csv_orders_file
 from .strategies.abstract import BaseTradeStrategy
@@ -474,7 +477,7 @@ class TradeManager:
         if reference_date is not None:
             ref_date_obj = pd.Timestamp(reference_date).date()
         else:
-            ref_date_obj = datetime.datetime.now().date()
+            ref_date_obj = get_current_us_trading_date()
 
         expected_last_trading_day = get_last_completed_trading_day(
             ref_date_obj, self.holiday_checker
@@ -776,7 +779,9 @@ class TradeManager:
 
         created_symbols = {str(t["symbol"]) for t in created_trades}
 
-        date_string = reference_date or datetime.datetime.now().strftime("%Y-%m-%d")
+        date_string = reference_date or get_current_us_trading_date().strftime(
+            "%Y-%m-%d"
+        )
         wbs_setups_cache: dict[datetime.date, set[str]] = {}
 
         active_exit_orders, active_symbols_by_strategy = (

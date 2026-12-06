@@ -1,7 +1,6 @@
 import logging
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal, TypedDict, override
 
 import pandas as pd
@@ -13,7 +12,10 @@ from ....services.telegram import TelegramBot
 from ....tools.indicators import calculate_roc, calculate_sma
 from ....tools.market_holidays import MarketHolidayChecker
 from ....tools.symbol_lists import ExchangeSymbol
-from ....tools.trading_calendar import is_last_trading_day_of_month
+from ....tools.trading_calendar import (
+    get_current_us_trading_date,
+    is_last_trading_day_of_month,
+)
 from ..models import SignalReportItem
 from .base import BaseStrategy
 
@@ -222,7 +224,7 @@ class NDXMomentumScreener(BaseStrategy[int]):
         Follows the Step-down rule by delegating data loading and calculation.
         """
         if not analysis_date:
-            analysis_date = datetime.now().strftime("%Y-%m-%d")
+            analysis_date = get_current_us_trading_date().strftime("%Y-%m-%d")
 
         target_date = pd.Timestamp(analysis_date)
         is_rebalance_day = self._is_last_trading_day(target_date)

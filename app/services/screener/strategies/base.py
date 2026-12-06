@@ -10,7 +10,10 @@ from ....database.repositories.trade import TradeRepository
 from ....services.telegram import TelegramBot
 from ....tools.symbol_filter import SymbolFilter
 from ....tools.symbol_lists import ExchangeSymbol
-from ....tools.trading_calendar import resolve_effective_trading_date
+from ....tools.trading_calendar import (
+    get_current_us_trading_date,
+    resolve_effective_trading_date,
+)
 from ....types import TradeStatus
 from ..models import (
     SignalReportItem,
@@ -46,7 +49,7 @@ class BaseStrategy[T](ABC):
         """Resolves target analysis date into a clean datetime.date object."""
         if analysis_date:
             return datetime.datetime.strptime(analysis_date, "%Y-%m-%d").date()
-        reference_date = datetime.date.today()
+        reference_date = get_current_us_trading_date()
         return reference_date - datetime.timedelta(days=days)
 
     def _resolve_effective_trading_date(

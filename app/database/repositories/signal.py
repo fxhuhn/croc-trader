@@ -8,6 +8,7 @@ import pandas
 
 from ...const import Strategies, TradeStatus
 from ...tools.formatting import format_iso_date, parse_signal_context
+from ...tools.trading_calendar import get_current_us_trading_timestamp
 from .base import BaseRepository, build_in_clause_sql
 
 logger = logging.getLogger(__name__)
@@ -203,7 +204,8 @@ class SignalRepository(BaseRepository):
         elif days_lookback > 0:
             # Time range (Lookback)
             start_date = (
-                pandas.Timestamp.now() - pandas.Timedelta(days=days_lookback)
+                get_current_us_trading_timestamp()
+                - pandas.Timedelta(days=days_lookback)
             ).strftime("%Y-%m-%d")
             sql += " AND date(timestamp) >= ?"
             params.append(start_date)

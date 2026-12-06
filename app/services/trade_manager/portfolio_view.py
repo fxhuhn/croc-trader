@@ -8,6 +8,7 @@ import pandas as pd
 from ...const import IndexAliases, TargetColumn
 from ...tools import metrics
 from ...tools.formatting import format_iso_date
+from ...tools.trading_calendar import get_current_us_trading_timestamp
 from .view_models import HistoryTradeGroup, SymbolTradeGroup, TradeViewData
 
 logger = logging.getLogger(__name__)
@@ -149,7 +150,7 @@ def _is_stop_loss_critical(current_price: float, stop_loss: float) -> bool:
 
 def _resolve_lookback_start_date(anchor: object | None, lookback_days: int = 60) -> str:
     """Computes lookback start date ISO string from anchor date or current time."""
-    current_timestamp = pd.Timestamp.now()
+    current_timestamp = get_current_us_trading_timestamp()
     if not anchor:
         return str(
             (current_timestamp - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d")
