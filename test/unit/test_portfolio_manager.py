@@ -1,3 +1,4 @@
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
@@ -186,7 +187,7 @@ def test_manager_processes_trades_successfully(manager, mock_repo):
 
     # Verify Context (Budget)
     context_1 = json.loads(args_1[1]["signal_context"])
-    assert context_1["budget"] == 2500.0
+    assert Decimal(str(context_1["budget"])) == Decimal("2500.0")
 
     # Check Trade 2 Update (HoldTarget: 100/(50-40) = 10)
     args_2, kwargs_2 = mock_repo.update_trade.call_args_list[1]
@@ -195,7 +196,7 @@ def test_manager_processes_trades_successfully(manager, mock_repo):
 
     # Verify Context (Risk Amount)
     context_2 = json.loads(args_2[1]["signal_context"])
-    assert context_2["risk_amount"] == 100.0
+    assert Decimal(str(context_2["risk_amount"])) == Decimal("100.0")
 
 
 def test_manager_skips_trades_with_size(manager, mock_repo):

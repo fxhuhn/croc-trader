@@ -1,11 +1,13 @@
 """Portfolio and position inspection tools for Croc-Trader MCP."""
 
 import logging
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from mcp.server import MCPServer
 
 from ...const import TradeStatus
+from ...database.repositories.base import to_boundary_decimal_or_zero
 from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
 from ...tools.formatting import parse_signal_context
@@ -13,15 +15,13 @@ from ..dependencies import get_database_path, get_trade_view_service
 
 logger = logging.getLogger(__name__)
 
+_MONEY_QUANTUM = Decimal("0.01")
+_ZERO_DECIMAL = Decimal("0")
 
-def _extract_float(val: object, default: float = 0.0) -> float:
-    """Safely extracts a float from any object or returns default."""
-    if val is None:
-        return default
-    try:
-        return float(str(val))
-    except (ValueError, TypeError):
-        return default
+
+def _quantize_money_for_json(amount: Decimal) -> float:
+    """Quantizes a Decimal monetary total to 2 decimals (ROUND_HALF_UP) for JSON wire output."""
+    return float(amount.quantize(_MONEY_QUANTUM, rounding=ROUND_HALF_UP))
 
 
 def _sanitize_trade_view(trade_view: dict[str, Any]) -> dict[str, Any]:
@@ -54,39 +54,48 @@ def get_active_positions(
 
 
 def get_portfolio_summary() -> dict[str, Any]:
-    """Returns summary statistics for the trading portfolio."""
+    """Returns summary statistics for the trading portfolio using exact Decimal arithmetic."""
     try:
         trade_view_service = get_trade_view_service()
         active_trades = trade_view_service.get_trades(status=TradeStatus.ACTIVE)
 
-        total_invested = sum(
-            _extract_float(t.get("current_size")) * _extract_float(t.get("entry_price"))
-            for t in active_trades
-        )
-        total_unrealized_pnl = sum(
-            _extract_float(t.get("unrealized_pnl")) for t in active_trades
-        )
+        total_invested = _ZERO_DECIMAL
+        total_unrealized_pnl = _ZERO_DECIMAL
+        strategy_totals: dict[str, dict[str, Any]] = {}
 
-        by_strategy: dict[str, dict[str, Any]] = {}
-        for t in active_trades:
-            strat = str(t.get("strategy", "unknown"))
-            if strat not in by_strategy:
-                by_strategy[strat] = {
+        for trade in active_trades:
+            strategy_name = str(trade.get("strategy", "unknown"))
+            size = to_boundary_decimal_or_zero(trade.get("current_size"))
+            entry_price = to_boundary_decimal_or_zero(trade.get("entry_price"))
+            unrealized_pnl = to_boundary_decimal_or_zero(trade.get("unrealized_pnl"))
+            invested = size * entry_price
+
+            total_invested += invested
+            total_unrealized_pnl += unrealized_pnl
+
+            if strategy_name not in strategy_totals:
+                strategy_totals[strategy_name] = {
                     "count": 0,
-                    "invested": 0.0,
-                    "unrealized_pnl": 0.0,
+                    "invested": _ZERO_DECIMAL,
+                    "unrealized_pnl": _ZERO_DECIMAL,
                 }
-            size = _extract_float(t.get("current_size"))
-            entry = _extract_float(t.get("entry_price"))
-            pnl = _extract_float(t.get("unrealized_pnl"))
-            by_strategy[strat]["count"] += 1
-            by_strategy[strat]["invested"] += size * entry
-            by_strategy[strat]["unrealized_pnl"] += pnl
+            strategy_totals[strategy_name]["count"] += 1
+            strategy_totals[strategy_name]["invested"] += invested
+            strategy_totals[strategy_name]["unrealized_pnl"] += unrealized_pnl
+
+        by_strategy: dict[str, dict[str, Any]] = {
+            strategy_name: {
+                "count": metrics["count"],
+                "invested": _quantize_money_for_json(metrics["invested"]),
+                "unrealized_pnl": _quantize_money_for_json(metrics["unrealized_pnl"]),
+            }
+            for strategy_name, metrics in strategy_totals.items()
+        }
 
         return {
             "active_positions_count": len(active_trades),
-            "total_invested": round(total_invested, 2),
-            "total_unrealized_pnl": round(total_unrealized_pnl, 2),
+            "total_invested": _quantize_money_for_json(total_invested),
+            "total_unrealized_pnl": _quantize_money_for_json(total_unrealized_pnl),
             "strategy_breakdown": by_strategy,
         }
     except Exception as error:

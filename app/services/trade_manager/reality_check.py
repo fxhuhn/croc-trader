@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from ...const import STRATEGY_REGISTRY, Strategies
@@ -148,22 +148,40 @@ class EquityPoint:
     pnl_delta: float
 
 
-def to_decimal(value: object, fallback: str = "0.00") -> Decimal:
-    """Safely converts an arbitrary numeric object to Decimal with 2 decimal places.
+DEFAULT_MONEY_QUANTUM: Decimal = Decimal("0.01")
+
+
+def to_decimal(
+    value: object,
+    fallback: str = "0.00",
+    *,
+    quantum: Decimal | None = DEFAULT_MONEY_QUANTUM,
+    rounding: str = ROUND_HALF_UP,
+) -> Decimal:
+    """Safely converts an arbitrary numeric object to Decimal with explicit rounding policy.
+
+    Avoids binary float ``round()`` and implicit context rounding by converting via
+    ``Decimal(str(value))`` and applying an explicit quantization step and rounding mode.
 
     Args:
-        value: Input numeric value, string or float.
-        fallback: String representation to return on conversion failure.
+        value: Input numeric value, string, Decimal, or float.
+        fallback: String representation to return on conversion failure or non-finite input.
+        quantum: Target decimal precision step (default ``Decimal("0.01")``). Pass ``None``
+            to preserve full parsed precision without quantization.
+        rounding: Explicit ``decimal`` rounding mode (default ``ROUND_HALF_UP``).
 
     Returns:
-        Decimal: Safe financial decimal value rounded to 2 decimal places.
+        Decimal: Safe finite financial decimal value.
     """
-    if value is None:
+    if value is None or isinstance(value, bool):
         return Decimal(fallback)
     try:
-        if isinstance(value, float):
-            return Decimal(str(round(value, 2)))
-        return Decimal(str(value)).quantize(Decimal("0.01"))
+        parsed = value if isinstance(value, Decimal) else Decimal(str(value).strip())
+        if not parsed.is_finite():
+            return Decimal(fallback)
+        if quantum is None:
+            return parsed
+        return parsed.quantize(quantum, rounding=rounding)
     except (InvalidOperation, TypeError, ValueError):
         return Decimal(fallback)
 

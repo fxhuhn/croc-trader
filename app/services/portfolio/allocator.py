@@ -5,16 +5,19 @@ from typing import Any
 
 from ...config import PortfolioConfig
 from ...const import STRATEGY_REGISTRY, Strategies, resolve_strategy_enum
+from ...database.repositories.base import to_boundary_decimal_or_zero
 from ...tools.formatting import parse_signal_context
 
 logger = logging.getLogger(__name__)
+
+_ZERO_DECIMAL = Decimal("0")
 
 
 @dataclass(frozen=True)
 class AllocationResult:
     size: int
-    budget_used: float
-    risk_amount: float
+    budget_used: Decimal
+    risk_amount: Decimal
     reason: str
 
 
@@ -30,16 +33,18 @@ class PortfolioAllocator:
         raw_strategy = str(trade.get("strategy", "")).lower()
         strategy_enum = self._resolve_strategy_enum(raw_strategy)
         symbol = str(trade.get("symbol", "UNKNOWN"))
-        entry_price = Decimal(str(trade.get("entry_price") or 0.0))
+        entry_price = to_boundary_decimal_or_zero(trade.get("entry_price"))
 
-        if entry_price <= 0:
-            return AllocationResult(0, 0.0, 0.0, "Invalid Entry Price")
+        if entry_price <= _ZERO_DECIMAL:
+            return AllocationResult(
+                0, _ZERO_DECIMAL, _ZERO_DECIMAL, "Invalid Entry Price"
+            )
 
         if not strategy_enum:
             logger.warning(
                 "[%s] Unknown Strategy for Allocation: %s", symbol, raw_strategy
             )
-            return AllocationResult(0, 0.0, 0.0, "Unknown Strategy")
+            return AllocationResult(0, _ZERO_DECIMAL, _ZERO_DECIMAL, "Unknown Strategy")
 
         if strategy_enum in (
             Strategies.HoldTarget,
@@ -56,7 +61,7 @@ class PortfolioAllocator:
             return self._allocate_budget_strategy(strategy_enum, entry_price, label)
 
         logger.warning("[%s] Unhandled Strategy Enum: %s", symbol, strategy_enum)
-        return AllocationResult(0, 0.0, 0.0, "Unhandled Strategy")
+        return AllocationResult(0, _ZERO_DECIMAL, _ZERO_DECIMAL, "Unhandled Strategy")
 
     def _resolve_strategy_enum(self, raw_strategy: str) -> Strategies | None:
         """Resolves strategy string to canonical Strategies enum."""
@@ -77,15 +82,17 @@ class PortfolioAllocator:
         label: str,
     ) -> AllocationResult:
         """Allocates sizing for budget-based strategies."""
-        budget = Decimal(str(self.portfolio_config.get_budget(strategy_enum.value)))
+        budget = to_boundary_decimal_or_zero(
+            self.portfolio_config.get_budget(strategy_enum.value)
+        )
         size = int(budget / entry_price)
         if size < 1:
-            return AllocationResult(0, 0.0, 0.0, "Price > Budget")
+            return AllocationResult(0, _ZERO_DECIMAL, _ZERO_DECIMAL, "Price > Budget")
 
         return AllocationResult(
             size=size,
-            budget_used=float(budget),
-            risk_amount=0.0,
+            budget_used=budget,
+            risk_amount=_ZERO_DECIMAL,
             reason=f"{label} Budget ({budget})",
         )
 
@@ -97,15 +104,19 @@ class PortfolioAllocator:
         entry_price: Decimal,
     ) -> AllocationResult:
         """Allocates sizing for fixed-risk strategies (HoldTarget, CrocSetup, SplitTarget)."""
-        stop_loss = Decimal(str(trade.get("current_stop_loss") or 0.0))
+        stop_loss = to_boundary_decimal_or_zero(trade.get("current_stop_loss"))
         direction = self._extract_direction(trade, symbol)
 
         if direction == "short":
-            is_invalid_sl = stop_loss <= 0 or stop_loss <= entry_price
+            is_invalid_stop_loss = (
+                stop_loss <= _ZERO_DECIMAL or stop_loss <= entry_price
+            )
         else:
-            is_invalid_sl = stop_loss <= 0 or stop_loss >= entry_price
+            is_invalid_stop_loss = (
+                stop_loss <= _ZERO_DECIMAL or stop_loss >= entry_price
+            )
 
-        if is_invalid_sl:
+        if is_invalid_stop_loss:
             logger.warning(
                 "[%s] Invalid SL (%s) for Risk Calculation. Entry: %s, Direction: %s",
                 symbol,
@@ -113,27 +124,33 @@ class PortfolioAllocator:
                 entry_price,
                 direction,
             )
-            return AllocationResult(0, 0.0, 0.0, "Invalid Stop Loss")
+            return AllocationResult(
+                0, _ZERO_DECIMAL, _ZERO_DECIMAL, "Invalid Stop Loss"
+            )
 
         risk_per_share = abs(entry_price - stop_loss)
         strategy_key = (
-            "hold_target"
-            if strategy_enum.value in ("croc_setup", "split_target")
+            Strategies.HoldTarget.value
+            if strategy_enum in (Strategies.CrocSetup, Strategies.SplitTarget)
             else strategy_enum.value
         )
-        risk_amount = Decimal(str(self.portfolio_config.get_risk_amount(strategy_key)))
-        if risk_amount <= 0:
+        risk_amount = to_boundary_decimal_or_zero(
+            self.portfolio_config.get_risk_amount(strategy_key)
+        )
+        if risk_amount <= _ZERO_DECIMAL:
             risk_amount = Decimal("100.0")
 
         size = int(risk_amount / risk_per_share)
         if size < 1:
-            return AllocationResult(0, 0.0, 0.0, "Risk/Share > Risk Amount")
+            return AllocationResult(
+                0, _ZERO_DECIMAL, _ZERO_DECIMAL, "Risk/Share > Risk Amount"
+            )
 
         total_budget = Decimal(str(size)) * entry_price
         return AllocationResult(
             size=size,
-            budget_used=float(total_budget),
-            risk_amount=float(risk_amount),
+            budget_used=total_budget,
+            risk_amount=risk_amount,
             reason=f"HoldTarget Fixed Risk ({risk_amount})",
         )
 
