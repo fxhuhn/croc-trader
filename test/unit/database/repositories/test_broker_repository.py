@@ -1,5 +1,6 @@
 """Unit tests for BrokerRepository in app/database/repositories/broker.py."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -337,12 +338,12 @@ def test_get_account_metrics(broker_session: DatabaseSession) -> None:
     latest = repo.get_account_metrics()
     assert latest is not None
     assert latest["account_id"] == "U222"
-    assert latest["net_liquidation"] == 86923.63
-    assert latest["total_cash_value"] == 14779.08
-    assert latest["available_funds"] == 56974.83
-    assert latest["maint_margin_req"] == 26736.74
+    assert latest["net_liquidation"] == Decimal("86923.63")
+    assert latest["total_cash_value"] == Decimal("14779.08")
+    assert latest["available_funds"] == Decimal("56974.83")
+    assert latest["maint_margin_req"] == Decimal("26736.74")
     assert latest["cushion_pct"] == 69.24
-    assert latest["buying_power"] == 379832.17
+    assert latest["buying_power"] == Decimal("379832.17")
 
 
 def test_broker_repository_degrades_gracefully_when_tables_missing(

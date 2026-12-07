@@ -3,14 +3,41 @@ import logging
 import math
 import sqlite3
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import Enum
 from typing import Any
 
 from ...const import TradeStatus
 from ...tools.formatting import parse_signal_context
-from .base import BaseRepository, build_in_clause_sql
+from .base import (
+    BaseRepository,
+    build_in_clause_sql,
+    decimal_to_sqlite_real,
+    to_boundary_decimal,
+)
 
 logger = logging.getLogger(__name__)
+
+MONETARY_TRADE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "entry_price",
+        "current_price",
+        "current_stop_loss",
+        "current_target",
+        "avg_exit_price",
+        "realized_pnl",
+        "exit_price",
+    }
+)
+
+
+def _normalize_trade_row(row: sqlite3.Row) -> dict[str, Any]:
+    """Converts legacy SQLite REAL monetary columns to Decimal at the repo boundary."""
+    record: dict[str, Any] = dict(row)
+    for column in MONETARY_TRADE_COLUMNS:
+        if column in record and record[column] is not None:
+            record[column] = to_boundary_decimal(record[column])
+    return record
 
 
 @dataclass(frozen=True)
@@ -20,9 +47,9 @@ class TradeCreationParams:
     symbol: str
     strategy: str
     size: float
-    entry: float
-    stop_loss: float
-    target: float
+    entry: Decimal | float
+    stop_loss: Decimal | float
+    target: Decimal | float
     context: dict[str, object] = field(default_factory=dict)
 
 
@@ -142,14 +169,14 @@ class TradeRepository(BaseRepository):
         row = self.fetch_one(
             "SELECT * FROM trades WHERE id = ?", (trade_id,), connection=connection
         )
-        return dict(row) if row else None
+        return _normalize_trade_row(row) if row else None
 
     def get_active_trades(self) -> list[dict[str, object]]:
         """Legacy Helper: Fetches CREATED and ACTIVE."""
         rows = self.fetch_all(
             "SELECT * FROM trades WHERE status IN ('CREATED', 'ACTIVE')"
         )
-        return [dict(row) for row in rows]
+        return [_normalize_trade_row(row) for row in rows]
 
     def get_effective_active_trades(
         self, strategy: str | Enum | None = None
@@ -229,7 +256,7 @@ class TradeRepository(BaseRepository):
             )
             rows = self.fetch_all(sql, tuple(statuses))
 
-        return [dict(row) for row in rows]
+        return [_normalize_trade_row(row) for row in rows]
 
     def get_all_traded_symbols(self) -> list[str]:
         """Returns a list of all distinct symbols ever traded."""
@@ -244,7 +271,7 @@ class TradeRepository(BaseRepository):
         )
         results = []
         for row in rows:
-            trade_dict = dict(row)
+            trade_dict = _normalize_trade_row(row)
             signal_context_raw = trade_dict.get("signal_context")
             if signal_context_raw:
                 try:
@@ -261,7 +288,11 @@ class TradeRepository(BaseRepository):
         return results
 
     def _validate_financial_inputs(
-        self, symbol: str, entry: float, stop_loss: float, target: float
+        self,
+        symbol: str,
+        entry: Decimal | float,
+        stop_loss: Decimal | float,
+        target: Decimal | float,
     ) -> None:
         """Security Hardening: Validate financial inputs."""
         for value, name in [
@@ -269,9 +300,14 @@ class TradeRepository(BaseRepository):
             (stop_loss, "stop_loss"),
             (target, "target"),
         ]:
-            if not math.isfinite(value) or value < 0:
+            is_valid = (
+                value.is_finite() and value >= Decimal("0")
+                if isinstance(value, Decimal)
+                else math.isfinite(value) and value >= 0
+            )
+            if not is_valid:
                 logger.error(
-                    "❌ SECURITY: Invalid financial input for %s: %s=%f",
+                    "❌ SECURITY: Invalid financial input for %s: %s=%s",
                     symbol,
                     name,
                     value,
@@ -323,9 +359,9 @@ class TradeRepository(BaseRepository):
             (
                 quantity,
                 quantity,
-                params.entry,
-                params.stop_loss,
-                params.target,
+                decimal_to_sqlite_real(params.entry),
+                decimal_to_sqlite_real(params.stop_loss),
+                decimal_to_sqlite_real(params.target),
                 context_json,
                 trade_id,
             ),
@@ -365,9 +401,9 @@ class TradeRepository(BaseRepository):
                 params.strategy,
                 quantity,
                 quantity,
-                params.entry,
-                params.stop_loss,
-                params.target,
+                decimal_to_sqlite_real(params.entry),
+                decimal_to_sqlite_real(params.stop_loss),
+                decimal_to_sqlite_real(params.target),
                 context_json,
             ),
         )
@@ -390,9 +426,9 @@ class TradeRepository(BaseRepository):
         symbol: str,
         strategy: str,
         size: float,
-        entry: float,
-        stop_loss: float,
-        target: float,
+        entry: Decimal | float,
+        stop_loss: Decimal | float,
+        target: Decimal | float,
         context: dict[str, object],
     ) -> int:
         """Creates a new trade setup or resets an existing non-active candidate."""
@@ -470,6 +506,10 @@ class TradeRepository(BaseRepository):
 
             # Enum conversion
             safe_value = value.value if isinstance(value, Enum) else value
+
+            # Convert Decimal to float at the legacy SQLite REAL write boundary
+            if isinstance(safe_value, Decimal):
+                safe_value = decimal_to_sqlite_real(safe_value)
 
             # Robust Date Normalization for entry_date and exit_date
             if key in ("entry_date", "exit_date"):

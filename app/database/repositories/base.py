@@ -1,9 +1,45 @@
 import sqlite3
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from ..session import DatabaseSession
 
 IN_PLACEHOLDERS_MARKER = "{in_placeholders}"
+
+
+def to_boundary_decimal(
+    value: object,
+    *,
+    default: Decimal | None = None,
+) -> Decimal | None:
+    """Converts a legacy SQLite REAL/numeric/string value to Decimal via str().
+
+    Per references/architecture.md Numeric Storage Semantics, reading a legacy
+    SQLite REAL monetary column must apply an explicit ``Decimal(str(value))``
+    conversion policy to avoid additional binary floating-point artifacts.
+    """
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else default
+    try:
+        parsed = Decimal(str(value).strip())
+    except InvalidOperation:
+        return default
+    return parsed if parsed.is_finite() else default
+
+
+def to_boundary_decimal_or_zero(value: object) -> Decimal:
+    """Converts a boundary monetary value to Decimal, defaulting to Decimal('0')."""
+    parsed = to_boundary_decimal(value, default=Decimal("0"))
+    return parsed if parsed is not None else Decimal("0")
+
+
+def decimal_to_sqlite_real(value: Decimal | float) -> float:
+    """Converts a finite Decimal or float for binding to legacy SQLite REAL columns."""
+    if isinstance(value, Decimal):
+        return float(value)
+    return float(value)
 
 
 def build_in_clause_sql(sql_template: str, *placeholder_counts: int) -> str:

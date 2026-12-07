@@ -757,7 +757,7 @@ def build_broker_active_trades(
                 else market_repository.get_latest_price(query_symbol)
             )
             if latest_price:
-                current_price = latest_price
+                current_price = _safe_decimal(latest_price)
                 pos["current_price"] = current_price
 
         valuation = _compute_position_valuation(
@@ -767,7 +767,7 @@ def build_broker_active_trades(
             entry_price=_safe_decimal(pos["entry_price"]),
             current_price=_safe_decimal(current_price),
         )
-        pos["unrealized_pnl"] = float(valuation.unrealized_pnl)
+        pos["unrealized_pnl"] = valuation.unrealized_pnl
         pos["pnl_percentage"] = valuation.pnl_percentage
 
         entry_date_string = pos["entry_date"]

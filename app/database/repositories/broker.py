@@ -11,7 +11,12 @@ from decimal import Decimal
 from typing import Any, NotRequired, TypedDict, cast, override
 
 from ...const import Strategies
-from .base import BaseRepository, build_in_clause_sql
+from .base import (
+    BaseRepository,
+    build_in_clause_sql,
+    to_boundary_decimal,
+    to_boundary_decimal_or_zero,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,15 +43,15 @@ class OrderRecord(TypedDict):
     action: str
     quantity: float
     order_type: str
-    target_price: float
+    target_price: Decimal
     tif: NotRequired[str | None]
     strategy_name: str
     status: str
     retry_count: NotRequired[int]
     transmitted_at: NotRequired[str | None]
-    display_price: NotRequired[float | None]
+    display_price: NotRequired[Decimal | None]
     display_date: NotRequired[str | None]
-    commission: NotRequired[float | None]
+    commission: NotRequired[Decimal | None]
 
 
 class ExecutionRecord(TypedDict):
@@ -54,16 +59,16 @@ class ExecutionRecord(TypedDict):
 
     exec_id: str
     order_id: int
-    price: float
+    price: Decimal
     qty: float
-    commission: float | None
+    commission: Decimal | None
     currency: NotRequired[str | None]
     executed_at: NotRequired[str | None]
     action: NotRequired[str]
     symbol: NotRequired[str]
     bracket_role: NotRequired[str]
     order_type: NotRequired[str]
-    target_price: NotRequired[float | None]
+    target_price: NotRequired[Decimal | None]
     strategy_name: NotRequired[str]
 
 
@@ -72,11 +77,11 @@ class SettlementRecord(TypedDict):
 
     account_id: str
     trade_group_id: str
-    avg_entry_price: float
-    avg_exit_price: float
-    price_diff_slippage: float
-    total_commissions: float
-    net_pnl: float
+    avg_entry_price: Decimal
+    avg_exit_price: Decimal
+    price_diff_slippage: Decimal
+    total_commissions: Decimal
+    net_pnl: Decimal
     settled_at: str
     executions: NotRequired[list[ExecutionRecord]]
     local_trade_id: NotRequired[str]
@@ -98,11 +103,11 @@ class ActivePositionRecord(TypedDict):
     entry_date: str
     days_held: int
     current_size: float
-    entry_price: float
-    current_price: float
+    entry_price: Decimal
+    current_price: Decimal
     tws_status: str
     tws_orders: list[OrderRecord]
-    unrealized_pnl: float
+    unrealized_pnl: Decimal
     pnl_percentage: float
     trade_group_id: str
     strategy_filter: NotRequired[str]
@@ -114,20 +119,71 @@ class CashLedgerAggregateRow(TypedDict):
     category: str
     is_trade_level: int
     item_count: int
-    total_amount: float
+    total_amount: Decimal
 
 
 class AccountMetricsRecord(TypedDict):
     """Structured dictionary representation of an account_metrics row."""
 
     account_id: str
-    net_liquidation: float
-    total_cash_value: float
-    available_funds: float
-    maint_margin_req: float
+    net_liquidation: Decimal
+    total_cash_value: Decimal
+    available_funds: Decimal
+    maint_margin_req: Decimal
     cushion_pct: float
-    buying_power: float
+    buying_power: Decimal
     updated_at: NotRequired[str | None]
+
+
+def _normalize_order_row(row: sqlite3.Row) -> OrderRecord:
+    """Normalizes a raw orders row converting monetary fields to Decimal."""
+    record = dict(row)
+    record["target_price"] = to_boundary_decimal_or_zero(record.get("target_price"))
+    if "display_price" in record:
+        record["display_price"] = to_boundary_decimal(record.get("display_price"))
+    if "commission" in record:
+        record["commission"] = to_boundary_decimal(record.get("commission"))
+    return cast(OrderRecord, record)
+
+
+def _normalize_execution_row(row: sqlite3.Row) -> ExecutionRecord:
+    """Normalizes a raw executions row converting monetary fields to Decimal."""
+    record = dict(row)
+    record["price"] = to_boundary_decimal_or_zero(record.get("price"))
+    record["commission"] = to_boundary_decimal(record.get("commission"))
+    if "target_price" in record:
+        record["target_price"] = to_boundary_decimal(record.get("target_price"))
+    return cast(ExecutionRecord, record)
+
+
+def _normalize_settlement_row(row: sqlite3.Row) -> SettlementRecord:
+    """Normalizes a raw trades_settlement row converting monetary fields to Decimal."""
+    record = dict(row)
+    for field_name in (
+        "avg_entry_price",
+        "avg_exit_price",
+        "price_diff_slippage",
+        "total_commissions",
+        "net_pnl",
+    ):
+        record[field_name] = to_boundary_decimal_or_zero(record.get(field_name))
+    return cast(SettlementRecord, record)
+
+
+def _normalize_account_metrics_row(row: sqlite3.Row) -> AccountMetricsRecord:
+    """Normalizes a raw account_metrics row converting monetary fields to Decimal."""
+    record = dict(row)
+    for field_name in (
+        "net_liquidation",
+        "total_cash_value",
+        "available_funds",
+        "maint_margin_req",
+        "buying_power",
+    ):
+        record[field_name] = to_boundary_decimal_or_zero(record.get(field_name))
+    raw_cushion = record.get("cushion_pct")
+    record["cushion_pct"] = float(raw_cushion) if raw_cushion is not None else 0.0
+    return cast(AccountMetricsRecord, record)
 
 
 class BrokerRepository(BaseRepository):
@@ -179,7 +235,7 @@ class BrokerRepository(BaseRepository):
             "SELECT * FROM orders WHERE status = ? ORDER BY transmitted_at DESC"
         )
         rows = self.fetch_all(query_string, (status,))
-        return cast(list[OrderRecord], [dict(row) for row in rows])
+        return [_normalize_order_row(row) for row in rows]
 
     def get_all_orders(self) -> list[OrderRecord]:
         """Retrieves all orders from the database.
@@ -189,7 +245,7 @@ class BrokerRepository(BaseRepository):
         """
         query_string = "SELECT * FROM orders ORDER BY transmitted_at DESC"
         rows = self.fetch_all(query_string)
-        return cast(list[OrderRecord], [dict(row) for row in rows])
+        return [_normalize_order_row(row) for row in rows]
 
     def get_executions_for_order(self, order_id: int) -> list[ExecutionRecord]:
         """Retrieves TWS executions (fills/partial fills) associated with an order.
@@ -204,7 +260,7 @@ class BrokerRepository(BaseRepository):
             "SELECT * FROM executions WHERE order_id = ? ORDER BY executed_at ASC"
         )
         rows = self.fetch_all(query_string, (order_id,))
-        return cast(list[ExecutionRecord], [dict(row) for row in rows])
+        return [_normalize_execution_row(row) for row in rows]
 
     def get_executions_for_trade_group(
         self, trade_group_identifier: str
@@ -226,7 +282,7 @@ class BrokerRepository(BaseRepository):
             ORDER BY e.executed_at ASC
         """  # nosec B608
         rows = self.fetch_all(query_string, query_params)
-        return cast(list[ExecutionRecord], [dict(row) for row in rows])
+        return [_normalize_execution_row(row) for row in rows]
 
     def get_executions_for_trade_groups(
         self, trade_group_identifiers: Sequence[str]
@@ -263,10 +319,10 @@ class BrokerRepository(BaseRepository):
             identifier: [] for identifier in unique_identifiers
         }
         for row in rows:
-            row_dict = dict(row)
-            group_key = str(row_dict.get("trade_group_id") or "")
+            normalized = _normalize_execution_row(row)
+            group_key = str(row["trade_group_id"] or "")
             if group_key in grouped:
-                grouped[group_key].append(cast(ExecutionRecord, row_dict))
+                grouped[group_key].append(normalized)
         return grouped
 
     def get_latest_strategy_for_symbols(self, symbols: Sequence[str]) -> dict[str, str]:
@@ -311,7 +367,7 @@ class BrokerRepository(BaseRepository):
         """
         query_string = "SELECT * FROM trades_settlement ORDER BY settled_at DESC"
         rows = self.fetch_all(query_string)
-        return cast(list[SettlementRecord], [dict(row) for row in rows])
+        return [_normalize_settlement_row(row) for row in rows]
 
     def get_net_positions_by_symbol(self) -> dict[str, float]:
         """Calculates current net execution quantities grouped by symbol.
@@ -353,7 +409,7 @@ class BrokerRepository(BaseRepository):
         prefix = f"{local_trade_id}_"
         query_string = "SELECT * FROM orders WHERE substr(trade_group_id, 1, ?) = ?"
         rows = self.fetch_all(query_string, (len(prefix), prefix))
-        return cast(list[OrderRecord], [dict(row) for row in rows])
+        return [_normalize_order_row(row) for row in rows]
 
     def get_active_positions(self) -> list[ActivePositionRecord]:
         """Retrieves active positions directly from trading.db executions.
@@ -416,7 +472,7 @@ class BrokerRepository(BaseRepository):
                 "current_price": current_price,
                 "tws_status": tws_status,
                 "tws_orders": tws_orders,
-                "unrealized_pnl": 0.0,
+                "unrealized_pnl": Decimal("0"),
                 "pnl_percentage": 0.0,
                 "trade_group_id": trade_group_id,
             }
@@ -426,7 +482,7 @@ class BrokerRepository(BaseRepository):
 
     def _calculate_average_entry_price(
         self, executions: list[ExecutionRecord]
-    ) -> float:
+    ) -> Decimal:
         """Calculates volumetric average entry price (VWAP) from BUY executions using Decimal."""
         buy_executions = [
             execution for execution in executions if execution.get("action") == "BUY"
@@ -436,16 +492,16 @@ class BrokerRepository(BaseRepository):
             Decimal("0"),
         )
         if total_buy_quantity <= Decimal("0"):
-            return 0.0
+            return Decimal("0")
         total_buy_cost = sum(
             (
                 Decimal(str(buy_execution["qty"]))
-                * Decimal(str(buy_execution["price"]))
+                * to_boundary_decimal_or_zero(buy_execution["price"])
                 for buy_execution in buy_executions
             ),
             Decimal("0"),
         )
-        return float(total_buy_cost / total_buy_quantity)
+        return total_buy_cost / total_buy_quantity
 
     def _resolve_latest_buy_execution(
         self, executions: list[ExecutionRecord]
@@ -460,7 +516,7 @@ class BrokerRepository(BaseRepository):
 
     def _resolve_latest_price_fallback(
         self, symbol: str, executions: list[ExecutionRecord]
-    ) -> float:
+    ) -> Decimal:
         """Queries the absolute latest execution price for the symbol safely."""
         fallback_price_query = """
             SELECT e.price FROM executions e
@@ -470,14 +526,14 @@ class BrokerRepository(BaseRepository):
         """
         fallback_price_row = self.fetch_one(fallback_price_query, (symbol,))
         if fallback_price_row and fallback_price_row["price"] is not None:
-            return float(fallback_price_row["price"])
+            return to_boundary_decimal_or_zero(fallback_price_row["price"])
 
         if executions:
             latest_price = executions[-1].get("price")
             if latest_price is not None:
-                return float(latest_price)
+                return to_boundary_decimal_or_zero(latest_price)
 
-        return 0.0
+        return Decimal("0")
 
     def _determine_tws_status(
         self, trade_group_id: str
@@ -495,10 +551,10 @@ class BrokerRepository(BaseRepository):
             GROUP BY o.order_id
             ORDER BY COALESCE(MAX(e.executed_at), o.transmitted_at) ASC
         """  # nosec B608
-        tws_orders = cast(
-            list[OrderRecord],
-            [dict(row) for row in self.fetch_all(orders_query, query_params)],
-        )
+        tws_orders = [
+            _normalize_order_row(row)
+            for row in self.fetch_all(orders_query, query_params)
+        ]
         tws_status = "Filled"
 
         if tws_orders:
@@ -516,7 +572,9 @@ class BrokerRepository(BaseRepository):
         """Aggregates settled cash ledger transactions by category and trade attribution.
 
         Filters out external capital flows (deposits/transfers) to ensure only actual
-        trading and operating costs/yields are aggregated.
+        trading and operating costs/yields are aggregated. Summation is performed in
+        exact Python Decimal arithmetic rather than SQLite REAL to prevent binary
+        floating-point drift.
 
         Returns:
             list[CashLedgerAggregateRow]: Aggregated ledger transaction summaries.
@@ -529,18 +587,35 @@ class BrokerRepository(BaseRepository):
                          OR (symbol IS NOT NULL AND symbol != '') THEN 1
                     ELSE 0
                 END AS is_trade_level,
-                COUNT(*) AS item_count,
-                SUM(CAST(amount_in_base AS REAL)) AS total_amount
+                amount_in_base
             FROM cash_ledger
             WHERE status = 'SETTLED'
               AND description NOT LIKE '%CASH RECEIPTS%'
               AND description NOT LIKE '%FUND TRANSFER%'
               AND description NOT LIKE '%DEPOSIT%'
               AND description NOT LIKE '%WITHDRAWAL%'
-            GROUP BY is_trade_level, category
         """
         rows = self.fetch_all(query_string)
-        return cast(list[CashLedgerAggregateRow], [dict(row) for row in rows])
+        grouped: dict[tuple[int, str], tuple[int, Decimal]] = {}
+        for row in rows:
+            category = str(row["category"])
+            is_trade_level = int(row["is_trade_level"])
+            amount = to_boundary_decimal_or_zero(row["amount_in_base"])
+            key = (is_trade_level, category)
+            prev_count, prev_total = grouped.get(key, (0, Decimal("0")))
+            grouped[key] = (prev_count + 1, prev_total + amount)
+
+        return [
+            CashLedgerAggregateRow(
+                category=category,
+                is_trade_level=is_trade_level,
+                item_count=item_count,
+                total_amount=total_amount,
+            )
+            for (is_trade_level, category), (item_count, total_amount) in sorted(
+                grouped.items()
+            )
+        ]
 
     def get_account_metrics(self) -> AccountMetricsRecord | None:
         """Retrieves the latest IBKR account metrics from the account_metrics table.
@@ -557,7 +632,7 @@ class BrokerRepository(BaseRepository):
             row = self.fetch_one(query_string)
             if row is None:
                 return None
-            return cast(AccountMetricsRecord, dict(row))
+            return _normalize_account_metrics_row(row)
         except Exception:
             logger.warning(
                 "Failed to fetch account metrics from trading.db", exc_info=True
