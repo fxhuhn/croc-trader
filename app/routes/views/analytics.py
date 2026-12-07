@@ -18,6 +18,7 @@ from ...tools import metrics
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
     AllocationRecommendationContext,
+    MonthlyMatrixRow,
     apply_depot_and_ev_allocations,
     calculate_active_months,
     calculate_allocation_recommendation,
@@ -658,7 +659,7 @@ def view_analytics_monthly_matrix() -> str:
 
 def _fetch_benchmark_rows(
     market_repository: MarketRepository, selected_year: int
-) -> list[dict[str, object]]:
+) -> list[MonthlyMatrixRow]:
     """Fetches benchmark performance series for SPY and QQQ."""
     benchmark_symbols = [("SPY (S&P 500)", "SPY"), ("QQQ (Nasdaq 100)", "QQQ")]
     return [
@@ -669,7 +670,7 @@ def _fetch_benchmark_rows(
 
 def _fetch_single_benchmark(
     market_repository: MarketRepository, symbol: str, label: str, selected_year: int
-) -> dict[str, object]:
+) -> MonthlyMatrixRow:
     """Fetches and calculates monthly returns for a single benchmark index."""
     try:
         benchmark_dataframe = market_repository.get_symbol_history_raw(
