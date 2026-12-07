@@ -1072,9 +1072,11 @@ class TradeManager:
                 else set()
             )
 
-        config_budget = 0.0
-        if resolved_strategy:
-            config_budget = settings.app.portfolio.get_budget(resolved_strategy.value)
+        config_budget: float = (
+            float(settings.app.portfolio.get_budget(resolved_strategy.value))
+            if resolved_strategy
+            else 0.0
+        )
 
         budget_val = trade.get("budget")
         budget: float = (

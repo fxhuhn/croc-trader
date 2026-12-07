@@ -297,7 +297,7 @@ class BaseTradeStrategy(ABC):
         name_value = getattr(self, "name", "")
         return str(getattr(name_value, "value", name_value))
 
-    def _resolve_portfolio_fallbacks(self) -> tuple[float, float]:
+    def _resolve_portfolio_fallbacks(self) -> tuple[Decimal, Decimal]:
         """Resolves fallback (budget, risk_amount) from application portfolio settings."""
         strategy_key = self._get_strategy_key()
         return (
@@ -417,7 +417,7 @@ class BaseTradeStrategy(ABC):
     def _generate_budget_entry_order(
         self,
         trade: TradeData,
-        budget: float,
+        budget: Decimal | float,
         options: OrderOptions | None = None,
     ) -> Order | None:
         """Universal DRY helper to generate budget-allocated entry orders."""
@@ -429,13 +429,11 @@ class BaseTradeStrategy(ABC):
         )
         trade_budget = self._get_strategy_budget(trade, budget)
 
-        if entry_price <= 0 or trade_budget <= 0:
+        if entry_price <= 0 or trade_budget <= Decimal("0"):
             return None
 
         decimal_entry_price = Decimal(str(entry_price))
-        quantity = calculate_budget_position_quantity(
-            Decimal(str(trade_budget)), decimal_entry_price
-        )
+        quantity = calculate_budget_position_quantity(trade_budget, decimal_entry_price)
         if quantity < 1:
             return None
 
@@ -564,7 +562,7 @@ class BaseTradeStrategy(ABC):
         return bars_from_entry if inclusive else max(0, bars_from_entry - 1)
 
     def _calculate_position_size(
-        self, fill_price: float, stop_loss: float, risk_amount: float
+        self, fill_price: float, stop_loss: float, risk_amount: Decimal | float
     ) -> int:
         """
         Calculates position size based on per-share risk using Decimal floor rounding.
@@ -577,20 +575,23 @@ class BaseTradeStrategy(ABC):
         Returns:
             int: Number of shares.
         """
-        if stop_loss <= 0 or fill_price == stop_loss or risk_amount <= 0:
+        decimal_risk = (
+            risk_amount
+            if isinstance(risk_amount, Decimal)
+            else Decimal(str(risk_amount))
+        )
+        if stop_loss <= 0 or fill_price == stop_loss or decimal_risk <= Decimal("0"):
             return 0
         risk_per_share = abs(Decimal(str(fill_price)) - Decimal(str(stop_loss)))
-        return calculate_budget_position_quantity(
-            Decimal(str(risk_amount)), risk_per_share
-        )
+        return calculate_budget_position_quantity(decimal_risk, risk_per_share)
 
     def _resolve_position_size(
         self,
         trade: TradeData,
         fill_price: float,
         stop_loss: float = 0.0,
-        fallback_budget: float = 0.0,
-        fallback_risk: float = 100.0,
+        fallback_budget: Decimal | float = Decimal("0"),
+        fallback_risk: Decimal | float = Decimal("100"),
     ) -> int:
         """Determines position size via risk-based or budget-based fallback.
 
@@ -605,10 +606,13 @@ class BaseTradeStrategy(ABC):
 
         # 2. Risk-based sizing
         if stop_loss > 0 and fill_price != stop_loss:
-            risk_amount = float(
+            raw_risk = (
                 self._get_context_value(trade, "risk_amount")
                 or trade.get("risk_amount")
                 or fallback_risk
+            )
+            risk_amount = (
+                raw_risk if isinstance(raw_risk, Decimal) else Decimal(str(raw_risk))
             )
             risk_based_size = self._calculate_position_size(
                 fill_price, stop_loss, risk_amount
@@ -618,14 +622,19 @@ class BaseTradeStrategy(ABC):
 
         # 3. Budget-based fallback
         if fill_price > 0:
-            budget = float(
+            raw_budget = (
                 self._get_context_value(trade, "budget")
                 or trade.get("budget")
                 or fallback_budget
             )
-            if budget > 0:
+            budget = (
+                raw_budget
+                if isinstance(raw_budget, Decimal)
+                else Decimal(str(raw_budget))
+            )
+            if budget > Decimal("0"):
                 return calculate_budget_position_quantity(
-                    Decimal(str(budget)), Decimal(str(fill_price))
+                    budget, Decimal(str(fill_price))
                 )
 
         return 0
@@ -734,7 +743,6 @@ class BaseTradeStrategy(ABC):
         pnl_chunk = self._calculate_directional_pnl(
             trade, fill_price, stop_loss, int(size)
         )
-        profit_and_loss = float(pnl_chunk)
 
         return TradeTransition(
             updates={
@@ -746,12 +754,12 @@ class BaseTradeStrategy(ABC):
                 "exit_date": date_string,
                 "exit_price": stop_loss,
                 "exit_reason": ExitReason.STOP_LOSS,
-                "realized_pnl": profit_and_loss,
+                "realized_pnl": pnl_chunk,
             },
             reason=f"{reason} FILLED @ {fill_price:.2f} -> STOPPED @ {stop_loss:.2f}",
             message=(
                 f"FILLED @ {fill_price:.2f} -> STOPPED @ {stop_loss:.2f} "
-                f"(PnL: {profit_and_loss:.2f})"
+                f"(PnL: {pnl_chunk:.2f})"
             ),
         )
 
@@ -768,7 +776,7 @@ class BaseTradeStrategy(ABC):
         pnl_chunk = self._calculate_directional_pnl(
             trade, entry_price, exit_price, current_size
         )
-        total_pnl = float(Decimal(str(trade.get("realized_pnl") or "0.0")) + pnl_chunk)
+        total_pnl = Decimal(str(trade.get("realized_pnl") or "0.0")) + pnl_chunk
 
         return TradeTransition(
             updates={
@@ -822,7 +830,7 @@ class BaseTradeStrategy(ABC):
                 "status": TradeStatus.INVALIDATED,
                 "exit_reason": ExitReason.INVALIDATED,
                 "exit_date": date_string,
-                "realized_pnl": 0.0,
+                "realized_pnl": Decimal("0"),
             },
             reason=reason,
             message=message if message is not None else reason,
@@ -862,8 +870,11 @@ class BaseTradeStrategy(ABC):
         return self._build_invalidation_transition(date_string, f"REJECTED: {reason}")
 
     def _get_strategy_budget(
-        self, trade: TradeData, override_budget: float = 0.0
-    ) -> float:
-        """Centralized DRY helper to resolve budget for the strategy."""
+        self, trade: TradeData, override_budget: Decimal | float = Decimal("0")
+    ) -> Decimal:
+        """Centralized DRY helper to resolve budget for the strategy as Decimal."""
         config_budget, _ = self._resolve_portfolio_fallbacks()
-        return float(trade.get("budget") or override_budget or config_budget)
+        raw_budget = trade.get("budget") or override_budget or config_budget
+        return (
+            raw_budget if isinstance(raw_budget, Decimal) else Decimal(str(raw_budget))
+        )

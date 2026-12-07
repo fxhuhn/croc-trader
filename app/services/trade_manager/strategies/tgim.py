@@ -96,8 +96,8 @@ class TGIMTradeStrategy(BaseTradeStrategy):
         trade: TradeData,
         fill_price: float,
         stop_loss: float = 0.0,
-        fallback_budget: float = 0.0,
-        fallback_risk: float = 100.0,
+        fallback_budget: Decimal | float = Decimal("0"),
+        fallback_risk: Decimal | float = Decimal("100"),
     ) -> int:
         """Resolves TGIM position size using strict Decimal floor rounding."""
         existing_size = float(

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Literal, TypedDict
 
 # --- Enums (Moved to app/const.py, imported here for compatibility) ---
@@ -18,7 +19,7 @@ __all__ = [
 
 OrderAction = Literal["BUY", "SELL"]
 OrderType = Literal["LMT", "MKT", "LOC", "STP", "MOC"]
-TimeInForce = Literal["DAY", "GTC", "OPG"]
+TimeInForce = Literal["DAY", "GTC", "GTD", "OPG"]
 
 
 class TradeData(TypedDict, total=False):
@@ -28,28 +29,28 @@ class TradeData(TypedDict, total=False):
     Wichtige Felder für Strategien:
     """
 
-    id: str
+    id: int | str
     symbol: str
     strategy: str
     status: str  # TradeStatus
 
     # Entry
-    entry_price: float | None
+    entry_price: Decimal | float | None
     entry_date: str | None
     initial_size: int | None
     current_size: int | None
-    budget: float | None
-    risk_amount: float | None
+    budget: Decimal | float | None
+    risk_amount: Decimal | float | None
 
     # Management
-    current_stop_loss: float | None
-    current_target: float | None
+    current_stop_loss: Decimal | float | None
+    current_target: Decimal | float | None
 
     # Context
     signal_context: str | None  # JSON String
 
     # Result
-    exit_price: float | None
+    exit_price: Decimal | float | None
     exit_date: str | None
     exit_reason: str | None
-    realized_pnl: float | None
+    realized_pnl: Decimal | float | None

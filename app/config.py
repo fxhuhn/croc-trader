@@ -3,6 +3,7 @@ import os
 import secrets
 import sys
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -103,12 +104,32 @@ class MCPConfig:
     enabled: bool = False
 
 
+_ZERO_DECIMAL = Decimal("0")
+
+
+def _to_config_decimal(value: object, default: Decimal = _ZERO_DECIMAL) -> Decimal:
+    """Normalizes a numeric configuration value to a finite Decimal."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else default
+    try:
+        parsed = Decimal(str(value).strip())
+    except InvalidOperation:
+        return default
+    return parsed if parsed.is_finite() else default
+
+
 @dataclass(frozen=True)
 class PortfolioStrategyConfig:
-    """Sizing parameters for a single strategy."""
+    """Sizing parameters for a single strategy stored as exact Decimal."""
 
-    budget: float = 0.0
-    risk_amount: float = 0.0
+    budget: Decimal = _ZERO_DECIMAL
+    risk_amount: Decimal = _ZERO_DECIMAL
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "budget", _to_config_decimal(self.budget))
+        object.__setattr__(self, "risk_amount", _to_config_decimal(self.risk_amount))
 
 
 @dataclass(frozen=True)
@@ -116,41 +137,41 @@ class PortfolioConfig:
     """Central sizing configuration for all strategies."""
 
     dip_buyer: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=2500.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("2500"))
     )
     turnover_timing: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=2500.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("2500"))
     )
     two_percent: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=2000.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("2000"))
     )
     ndx_momentum: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=10000.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
     )
     tgim: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=10000.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
     )
     bridge_scout: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=10000.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
     )
     bounce_bandit: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=10000.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
     )
     croc_setup: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(risk_amount=100.0)
+        default_factory=lambda: PortfolioStrategyConfig(risk_amount=Decimal("100"))
     )
     hold_target: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(risk_amount=100.0)
+        default_factory=lambda: PortfolioStrategyConfig(risk_amount=Decimal("100"))
     )
     split_target: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(risk_amount=100.0)
+        default_factory=lambda: PortfolioStrategyConfig(risk_amount=Decimal("100"))
     )
     wounded_bull_sprint: PortfolioStrategyConfig = field(
-        default_factory=lambda: PortfolioStrategyConfig(budget=10000.0)
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
     )
 
-    def get_budget(self, strategy_key: str) -> float:
-        """Returns the budget for a strategy. 0.0 if not budget-based."""
+    def get_budget(self, strategy_key: str) -> Decimal:
+        """Returns the budget for a strategy. Decimal('0') if not budget-based."""
         normalized_key = strategy_key.replace(".", "_").lower()
         if normalized_key.startswith("turnover_timing"):
             normalized_key = "turnover_timing"
@@ -158,16 +179,16 @@ class PortfolioConfig:
         canonical = STRATEGY_ALIASES.get(normalized_key)
         target_name = canonical.value if canonical is not None else normalized_key
         config = getattr(self, str(target_name), None)
-        return config.budget if config else 0.0
+        return config.budget if config else _ZERO_DECIMAL
 
-    def get_risk_amount(self, strategy_key: str) -> float:
-        """Returns the risk amount for a strategy. 0.0 if not risk-based."""
+    def get_risk_amount(self, strategy_key: str) -> Decimal:
+        """Returns the risk amount for a strategy. Decimal('0') if not risk-based."""
         normalized_key = strategy_key.replace(".", "_").lower()
 
         canonical = STRATEGY_ALIASES.get(normalized_key)
         target_name = canonical.value if canonical is not None else normalized_key
         config = getattr(self, str(target_name), None)
-        return config.risk_amount if config else 0.0
+        return config.risk_amount if config else _ZERO_DECIMAL
 
 
 class SymbolOverride(TypedDict, total=False):
@@ -204,10 +225,10 @@ def _parse_database_config(db_data: dict[str, Any]) -> DatabaseConfig:
 
 def _extract_strategy_config_from_dict(data: dict[str, Any]) -> PortfolioStrategyConfig:
     """Extracts budget and risk from a strategy mapping."""
-    raw_budget = data.get("budget", data.get("quantity", 0.0))
-    raw_risk = data.get("risk_amount", 0.0)
-    budget = float(raw_budget) if raw_budget is not None else 0.0
-    risk = float(raw_risk) if raw_risk is not None else 0.0
+    raw_budget = data.get("budget", data.get("quantity", _ZERO_DECIMAL))
+    raw_risk = data.get("risk_amount", _ZERO_DECIMAL)
+    budget = _to_config_decimal(raw_budget)
+    risk = _to_config_decimal(raw_risk)
     return PortfolioStrategyConfig(budget=budget, risk_amount=risk)
 
 
@@ -251,25 +272,31 @@ def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
     strat_configs = _extract_strategy_configs(portfolio_data["strategies"])
 
     def get_strat_config(
-        name: str, default_budget: float = 0.0, default_risk: float = 0.0
+        name: str,
+        default_budget: Decimal = _ZERO_DECIMAL,
+        default_risk: Decimal = _ZERO_DECIMAL,
     ) -> PortfolioStrategyConfig:
         if name in strat_configs:
             return strat_configs[name]
         return PortfolioStrategyConfig(budget=default_budget, risk_amount=default_risk)
 
     return PortfolioConfig(
-        dip_buyer=get_strat_config("dip_buyer", default_budget=2500.0),
-        turnover_timing=get_strat_config("turnover_timing", default_budget=2500.0),
-        two_percent=get_strat_config("two_percent", default_budget=2000.0),
-        ndx_momentum=get_strat_config("ndx_momentum", default_budget=10000.0),
-        tgim=get_strat_config("tgim", default_budget=10000.0),
-        bridge_scout=get_strat_config("bridge_scout", default_budget=10000.0),
-        bounce_bandit=get_strat_config("bounce_bandit", default_budget=10000.0),
-        croc_setup=get_strat_config("croc_setup", default_risk=100.0),
-        hold_target=get_strat_config("hold_target", default_risk=100.0),
-        split_target=get_strat_config("split_target", default_risk=100.0),
+        dip_buyer=get_strat_config("dip_buyer", default_budget=Decimal("2500")),
+        turnover_timing=get_strat_config(
+            "turnover_timing", default_budget=Decimal("2500")
+        ),
+        two_percent=get_strat_config("two_percent", default_budget=Decimal("2000")),
+        ndx_momentum=get_strat_config("ndx_momentum", default_budget=Decimal("10000")),
+        tgim=get_strat_config("tgim", default_budget=Decimal("10000")),
+        bridge_scout=get_strat_config("bridge_scout", default_budget=Decimal("10000")),
+        bounce_bandit=get_strat_config(
+            "bounce_bandit", default_budget=Decimal("10000")
+        ),
+        croc_setup=get_strat_config("croc_setup", default_risk=Decimal("100")),
+        hold_target=get_strat_config("hold_target", default_risk=Decimal("100")),
+        split_target=get_strat_config("split_target", default_risk=Decimal("100")),
         wounded_bull_sprint=get_strat_config(
-            "wounded_bull_sprint", default_budget=10000.0
+            "wounded_bull_sprint", default_budget=Decimal("10000")
         ),
     )
 
