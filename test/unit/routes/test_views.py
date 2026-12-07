@@ -2055,7 +2055,7 @@ def test_aggregate_turnover_variants_does_not_require_private_service_method() -
         {"strategy": "turnover_timing_1.0", "realized_pnl": 400.0},
     ]
 
-    result = _aggregate_turnover_variants(closed_trades, service=object())
+    result = _aggregate_turnover_variants(closed_trades, service=None)
 
     assert result["Turnover 0.5"]["count"] == 2
     assert result["Turnover 0.5"]["win"] == 1

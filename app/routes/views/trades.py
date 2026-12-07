@@ -13,7 +13,7 @@ from ...const import (
     Strategies,
 )
 from ...services.trade_manager.portfolio_view import update_statistics
-from ...services.trade_manager.view_service import TradeViewData
+from ...services.trade_manager.view_service import TradeViewData, TradeViewService
 from ...types import TradeStatus
 from .blueprint import views_bp
 from .dependencies import (
@@ -102,7 +102,8 @@ def view_trade_chart(trade_id: int) -> str:
 
 
 def _build_strategy_overview_stats(
-    active_trades: Sequence[TradeViewData | dict[str, Any]], service: Any
+    active_trades: Sequence[TradeViewData | dict[str, Any]],
+    service: TradeViewService,
 ) -> dict[str, dict[str, float]]:
     """Builds aggregated trade counts, PnL, and invested volume per strategy group."""
     stats: dict[str, dict[str, float]] = {
@@ -214,7 +215,8 @@ def view_trades_croc() -> str:
 
 
 def _aggregate_croc_signals(
-    closed_trades: Sequence[TradeViewData | dict[str, Any]], service: Any
+    closed_trades: Sequence[TradeViewData | dict[str, Any]],
+    service: TradeViewService | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Aggregates trade count, win/loss, and PnL by specific Croc entry signal.
 
@@ -327,7 +329,8 @@ def view_trades_turnover() -> str:
 
 
 def _aggregate_turnover_variants(
-    closed_trades: Sequence[TradeViewData | dict[str, Any]], service: Any
+    closed_trades: Sequence[TradeViewData | dict[str, Any]],
+    service: TradeViewService | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Aggregates performance statistics by Turnover timing variant."""
     variants: dict[str, dict[str, Any]] = {

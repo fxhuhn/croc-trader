@@ -154,7 +154,7 @@ class TradeViewService:
         self.market_repository = market_repository
         self.broker_repository = broker_repository
 
-    def resolve_strategy(self, trade: dict[str, object]) -> str:
+    def resolve_strategy(self, trade: Mapping[str, object]) -> str:
         """Resolves a trade's strategy string to its canonical Enum value.
 
         Args:
