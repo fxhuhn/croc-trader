@@ -1,6 +1,5 @@
 """Model Context Protocol (MCP) Streamable HTTP / JSON-RPC 2.0 Blueprint."""
 
-import asyncio
 import logging
 import uuid
 from collections.abc import Callable
@@ -16,6 +15,7 @@ from mcp.server.mcpserver.exceptions import (
 from werkzeug.exceptions import HTTPException
 
 from ..extensions import limiter
+from ..mcp.sync_bridge import invoke_mcp_coroutine
 from .security import require_ip_whitelist
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ def _handle_ping(server: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 def _handle_tools_list(server: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Handles MCP tools/list method."""
-    tools = asyncio.run(server.list_tools())
+    tools = invoke_mcp_coroutine(server.list_tools())
     return {
         "tools": [
             cast(dict[str, Any], tool.model_dump(mode="json", by_alias=True))
@@ -80,14 +80,14 @@ def _handle_tools_call(server: Any, params: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Missing 'name' in tool call parameters")
     arguments = params.get("arguments", {})
     logger.debug("Executing MCP tool: %s | arguments: %s", name, arguments)
-    result = asyncio.run(server.call_tool(name, arguments))
+    result = invoke_mcp_coroutine(server.call_tool(name, arguments))
     logger.debug("MCP tool '%s' execution completed.", name)
     return cast(dict[str, Any], result.model_dump(mode="json", by_alias=True))
 
 
 def _handle_resources_list(server: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Handles MCP resources/list method."""
-    resources = asyncio.run(server.list_resources())
+    resources = invoke_mcp_coroutine(server.list_resources())
     return {
         "resources": [
             cast(dict[str, Any], r.model_dump(mode="json", by_alias=True))
@@ -102,7 +102,7 @@ def _handle_resources_read(server: Any, params: dict[str, Any]) -> dict[str, Any
     if not uri:
         raise ValueError("Missing 'uri' in resource read parameters")
     logger.debug("Reading MCP resource: %s", uri)
-    contents = asyncio.run(server.read_resource(uri))
+    contents = invoke_mcp_coroutine(server.read_resource(uri))
     serialized_contents = []
     for item in contents:
         serialized_contents.append(
@@ -119,7 +119,7 @@ def _handle_resources_read(server: Any, params: dict[str, Any]) -> dict[str, Any
 
 def _handle_prompts_list(server: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Handles MCP prompts/list method."""
-    prompts = asyncio.run(server.list_prompts())
+    prompts = invoke_mcp_coroutine(server.list_prompts())
     return {
         "prompts": [
             cast(dict[str, Any], p.model_dump(mode="json", by_alias=True))
@@ -135,7 +135,7 @@ def _handle_prompts_get(server: Any, params: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Missing 'name' in prompt parameters")
     arguments = params.get("arguments", {})
     logger.debug("Retrieving MCP prompt: %s | arguments: %s", name, arguments)
-    result = asyncio.run(server.get_prompt(name, arguments))
+    result = invoke_mcp_coroutine(server.get_prompt(name, arguments))
     return cast(dict[str, Any], result.model_dump(mode="json", by_alias=True))
 
 

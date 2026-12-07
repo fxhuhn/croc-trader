@@ -10,7 +10,7 @@ from ...const import Strategies
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
-from ...routes.views.dependencies import _get_database_path
+from ..dependencies import get_database_path
 
 logger = logging.getLogger(__name__)
 
@@ -18,9 +18,9 @@ logger = logging.getLogger(__name__)
 def get_system_health() -> dict[str, Any]:
     """Returns diagnostic health status for the Croc-Trader system."""
     try:
-        signals_path = _get_database_path("signals")
-        stocks_path = _get_database_path("stocks")
-        trading_path = _get_database_path("trading")
+        signals_path = get_database_path("signals")
+        stocks_path = get_database_path("stocks")
+        trading_path = get_database_path("trading")
 
         latest_price_update = None
         if stocks_path.exists():

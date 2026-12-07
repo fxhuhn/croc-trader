@@ -9,7 +9,7 @@ from mcp.server import MCPServer
 
 from ...database.repositories.broker import BrokerRepository
 from ...database.session import DatabaseSession
-from ...routes.views.dependencies import _get_database_path
+from ..dependencies import get_database_path
 
 logger = logging.getLogger(__name__)
 
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 def _get_broker_repository() -> BrokerRepository | None:
     """Instantiates a read-only BrokerRepository if trading.db exists."""
     try:
-        trading_db_path = _get_database_path("trading")
+        trading_db_path = get_database_path("trading")
         if trading_db_path.exists():
             session = DatabaseSession(str(trading_db_path), read_only=True)
             return BrokerRepository(session)

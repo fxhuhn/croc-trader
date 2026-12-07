@@ -29,7 +29,7 @@ graph TD
     subgraph External_Interfaces [External Integration Ports]
         CSVExport["CSV Order Files (data/orders/)"]
         Telegram["Telegram Bot API Notifier"]
-        IBKRAgent["TWS / IBKR API (via ib_async)"]
+        IBKRAgent["TWS / IBKR Broker Service (separate process)"]
     end
 
     %% Node Connections
@@ -75,14 +75,16 @@ graph TD
 ## 3. Global Invariants
 
 - **Execution Environment**: Strictly target **Python 3.13+**.
-- **Synchronous End-of-Day Execution:** Application and batch processing are
-  synchronous. Do not introduce `asyncio`, `async def`, asynchronous framework
-  layers, or concurrent order-processing flows. External libraries may contain
-  asynchronous internals only when encapsulated behind an existing synchronous
-  repository interface and required by an approved integration.
-  The `ib_async` integration is isolated behind the existing synchronous broker
-  repository or adapter boundary. Application services and domain logic must not
-  expose awaitable APIs or asynchronous control flow.
+- **Synchronous End-of-Day Execution:** Application, web, and batch processing
+  are strictly synchronous. Do not introduce `asyncio`, `async def`,
+  asynchronous framework layers, or concurrent order-processing flows.
+  Broker execution runs in a completely separate service that writes to
+  `trading.db`, which Croc-Trader reads synchronously via `BrokerRepository`.
+  The sole approved coroutine boundary is `app/mcp/sync_bridge.py`, which
+  encapsulates the external `mcp` SDK protocol dispatch methods behind a
+  synchronous helper so Flask routes and domain services remain free of
+  `asyncio`. Application services and domain logic must not expose awaitable
+  APIs or asynchronous control flow.
 - **Non-Overlapping Daily Runs:** A daily workflow for the same responsibility
   must not run concurrently. Scheduler configuration and application-level
   guards must prevent overlapping instances.

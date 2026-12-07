@@ -116,19 +116,41 @@ def test_get_webhook_signals(screener_app: Flask) -> None:
 
 
 def test_get_strategy_regime(screener_app: Flask) -> None:
-    """Verifies get_strategy_regime returns strategy regime data."""
+    """Verifies get_strategy_regime delegates to public get_regime_status."""
     with screener_app.app_context():
         # Test unknown strategy error handling
         result = get_strategy_regime("unknown_strategy")
         assert result["status"] == "error"
 
-        # Test with mock screener engine
+        # Test with mock screener engine exposing public get_regime_status contract
         mock_engine = MagicMock()
-        mock_strategy = MagicMock()
-        mock_strategy._is_calendar_window_active.return_value = (True, 16, 4)
-        mock_strategy._is_macro_regime_defensive.return_value = (True, 0.01, 0.02)
-        mock_strategy._get_available_portfolio_slots.return_value = 3
-        mock_strategy.configuration = MagicMock(max_positions=5, daysp=14)
+        mock_strategy = MagicMock(
+            spec=[
+                "get_regime_status",
+                "latest_qualifying_setups",
+                "analyze_single_symbol",
+            ]
+        )
+        mock_strategy.get_regime_status.return_value = {
+            "calendar": {
+                "trading_day_of_month": 16,
+                "bars_left": 4,
+                "is_window_active": True,
+                "next_active_day": 15,
+                "gate_passed": True,
+            },
+            "macro_regime": {
+                "benchmarks": {"SPY_MTD": 1.0, "TLT_MTD": 2.0},
+                "condition": "TLT_MTD > SPY_MTD",
+                "is_defensive": True,
+                "gate_passed": True,
+            },
+            "portfolio": {"max_positions": 5, "available_slots": 3},
+            "summary": {
+                "overall_signal_ready": True,
+                "blocking_reason": "Ready",
+            },
+        }
         mock_strategy.latest_qualifying_setups = {"NVDA"}
         mock_strategy.analyze_single_symbol.return_value = {
             "symbol": "NVDA",
@@ -144,3 +166,4 @@ def test_get_strategy_regime(screener_app: Flask) -> None:
         assert regime["macro_regime"]["is_defensive"] is True
         assert regime["summary"]["overall_signal_ready"] is True
         assert len(regime["pre_qualified_candidates"]) == 1
+        mock_strategy.get_regime_status.assert_called_once()

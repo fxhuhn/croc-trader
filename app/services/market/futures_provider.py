@@ -16,6 +16,8 @@ from typing import TypedDict, cast
 import pandas as pd
 from tvDatafeed import Interval, TvDatafeed
 
+from .tv_provider import TradingViewClientBase
+
 logger = logging.getLogger(__name__)
 
 
@@ -171,7 +173,7 @@ def _advance_quarter(current_month: int, year: int) -> tuple[int, int]:
 # ---------------------------------------------------------------------------
 
 
-class FuturesDataProvider:
+class FuturesDataProvider(TradingViewClientBase):
     """Fetches 30-minute futures bars from TradingView via tvDatafeed.
 
     Handles connection lifecycle, retries, and rate limiting.
@@ -183,15 +185,14 @@ class FuturesDataProvider:
         retry_delay_seconds: float = 1.0,
     ) -> None:
         """Initializes the provider with retry configuration."""
-        self._tv: TvDatafeed | None = None
-        self._max_retries: int = max_retries
-        self._retry_delay_seconds: float = retry_delay_seconds
+        super().__init__(
+            max_retries=max_retries,
+            retry_delay_seconds=retry_delay_seconds,
+        )
 
-    def _get_instance(self) -> TvDatafeed:
-        """Lazily instantiates and returns the TvDatafeed client."""
-        if self._tv is None:
-            self._tv = TvDatafeed()
-        return self._tv
+    def _create_tv_client(self) -> TvDatafeed:
+        """Instantiates TvDatafeed via module-local binding for test patching."""
+        return TvDatafeed()
 
     def fetch_history(
         self,
@@ -239,7 +240,7 @@ class FuturesDataProvider:
                 if dataframe is not None and not dataframe.empty:
                     return dataframe
 
-                self._tv = None
+                self._reset_connection()
                 if attempt < self._max_retries:
                     logger.debug(
                         "TradingView returned no data for %s (attempt %d/%d), retrying...",
@@ -255,7 +256,7 @@ class FuturesDataProvider:
                         self._max_retries,
                     )
             except Exception as error:
-                self._tv = None
+                self._reset_connection()
                 if attempt < self._max_retries:
                     logger.warning(
                         "TradingView error for %s (attempt %d/%d): %s. Retrying...",

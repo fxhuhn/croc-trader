@@ -8,11 +8,8 @@ from mcp.server import MCPServer
 from ...const import TradeStatus
 from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
-from ...routes.views.dependencies import (
-    _get_database_path,
-    _get_trade_view_service,
-)
 from ...tools.formatting import parse_signal_context
+from ..dependencies import get_database_path, get_trade_view_service
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +42,7 @@ def get_active_positions(
         strategy: Optional strategy filter (e.g. 'dip_buyer', 'tgim', 'ndx_momentum').
     """
     try:
-        trade_view_service = _get_trade_view_service()
+        trade_view_service = get_trade_view_service()
         trades = trade_view_service.get_trades(
             strategies=strategy,
             status=TradeStatus.ACTIVE,
@@ -59,7 +56,7 @@ def get_active_positions(
 def get_portfolio_summary() -> dict[str, Any]:
     """Returns summary statistics for the trading portfolio."""
     try:
-        trade_view_service = _get_trade_view_service()
+        trade_view_service = get_trade_view_service()
         active_trades = trade_view_service.get_trades(status=TradeStatus.ACTIVE)
 
         total_invested = sum(
@@ -109,7 +106,7 @@ def get_trade_history(
     """
     try:
         effective_limit = max(1, min(limit, 200))
-        trade_view_service = _get_trade_view_service()
+        trade_view_service = get_trade_view_service()
         trades = trade_view_service.get_trades(
             strategies=strategy,
             status=TradeStatus.CLOSED,
@@ -128,7 +125,7 @@ def get_trade_detail(trade_id: int) -> dict[str, Any]:
         trade_id: Unique local identifier of the trade.
     """
     try:
-        signals_db = str(_get_database_path("signals"))
+        signals_db = str(get_database_path("signals"))
         session = DatabaseSession(signals_db, read_only=True)
         repo = TradeRepository(session)
         trade = repo.get_trade(trade_id)

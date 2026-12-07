@@ -7,14 +7,14 @@ from mcp.server import MCPServer
 
 from ...database.repositories.market import MarketRepository
 from ...database.session import DatabaseSession
-from ...routes.views.dependencies import _get_database_path
+from ..dependencies import get_database_path
 
 logger = logging.getLogger(__name__)
 
 
 def _get_market_repository() -> MarketRepository:
     """Instantiates a read-only MarketRepository."""
-    stocks_db = str(_get_database_path("stocks"))
+    stocks_db = str(get_database_path("stocks"))
     session = DatabaseSession(stocks_db, read_only=True)
     return MarketRepository(session)
 

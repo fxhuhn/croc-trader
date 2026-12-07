@@ -807,6 +807,62 @@ class WoundedBullSprintStrategy(BaseStrategy[int]):
         self._persist_and_report_signals(selected_candidates, exec_context)
         return len(selected_candidates)
 
+    def get_regime_status(
+        self,
+        *,
+        as_of_market_date: datetime.date,
+        upcoming_eod_date: datetime.date,
+    ) -> dict[str, Any]:
+        """Returns calendar, macro regime, portfolio capacity, and readiness status."""
+        as_of_market_date_str = as_of_market_date.strftime("%Y-%m-%d")
+        is_calendar_active, tdom, td_left = self._is_calendar_window_active(
+            upcoming_eod_date
+        )
+        is_defensive, spy_mtd, tlt_mtd = self._is_macro_regime_defensive(
+            as_of_market_date, as_of_market_date_str
+        )
+        available_slots = self._get_available_portfolio_slots()
+        max_positions = self.configuration.max_positions
+        overall_ready = bool(
+            is_calendar_active and is_defensive and available_slots > 0
+        )
+
+        if not is_calendar_active:
+            blocking_reason = "Calendar window inactive"
+        elif not is_defensive:
+            blocking_reason = "Macro regime not defensive"
+        elif available_slots <= 0:
+            blocking_reason = "No available portfolio slots"
+        else:
+            blocking_reason = "Ready"
+
+        return {
+            "calendar": {
+                "trading_day_of_month": tdom,
+                "bars_left": td_left,
+                "is_window_active": is_calendar_active,
+                "next_active_day": self.configuration.daysp + 1,
+                "gate_passed": is_calendar_active,
+            },
+            "macro_regime": {
+                "benchmarks": {
+                    "SPY_MTD": round(spy_mtd * 100.0, 2),
+                    "TLT_MTD": round(tlt_mtd * 100.0, 2),
+                },
+                "condition": "TLT_MTD > SPY_MTD",
+                "is_defensive": is_defensive,
+                "gate_passed": is_defensive,
+            },
+            "portfolio": {
+                "max_positions": max_positions,
+                "available_slots": available_slots,
+            },
+            "summary": {
+                "overall_signal_ready": overall_ready,
+                "blocking_reason": blocking_reason,
+            },
+        }
+
     def get_precheck_candidates(self, limit: int = 5) -> list[dict[str, Any]]:
         """Calculates candidate setups across S&P 100 universe on current EOD data."""
         latest_date_str = self.data_provider.get_latest_date()

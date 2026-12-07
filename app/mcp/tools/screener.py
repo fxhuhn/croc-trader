@@ -8,14 +8,14 @@ from flask import current_app
 from mcp.server import MCPServer
 
 from ...const import Strategies
-from ...routes.views.dependencies import (
-    _get_screener_view_service,
-    _get_signal_repository,
-)
 from ...tools.market_holidays import MarketHolidayChecker
 from ...tools.trading_calendar import (
     get_current_us_trading_date,
     get_next_trading_day,
+)
+from ..dependencies import (
+    get_screener_view_service,
+    get_signal_repository,
 )
 from .actions import _resolve_strategy_enum
 
@@ -33,7 +33,7 @@ def get_screener_candidates(
         limit: Maximum candidates to return (default 50).
     """
     try:
-        view_service = _get_screener_view_service()
+        view_service = get_screener_view_service()
         effective_limit = max(1, min(limit, 200))
 
         if strategy:
@@ -69,7 +69,7 @@ def get_turnover_candidates(limit: int = 50) -> list[dict[str, Any]]:
     """
     try:
         effective_limit = max(1, min(limit, 200))
-        view_service = _get_screener_view_service()
+        view_service = get_screener_view_service()
         candidates = view_service.get_turnover_candidates(limit=effective_limit)
         return [dict(c) for c in candidates[:effective_limit]]
     except Exception as error:
@@ -89,7 +89,7 @@ def get_webhook_signals(
     """
     try:
         effective_limit = max(1, min(limit, 100))
-        repo = _get_signal_repository()
+        repo = get_signal_repository()
         if symbol:
             rows = repo.fetch_all(
                 "SELECT * FROM croc WHERE symbol = ? ORDER BY created_at DESC LIMIT ?",
@@ -133,12 +133,20 @@ def _extract_strategy_regime_payload(
     dates = _resolve_regime_dates(strategy)
     candidates_data = _resolve_precheck_candidates(strategy, include_candidates, limit)
 
-    if hasattr(strategy, "_is_calendar_window_active") and hasattr(
-        strategy, "_is_macro_regime_defensive"
-    ):
-        return _build_wbs_regime_payload(
-            strategy, strategy_enum, dates, candidates_data
+    if hasattr(strategy, "get_regime_status"):
+        regime_status = strategy.get_regime_status(
+            as_of_market_date=dates.as_of_market_date,
+            upcoming_eod_date=dates.upcoming_eod_date,
         )
+        return {
+            "status": "success",
+            "strategy": strategy_enum.value,
+            "as_of_market_date": dates.as_of_market_date_str,
+            "upcoming_eod_date": dates.upcoming_eod_date_str,
+            "date": dates.as_of_market_date_str,
+            **regime_status,
+            "pre_qualified_candidates": candidates_data,
+        }
 
     if hasattr(strategy, "calculate_analysis"):
         analysis = strategy.calculate_analysis(
@@ -197,7 +205,12 @@ def _resolve_regime_dates(strategy: Any) -> _RegimeDateContext:
     else:
         try:
             upcoming_eod_date = get_next_trading_day(as_of_market_date)
-        except Exception:
+        except Exception as error:
+            logger.warning(
+                "Failed to resolve next trading day from %s, falling back to as-of date: %s",
+                as_of_market_date_str,
+                error,
+            )
             upcoming_eod_date = as_of_market_date
 
     return _RegimeDateContext(
@@ -235,81 +248,6 @@ def _resolve_precheck_candidates(
             ]
 
     return []
-
-
-def _build_wbs_regime_payload(
-    strategy: Any,
-    strategy_enum: Strategies,
-    dates: _RegimeDateContext,
-    candidates_data: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Assembles regime payload for strategies implementing calendar and macro gates."""
-    is_calendar_active, tdom, td_left = strategy._is_calendar_window_active(
-        dates.upcoming_eod_date
-    )
-    is_defensive, spy_mtd, tlt_mtd = strategy._is_macro_regime_defensive(
-        dates.as_of_market_date, dates.as_of_market_date_str
-    )
-    available_slots = (
-        strategy._get_available_portfolio_slots()
-        if hasattr(strategy, "_get_available_portfolio_slots")
-        else 0
-    )
-    max_positions = (
-        getattr(strategy.configuration, "max_positions", 5)
-        if hasattr(strategy, "configuration")
-        else 5
-    )
-
-    overall_ready = bool(is_calendar_active and is_defensive and available_slots > 0)
-    blocking_reason = (
-        "Calendar window inactive"
-        if not is_calendar_active
-        else (
-            "Macro regime not defensive"
-            if not is_defensive
-            else ("No available portfolio slots" if available_slots <= 0 else "Ready")
-        )
-    )
-
-    next_active_day = (
-        getattr(strategy.configuration, "daysp", 14) + 1
-        if hasattr(strategy, "configuration")
-        else 15
-    )
-
-    return {
-        "status": "success",
-        "strategy": strategy_enum.value,
-        "as_of_market_date": dates.as_of_market_date_str,
-        "upcoming_eod_date": dates.upcoming_eod_date_str,
-        "date": dates.as_of_market_date_str,
-        "calendar": {
-            "trading_day_of_month": tdom,
-            "bars_left": td_left,
-            "is_window_active": is_calendar_active,
-            "next_active_day": next_active_day,
-            "gate_passed": is_calendar_active,
-        },
-        "macro_regime": {
-            "benchmarks": {
-                "SPY_MTD": round(spy_mtd * 100.0, 2),
-                "TLT_MTD": round(tlt_mtd * 100.0, 2),
-            },
-            "condition": "TLT_MTD > SPY_MTD",
-            "is_defensive": is_defensive,
-            "gate_passed": is_defensive,
-        },
-        "portfolio": {
-            "max_positions": max_positions,
-            "available_slots": available_slots,
-        },
-        "summary": {
-            "overall_signal_ready": overall_ready,
-            "blocking_reason": blocking_reason,
-        },
-        "pre_qualified_candidates": candidates_data,
-    }
 
 
 def get_strategy_regime(

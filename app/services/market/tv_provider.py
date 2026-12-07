@@ -32,7 +32,35 @@ class TradingViewBarRecord(TypedDict, total=False):
     volume: float | int
 
 
-class TradingViewDataProvider:
+class TradingViewClientBase:
+    """Shared lazy TvDatafeed connection lifecycle and logger suppression base."""
+
+    def __init__(
+        self,
+        max_retries: int = 2,
+        retry_delay_seconds: float = 1.0,
+    ) -> None:
+        self._tv: TvDatafeed | None = None
+        self._max_retries: int = max_retries
+        self._retry_delay_seconds: float = retry_delay_seconds
+        logging.getLogger("tvDatafeed").setLevel(logging.CRITICAL)
+
+    def _create_tv_client(self) -> TvDatafeed:
+        """Instantiates a fresh TvDatafeed client (overridable for patching)."""
+        return TvDatafeed()
+
+    def _get_instance(self) -> TvDatafeed:
+        """Lazily instantiates and returns the TvDatafeed client connection."""
+        if self._tv is None:
+            self._tv = self._create_tv_client()
+        return self._tv
+
+    def _reset_connection(self) -> None:
+        """Drops the cached TvDatafeed instance so the next call reconnects."""
+        self._tv = None
+
+
+class TradingViewDataProvider(TradingViewClientBase):
     """Encapsulates interaction with TradingView API via TvDatafeed (Anonymous Mode).
 
     Handles symbol exchange resolution, symbol format conversion (e.g. BRK-B -> BRK.B),
@@ -46,18 +74,11 @@ class TradingViewDataProvider:
         retry_delay_seconds: float = 1.0,
     ) -> None:
         """Initializes the TradingView provider with an optional ExchangeMapper instance."""
+        super().__init__(
+            max_retries=max_retries,
+            retry_delay_seconds=retry_delay_seconds,
+        )
         self._exchange_mapper: ExchangeMapper = exchange_mapper or mapper
-        self._tv: TvDatafeed | None = None
-        self._max_retries: int = max_retries
-        self._retry_delay_seconds: float = retry_delay_seconds
-        # Ensure external tvDatafeed logger remains suppressed across instances
-        logging.getLogger("tvDatafeed").setLevel(logging.CRITICAL)
-
-    def _get_instance(self) -> TvDatafeed:
-        """Lazily instantiates and returns the TvDatafeed client connection."""
-        if self._tv is None:
-            self._tv = TvDatafeed()
-        return self._tv
 
     def fetch_symbol_history(
         self,
