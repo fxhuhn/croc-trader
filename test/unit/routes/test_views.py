@@ -2043,3 +2043,27 @@ def test_view_trades_turnover_green_candle_count_branches(
         response = test_client.get("/trades/turnover")
         assert response.status_code == 200
         assert b"AAPL" in response.data
+
+
+def test_aggregate_turnover_variants_does_not_require_private_service_method() -> None:
+    """Regression: /trades/turnover crashed in PROD calling nonexistent service._update_statistics."""
+    from app.routes.views.trades import _aggregate_turnover_variants
+
+    closed_trades = [
+        {"strategy": "turnover_timing_0.5", "realized_pnl": 250.0},
+        {"strategy": "turnover_timing_0.5", "realized_pnl": -50.0},
+        {"strategy": "turnover_timing_1.0", "realized_pnl": 400.0},
+    ]
+
+    result = _aggregate_turnover_variants(closed_trades, service=object())
+
+    assert result["Turnover 0.5"]["count"] == 2
+    assert result["Turnover 0.5"]["win"] == 1
+    assert result["Turnover 0.5"]["loss"] == 1
+    assert result["Turnover 0.5"]["pnl"] == pytest.approx(200.0)
+    assert result["Turnover 0.5"]["average_pnl"] == pytest.approx(100.0)
+    assert result["Turnover 1.0"]["count"] == 1
+    assert result["Turnover 1.0"]["win"] == 1
+    assert result["Turnover 1.0"]["loss"] == 0
+    assert result["Turnover 1.0"]["pnl"] == pytest.approx(400.0)
+    assert result["Turnover 1.0"]["average_pnl"] == pytest.approx(400.0)

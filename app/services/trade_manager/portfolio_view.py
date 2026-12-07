@@ -1,7 +1,7 @@
 """Portfolio metrics, 5-day PnL deltas, trade grouping, and index/weekday stats."""
 
 import logging
-from typing import cast
+from typing import Any, cast
 
 import pandas as pd
 
@@ -167,7 +167,7 @@ def _resolve_lookback_start_date(anchor: object | None, lookback_days: int = 60)
         )
 
 
-def _update_statistics(statistics_dict: dict[str, object], pnl: float) -> None:
+def update_statistics(statistics_dict: dict[str, Any], pnl: float) -> None:
     """Updates an aggregated statistics bucket with a single trade's PnL."""
     count_val = int(cast(int | float, statistics_dict.get("count", 0))) + 1
     pnl_val = float(cast(int | float, statistics_dict.get("pnl", 0.0))) + pnl
@@ -309,11 +309,11 @@ def compute_index_stats(
 
         for index_alias in tracked_indices:
             if index_alias in raw_indices:
-                _update_statistics(statistics[index_alias.value], pnl)
+                update_statistics(statistics[index_alias.value], pnl)
                 matched = True
 
         if not matched:
-            _update_statistics(statistics[IndexAliases.NO_INDEX.value], pnl)
+            update_statistics(statistics[IndexAliases.NO_INDEX.value], pnl)
 
     _finalize_average_pnl(statistics)
     return statistics
@@ -359,7 +359,7 @@ def compute_weekday_stats(
         try:
             weekday_index = pd.Timestamp(entry_date_string).weekday()
             if weekday_index in statistics:
-                _update_statistics(statistics[weekday_index], pnl)
+                update_statistics(statistics[weekday_index], pnl)
         except (ValueError, TypeError) as parse_error:
             logger.warning(
                 "Could not parse entry date '%s' for weekday analysis: %s",

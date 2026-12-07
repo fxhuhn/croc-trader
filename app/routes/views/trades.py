@@ -12,6 +12,7 @@ from ...const import (
     ExitReason,
     Strategies,
 )
+from ...services.trade_manager.portfolio_view import update_statistics
 from ...services.trade_manager.view_service import TradeViewData
 from ...types import TradeStatus
 from .blueprint import views_bp
@@ -232,6 +233,7 @@ def _aggregate_croc_signals(
         "Early Entry (L10)": {"count": 0, "win": 0, "loss": 0, "pnl": 0.0},
         "Other": {"count": 0, "win": 0, "loss": 0, "pnl": 0.0},
     }
+    del service
     for trade in closed_trades:
         ctx = trade.get("context")
         match_rule = ctx.get("match_rule") if isinstance(ctx, dict) else None
@@ -240,9 +242,7 @@ def _aggregate_croc_signals(
         if signal_name not in signals:
             signal_name = "Other"
 
-        service._update_statistics(
-            signals[signal_name], float(trade["realized_pnl"] or 0.0)
-        )
+        update_statistics(signals[signal_name], float(trade["realized_pnl"] or 0.0))
     return signals
 
 
@@ -348,6 +348,7 @@ def _aggregate_turnover_variants(
             "pnl": 0.0,
         },
     }
+    del service
     for trade in closed_trades:
         strat_name = str(trade.get("strategy") or "")
         key = (
@@ -356,9 +357,7 @@ def _aggregate_turnover_variants(
             else ("Turnover 1.0" if "1.0" in strat_name else None)
         )
         if key:
-            service._update_statistics(
-                variants[key], float(trade["realized_pnl"] or 0.0)
-            )
+            update_statistics(variants[key], float(trade["realized_pnl"] or 0.0))
 
     for item in variants.values():
         pnl_val = float(item["pnl"])
