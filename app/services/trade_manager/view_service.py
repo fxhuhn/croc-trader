@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, cast
+from typing import cast
 
 import pandas as pd
 
@@ -974,7 +974,7 @@ class TradeViewService:
         """Aggregates PnL statistics by entry weekday."""
         return compute_weekday_stats(trades)
 
-    def get_broker_summary(self) -> dict[str, dict[str, Any]]:
+    def get_broker_summary(self) -> dict[str, dict[str, object]]:
         """Calculates performance metrics from trades_settlement grouped by strategy."""
         return build_broker_summary(self.broker_repository)
 
@@ -982,7 +982,7 @@ class TradeViewService:
         """Retrieves closed trade settlements with execution details attached."""
         return build_broker_settlements(self.broker_repository)
 
-    def get_reconciliation_discrepancies(self) -> list[dict[str, Any]]:
+    def get_reconciliation_discrepancies(self) -> list[dict[str, object]]:
         """Compares local signals.db trades with TWS executions in trading.db.
 
         Ignores manual strategies 'SplitTarget' and 'HoldTarget'.
@@ -1000,7 +1000,7 @@ class TradeViewService:
         )
 
     def get_broker_capital_allocation(
-        self, positions: Sequence[ActivePositionRecord | Mapping[str, Any]]
+        self, positions: Sequence[ActivePositionRecord | Mapping[str, object]]
     ) -> CapitalAllocationSummary:
         """Computes strategy capital allocation from active positions and IBKR metrics."""
         account_metrics = (
@@ -1010,11 +1010,11 @@ class TradeViewService:
         )
         return calculate_capital_allocation(positions, account_metrics=account_metrics)
 
-    def get_broker_active_orders(self) -> list[dict[str, Any]]:
+    def get_broker_active_orders(self) -> list[dict[str, object]]:
         """Fetches active submitted and presubmitted orders from TWS broker database."""
         return build_broker_active_orders(self.broker_repository)
 
-    def get_broker_error_orders(self) -> list[dict[str, Any]]:
+    def get_broker_error_orders(self) -> list[dict[str, object]]:
         """Fetches orders with error status from TWS broker database."""
         return build_broker_error_orders(self.broker_repository)
 

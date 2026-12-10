@@ -1,8 +1,7 @@
 import logging
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
-from typing import Any
 
 from flask import abort, render_template, request
 
@@ -102,7 +101,7 @@ def view_trade_chart(trade_id: int) -> str:
 
 
 def _build_strategy_overview_stats(
-    active_trades: Sequence[TradeViewData | dict[str, Any]],
+    active_trades: Sequence[TradeViewData | Mapping[str, object]],
     service: TradeViewService,
 ) -> dict[str, dict[str, float]]:
     """Builds aggregated trade counts, PnL, and invested volume per strategy group."""
@@ -124,10 +123,10 @@ def _build_strategy_overview_stats(
             stats[label] = {"count": 0, "pnl": 0.0, "invested": 0.0}
 
         stats[label]["count"] += 1
-        stats[label]["pnl"] += float(trade.get("unrealized_pnl", 0.0) or 0.0)
+        stats[label]["pnl"] += float(str(trade.get("unrealized_pnl") or 0.0))
 
-        entry_price = float(trade.get("entry_price") or 0.0)
-        initial_size = float(trade.get("initial_size") or 0.0)
+        entry_price = float(str(trade.get("entry_price") or 0.0))
+        initial_size = float(str(trade.get("initial_size") or 0.0))
         stats[label]["invested"] += entry_price * initial_size
 
     return stats
@@ -154,7 +153,7 @@ def _render_standard_strategy_trades(
     active_groups = service.group_trades_by_symbol(active)
     history_groups = service.group_trades_history(closed)
 
-    context: dict[str, Any] = {
+    context: dict[str, object] = {
         "active_trades": active,
         "active_groups": active_groups,
         "closed_trades": closed,
@@ -215,9 +214,9 @@ def view_trades_croc() -> str:
 
 
 def _aggregate_croc_signals(
-    closed_trades: Sequence[TradeViewData | dict[str, Any]],
+    closed_trades: Sequence[TradeViewData | Mapping[str, object]],
     service: TradeViewService | None = None,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, dict[str, object]]:
     """Aggregates trade count, win/loss, and PnL by specific Croc entry signal.
 
     .. deprecated::
@@ -228,7 +227,7 @@ def _aggregate_croc_signals(
         DeprecationWarning,
         stacklevel=2,
     )
-    signals: dict[str, dict[str, Any]] = {
+    signals: dict[str, dict[str, object]] = {
         "Breakout (L20)": {"count": 0, "win": 0, "loss": 0, "pnl": 0.0},
         "Pullback (SMA20)": {"count": 0, "win": 0, "loss": 0, "pnl": 0.0},
         "Trend Continuation": {"count": 0, "win": 0, "loss": 0, "pnl": 0.0},
@@ -244,7 +243,9 @@ def _aggregate_croc_signals(
         if signal_name not in signals:
             signal_name = "Other"
 
-        update_statistics(signals[signal_name], float(trade["realized_pnl"] or 0.0))
+        update_statistics(
+            signals[signal_name], float(str(trade.get("realized_pnl") or 0.0))
+        )
     return signals
 
 
@@ -329,11 +330,11 @@ def view_trades_turnover() -> str:
 
 
 def _aggregate_turnover_variants(
-    closed_trades: Sequence[TradeViewData | dict[str, Any]],
+    closed_trades: Sequence[TradeViewData | Mapping[str, object]],
     service: TradeViewService | None = None,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, dict[str, object]]:
     """Aggregates performance statistics by Turnover timing variant."""
-    variants: dict[str, dict[str, Any]] = {
+    variants: dict[str, dict[str, object]] = {
         "Turnover 0.5": {
             "name": "Turnover 0.5",
             "version": "0.5",
@@ -360,11 +361,13 @@ def _aggregate_turnover_variants(
             else ("Turnover 1.0" if "1.0" in strat_name else None)
         )
         if key:
-            update_statistics(variants[key], float(trade["realized_pnl"] or 0.0))
+            update_statistics(
+                variants[key], float(str(trade.get("realized_pnl") or 0.0))
+            )
 
     for item in variants.values():
-        pnl_val = float(item["pnl"])
-        count_val = int(item["count"])
+        pnl_val = float(str(item["pnl"]))
+        count_val = int(str(item["count"]))
         item["average_pnl"] = pnl_val / count_val if count_val > 0 else 0.0
 
     return variants
@@ -438,7 +441,7 @@ def view_trades_wounded_bull_sprint() -> str:
     )
 
 
-def _prepare_active_orders(orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _prepare_active_orders(orders: list[dict[str, object]]) -> list[dict[str, object]]:
     """Groups and sorts active orders hierarchically."""
     if not orders:
         return []
@@ -447,49 +450,49 @@ def _prepare_active_orders(orders: list[dict[str, Any]]) -> list[dict[str, Any]]
     groups = _group_orders_by_key(orders)
 
     sorted_group_keys = sorted(
-        groups.keys(), key=lambda k: int(groups[k][0].get("order_id") or 0)
+        groups.keys(), key=lambda k: int(str(groups[k][0].get("order_id") or 0))
     )
 
-    prepared_orders: list[dict[str, Any]] = []
+    prepared_orders: list[dict[str, object]] = []
     for group_key in sorted_group_keys:
         group_orders = groups[group_key]
         parent_is_open = _is_parent_open(
             group_orders[0].get("parent_id"), open_order_ids
         )
 
-        for idx, order in enumerate(group_orders):
-            order["is_child"] = False if idx == 0 else parent_is_open
+        for index, order in enumerate(group_orders):
+            order["is_child"] = False if index == 0 else parent_is_open
             prepared_orders.append(order)
 
     return prepared_orders
 
 
 def _group_orders_by_key(
-    orders: list[dict[str, Any]],
-) -> dict[str, list[dict[str, Any]]]:
+    orders: list[dict[str, object]],
+) -> dict[str, list[dict[str, object]]]:
     """Groups orders by trade_group_id or order_id and sorts each group."""
-    groups: dict[str, list[dict[str, Any]]] = {}
+    groups: dict[str, list[dict[str, object]]] = {}
     for order in orders:
         group_key = str(order.get("trade_group_id") or order.get("order_id") or "")
         groups.setdefault(group_key, []).append(order)
 
     for group_orders in groups.values():
-        group_orders.sort(key=lambda x: int(x.get("order_id") or 0))
+        group_orders.sort(key=lambda x: int(str(x.get("order_id") or 0)))
 
     return groups
 
 
-def _collect_open_order_ids(orders: list[dict[str, Any]]) -> set[int]:
+def _collect_open_order_ids(orders: list[dict[str, object]]) -> set[int]:
     """Collects set of open integer order IDs."""
     open_ids: set[int] = set()
     for order in orders:
         val = order.get("order_id")
         if val is not None and str(val).isdigit():
-            open_ids.add(int(val))
+            open_ids.add(int(str(val)))
     return open_ids
 
 
-def _is_parent_open(parent_id: Any, open_order_ids: set[int]) -> bool:
+def _is_parent_open(parent_id: object, open_order_ids: set[int]) -> bool:
     """Determines whether parent order is open/active."""
     if (
         parent_id is None
@@ -497,7 +500,7 @@ def _is_parent_open(parent_id: Any, open_order_ids: set[int]) -> bool:
         or str(parent_id).strip() in ("", "0", "None", "-")
     ):
         return True
-    return str(parent_id).isdigit() and int(parent_id) in open_order_ids
+    return str(parent_id).isdigit() and int(str(parent_id)) in open_order_ids
 
 
 @views_bp.route("/broker", methods=["GET"])

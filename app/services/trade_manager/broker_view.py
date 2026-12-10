@@ -3,7 +3,6 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any
 
 import pandas as pd
 
@@ -160,7 +159,7 @@ def _accumulate_settlement(
 
 def _format_accumulator_metrics(
     accumulator: StrategyMetricAccumulator,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Formats accumulated broker metrics into presentation dictionary."""
     pnl_float = float(accumulator.pnl)
     fees_float = float(accumulator.fees)
@@ -326,7 +325,7 @@ def _safe_float(value: object, default: float = 0.0) -> float:
 
 
 def _parse_account_metrics(
-    account_metrics: Mapping[str, Any] | None,
+    account_metrics: Mapping[str, object] | None,
 ) -> ParsedAccountMetrics:
     """Extracts and validates numeric fields from raw IBKR account metrics."""
     is_valid_metrics = isinstance(account_metrics, Mapping) and not hasattr(
@@ -360,7 +359,7 @@ def _parse_account_metrics(
 
 
 def _aggregate_strategy_metrics(
-    positions: Sequence[ActivePositionRecord | Mapping[str, Any]],
+    positions: Sequence[ActivePositionRecord | Mapping[str, object]],
 ) -> StrategyMetricsAggregation:
     """Aggregates invested capital, market value, and PnL per strategy."""
     agg = StrategyMetricsAggregation(
@@ -487,8 +486,8 @@ def _build_free_cash_allocation(
 
 
 def calculate_capital_allocation(
-    positions: Sequence[ActivePositionRecord | Mapping[str, Any]],
-    account_metrics: Mapping[str, Any] | None = None,
+    positions: Sequence[ActivePositionRecord | Mapping[str, object]],
+    account_metrics: Mapping[str, object] | None = None,
 ) -> CapitalAllocationSummary:
     """Calculates deployed capital and percentage per strategy and free cash."""
     metrics_data = _parse_account_metrics(account_metrics)
@@ -540,7 +539,7 @@ def calculate_capital_allocation(
 
 def build_broker_summary(
     broker_repository: BrokerRepository | None,
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, dict[str, object]]:
     """Calculates performance metrics from trades_settlement grouped by strategy."""
     if broker_repository is None:
         return {}
@@ -591,7 +590,7 @@ def build_broker_settlements(
 
 def _build_ghost_position_discrepancy(
     symbol: str, tws_position: float, strategy: str
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Builds a standardized GHOST_POSITION discrepancy record."""
     return {
         "symbol": symbol,
@@ -609,7 +608,7 @@ def _check_local_trade_discrepancy(
     symbol_trades: list[dict[str, object]],
     broker_positions: dict[str, float],
     resolve_strategy: Callable[[dict[str, object]], str],
-) -> dict[str, Any] | None:
+) -> dict[str, object] | None:
     """Checks for discrepancy between local trade record and broker position."""
     local_status, local_position = _resolve_local_symbol_state(symbol_trades)
     tws_position = float(broker_positions.get(symbol, 0.0))
@@ -637,7 +636,7 @@ def _check_broker_orphan_discrepancy(
     tws_position: float,
     *,
     resolved_strategy_map: dict[str, str] | None = None,
-) -> dict[str, Any]:
+) -> dict[str, object]:
     """Creates a discrepancy record for an orphan broker position not present locally."""
     raw_strategy = "Unknown"
     if resolved_strategy_map is not None:
@@ -666,7 +665,7 @@ def build_reconciliation_discrepancies(
     trade_repository: TradeRepository,
     broker_repository: BrokerRepository | None,
     resolve_strategy: Callable[[dict[str, object]], str],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Compares local signals.db trades with TWS executions in trading.db.
 
     Ignores manual strategies 'SplitTarget' and 'HoldTarget'.
@@ -681,7 +680,7 @@ def build_reconciliation_discrepancies(
     )
 
     broker_positions = broker_repository.get_net_positions_by_symbol()
-    discrepancies: list[dict[str, Any]] = []
+    discrepancies: list[dict[str, object]] = []
     checked_symbols: set[str] = set()
 
     trades_by_symbol: dict[str, list[dict[str, object]]] = {}
@@ -789,12 +788,12 @@ def build_broker_active_trades(
 def _fetch_orders_with_strategy_filter(
     broker_repository: BrokerRepository | None,
     statuses: tuple[str, ...],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Fetches broker orders for the given statuses and attaches normalized strategy_filter."""
     if broker_repository is None:
         return []
 
-    raw_orders: list[dict[str, Any]] = []
+    raw_orders: list[dict[str, object]] = []
     for status in statuses:
         raw_orders.extend(
             dict(record) for record in broker_repository.get_orders_by_status(status)
@@ -810,7 +809,7 @@ def _fetch_orders_with_strategy_filter(
 
 def build_broker_active_orders(
     broker_repository: BrokerRepository | None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Fetches active submitted and presubmitted orders from TWS broker database."""
     return _fetch_orders_with_strategy_filter(
         broker_repository, ("Submitted", "PreSubmitted")
@@ -819,6 +818,6 @@ def build_broker_active_orders(
 
 def build_broker_error_orders(
     broker_repository: BrokerRepository | None,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Fetches orders with error status from TWS broker database."""
     return _fetch_orders_with_strategy_filter(broker_repository, ("Error",))

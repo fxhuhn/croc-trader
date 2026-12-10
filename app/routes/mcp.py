@@ -2,8 +2,8 @@
 
 import logging
 import uuid
-from collections.abc import Callable
-from typing import Any, cast
+from collections.abc import Callable, Coroutine, Iterable, Mapping
+from typing import Protocol
 
 from flask import Blueprint, Response, current_app, jsonify, request
 from mcp.server.mcpserver.exceptions import (
@@ -23,25 +23,60 @@ logger = logging.getLogger(__name__)
 mcp_bp = Blueprint("mcp", __name__)
 
 type ApiResponse = Response | tuple[Response, int]
+type JsonDict = dict[str, object]
+type JsonRpcParams = dict[str, object]
+
+
+class _DumpableModel(Protocol):
+    """Protocol for MCP SDK response models supporting JSON dict serialization."""
+
+    def model_dump(self, **kwargs: object) -> JsonDict: ...
+
+
+class _MCPServerProtocol(Protocol):
+    """Protocol for the external MCP SDK server instance stored in Flask extensions."""
+
+    def list_tools(self) -> Coroutine[object, object, Iterable[_DumpableModel]]: ...
+
+    def call_tool(
+        self, name: str, arguments: Mapping[str, object]
+    ) -> Coroutine[object, object, _DumpableModel]: ...
+
+    def list_resources(
+        self,
+    ) -> Coroutine[object, object, Iterable[_DumpableModel]]: ...
+
+    def read_resource(
+        self, uri: str
+    ) -> Coroutine[object, object, Iterable[object]]: ...
+
+    def list_prompts(
+        self,
+    ) -> Coroutine[object, object, Iterable[_DumpableModel]]: ...
+
+    def get_prompt(
+        self, name: str, arguments: Mapping[str, object]
+    ) -> Coroutine[object, object, _DumpableModel]: ...
 
 
 def _jsonrpc_error(
-    request_id: Any, code: int, message: str, data: Any = None
-) -> dict[str, Any]:
+    request_id: object, code: int, message: str, data: object = None
+) -> JsonDict:
     """Formats a standard JSON-RPC 2.0 error object."""
-    error_payload: dict[str, Any] = {"code": code, "message": message}
+    error_payload: JsonDict = {"code": code, "message": message}
     if data is not None:
         error_payload["data"] = data
     return {"jsonrpc": "2.0", "id": request_id, "error": error_payload}
 
 
-def _jsonrpc_success(request_id: Any, result: Any) -> dict[str, Any]:
+def _jsonrpc_success(request_id: object, result: object) -> JsonDict:
     """Formats a standard JSON-RPC 2.0 success object."""
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
 
 
-def _handle_initialize(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_initialize(server: _MCPServerProtocol, params: JsonRpcParams) -> JsonDict:
     """Handles MCP initialize and discovery methods."""
+    del params
     return {
         "protocolVersion": "2024-11-05",
         "capabilities": {
@@ -57,57 +92,61 @@ def _handle_initialize(server: Any, params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _handle_ping(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_ping(server: _MCPServerProtocol, params: JsonRpcParams) -> JsonDict:
     """Handles MCP ping method."""
+    del server, params
     return {}
 
 
-def _handle_tools_list(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_tools_list(server: _MCPServerProtocol, params: JsonRpcParams) -> JsonDict:
     """Handles MCP tools/list method."""
+    del params
     tools = invoke_mcp_coroutine(server.list_tools())
-    return {
-        "tools": [
-            cast(dict[str, Any], tool.model_dump(mode="json", by_alias=True))
-            for tool in tools
-        ]
-    }
+    return {"tools": [tool.model_dump(mode="json", by_alias=True) for tool in tools]}
 
 
-def _handle_tools_call(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_tools_call(server: _MCPServerProtocol, params: JsonRpcParams) -> JsonDict:
     """Handles MCP tools/call method."""
     name = params.get("name")
-    if not name:
+    if not isinstance(name, str) or not name:
         raise ValueError("Missing 'name' in tool call parameters")
-    arguments = params.get("arguments", {})
+    raw_arguments = params.get("arguments", {})
+    arguments: Mapping[str, object] = (
+        raw_arguments if isinstance(raw_arguments, Mapping) else {}
+    )
     logger.debug("Executing MCP tool: %s | arguments: %s", name, arguments)
     result = invoke_mcp_coroutine(server.call_tool(name, arguments))
     logger.debug("MCP tool '%s' execution completed.", name)
-    return cast(dict[str, Any], result.model_dump(mode="json", by_alias=True))
+    return result.model_dump(mode="json", by_alias=True)
 
 
-def _handle_resources_list(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_resources_list(
+    server: _MCPServerProtocol, params: JsonRpcParams
+) -> JsonDict:
     """Handles MCP resources/list method."""
+    del params
     resources = invoke_mcp_coroutine(server.list_resources())
     return {
         "resources": [
-            cast(dict[str, Any], r.model_dump(mode="json", by_alias=True))
-            for r in resources
+            resource.model_dump(mode="json", by_alias=True) for resource in resources
         ]
     }
 
 
-def _handle_resources_read(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_resources_read(
+    server: _MCPServerProtocol, params: JsonRpcParams
+) -> JsonDict:
     """Handles MCP resources/read method."""
     uri = params.get("uri")
-    if not uri:
+    if not isinstance(uri, str) or not uri:
         raise ValueError("Missing 'uri' in resource read parameters")
     logger.debug("Reading MCP resource: %s", uri)
     contents = invoke_mcp_coroutine(server.read_resource(uri))
-    serialized_contents = []
+    serialized_contents: list[JsonDict] = []
     for item in contents:
         serialized_contents.append(
             {
-                "uri": str(uri),
+                "uri": uri,
                 "mimeType": (
                     getattr(item, "mime_type", "application/json") or "application/json"
                 ),
@@ -117,29 +156,30 @@ def _handle_resources_read(server: Any, params: dict[str, Any]) -> dict[str, Any
     return {"contents": serialized_contents}
 
 
-def _handle_prompts_list(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_prompts_list(server: _MCPServerProtocol, params: JsonRpcParams) -> JsonDict:
     """Handles MCP prompts/list method."""
+    del params
     prompts = invoke_mcp_coroutine(server.list_prompts())
     return {
-        "prompts": [
-            cast(dict[str, Any], p.model_dump(mode="json", by_alias=True))
-            for p in prompts
-        ]
+        "prompts": [prompt.model_dump(mode="json", by_alias=True) for prompt in prompts]
     }
 
 
-def _handle_prompts_get(server: Any, params: dict[str, Any]) -> dict[str, Any]:
+def _handle_prompts_get(server: _MCPServerProtocol, params: JsonRpcParams) -> JsonDict:
     """Handles MCP prompts/get method."""
     name = params.get("name")
-    if not name:
+    if not isinstance(name, str) or not name:
         raise ValueError("Missing 'name' in prompt parameters")
-    arguments = params.get("arguments", {})
+    raw_arguments = params.get("arguments", {})
+    arguments: Mapping[str, object] = (
+        raw_arguments if isinstance(raw_arguments, Mapping) else {}
+    )
     logger.debug("Retrieving MCP prompt: %s | arguments: %s", name, arguments)
     result = invoke_mcp_coroutine(server.get_prompt(name, arguments))
-    return cast(dict[str, Any], result.model_dump(mode="json", by_alias=True))
+    return result.model_dump(mode="json", by_alias=True)
 
 
-_MCP_HANDLERS: dict[str, Callable[[Any, dict[str, Any]], dict[str, Any]]] = {
+_MCP_HANDLERS: dict[str, Callable[[_MCPServerProtocol, JsonRpcParams], JsonDict]] = {
     "initialize": _handle_initialize,
     "server/discover": _handle_initialize,
     "ping": _handle_ping,
@@ -153,8 +193,11 @@ _MCP_HANDLERS: dict[str, Callable[[Any, dict[str, Any]], dict[str, Any]]] = {
 
 
 def _dispatch_method(
-    server: Any, method: str, params: dict[str, Any], request_id: Any
-) -> tuple[dict[str, Any], int]:
+    server: _MCPServerProtocol,
+    method: str,
+    params: JsonRpcParams,
+    request_id: object,
+) -> tuple[JsonDict, int]:
     """Dispatches a validated JSON-RPC method to its corresponding MCP handler."""
     handler = _MCP_HANDLERS.get(method)
     if not handler:
