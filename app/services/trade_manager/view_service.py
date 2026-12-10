@@ -1,8 +1,10 @@
 """Presentation and aggregation service preparing trade, portfolio, and broker data for UI views."""
 
+import bisect
 import logging
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, cast
 
@@ -134,6 +136,15 @@ DEFAULT_PORTFOLIO_EQUITY_BASE: float = 100000.0
 _ZERO_DECIMAL: Decimal = Decimal("0.00")
 
 
+@dataclass(frozen=True)
+class _TradeViewBatchCache:
+    """Preloaded batch market data eliminating N+1 SQLite queries in get_trades()."""
+
+    latest_prices: dict[str, float] | None = None
+    trading_dates_by_symbol: dict[str, list[str]] | None = None
+    bounce_bandit_histories: dict[str, pd.DataFrame] | None = None
+
+
 class TradeViewService:
     """Service to prepare trade data for UI views."""
 
@@ -205,17 +216,10 @@ class TradeViewService:
         symbol: str,
         entry_date: object | None,
         exit_date: object | None,
+        *,
+        trading_dates_by_symbol: dict[str, list[str]] | None = None,
     ) -> int:
-        """Calculates holding period using trading days.
-
-        Args:
-            symbol: The ticker symbol.
-            entry_date: Date of trade entry.
-            exit_date: Date of trade exit.
-
-        Returns:
-            int: Number of trading days held.
-        """
+        """Calculates holding period using trading days."""
         if not entry_date:
             return 0
 
@@ -224,6 +228,12 @@ class TradeViewService:
             end_date_string = str(exit_date).split(" ")[0]
         else:
             end_date_string = get_current_us_trading_date().strftime("%Y-%m-%d")
+
+        if trading_dates_by_symbol is not None and symbol in trading_dates_by_symbol:
+            dates = trading_dates_by_symbol[symbol]
+            left_index = bisect.bisect_left(dates, start_date_string)
+            right_index = bisect.bisect_right(dates, end_date_string)
+            return max(0, right_index - left_index)
 
         return self.market_repository.get_trading_days_count(
             symbol, start_date_string, end_date_string
@@ -306,7 +316,11 @@ class TradeViewService:
         return realized_pnl, pnl_percentage
 
     def _enrich_bounce_bandit_context(
-        self, trade: dict[str, object], context_dict: dict[str, object]
+        self,
+        trade: dict[str, object],
+        context_dict: dict[str, object],
+        *,
+        bounce_bandit_histories: dict[str, pd.DataFrame] | None = None,
     ) -> None:
         """Enriches context for BounceBandit trades with dynamic indicators if missing."""
         if not self.is_strategy_match(trade, Strategies.BounceBandit):
@@ -324,9 +338,16 @@ class TradeViewService:
         trade_entry = trade.get("entry_date") or trade.get("created_at")
         start_date = _resolve_lookback_start_date(trade_entry, lookback_days=60)
 
-        history_dataframe = self.market_repository.get_symbol_history_raw(
-            symbol, start_date=start_date
-        )
+        if bounce_bandit_histories is not None and symbol in bounce_bandit_histories:
+            symbol_history = bounce_bandit_histories[symbol]
+            start_timestamp = pd.Timestamp(start_date)
+            history_dataframe = symbol_history[
+                symbol_history["date"] >= start_timestamp
+            ]
+        else:
+            history_dataframe = self.market_repository.get_symbol_history_raw(
+                symbol, start_date=start_date
+            )
         if (
             not history_dataframe.empty
             and len(history_dataframe) >= MIN_HISTORY_FOR_BOUNCE_BANDIT_DAILY_UPDATE
@@ -337,7 +358,12 @@ class TradeViewService:
             if updates:
                 context_dict.update(updates)
 
-    def _extract_trade_prices(self, trade: dict[str, object]) -> dict[str, float]:
+    def _extract_trade_prices(
+        self,
+        trade: dict[str, object],
+        *,
+        latest_prices: dict[str, float] | None = None,
+    ) -> dict[str, float]:
         """Extracts and resolves entry, current, size, and exit prices for a trade."""
         entry_price = float(str(trade.get("entry_price") or 0.0))
         raw_current = float(str(trade.get("current_price") or 0.0))
@@ -345,6 +371,7 @@ class TradeViewService:
             str(trade.get("symbol", "")),
             trade.get("status"),
             raw_current,
+            latest_prices=latest_prices,
         )
         initial_size = float(str(trade.get("initial_size") or 0.0))
         current_size = float(str(trade.get("current_size") or 0.0))
@@ -420,11 +447,17 @@ class TradeViewService:
             "progress": 0.0,
         }
 
-    def prepare_trade_view(self, trade: dict[str, object]) -> TradeViewData:
+    def prepare_trade_view(
+        self,
+        trade: dict[str, object],
+        *,
+        batch_cache: _TradeViewBatchCache | None = None,
+    ) -> TradeViewData:
         """Transforms a raw trade dict into a strictly typed TradeViewData.
 
         Args:
             trade: Raw trade record from database.
+            batch_cache: Optional preloaded batch market data to avoid N+1 queries.
 
         Returns:
             TradeViewData: Populated data object for UI representation.
@@ -433,9 +466,23 @@ class TradeViewService:
         if "indices" not in context_dict and "bucket" in context_dict:
             context_dict["indices"] = context_dict["bucket"]
 
-        self._enrich_bounce_bandit_context(trade, context_dict)
-        display_entry, display_exit, days_held = self._extract_dates_and_holding(trade)
-        prices = self._extract_trade_prices(trade)
+        self._enrich_bounce_bandit_context(
+            trade,
+            context_dict,
+            bounce_bandit_histories=(
+                batch_cache.bounce_bandit_histories if batch_cache else None
+            ),
+        )
+        display_entry, display_exit, days_held = self._extract_dates_and_holding(
+            trade,
+            trading_dates_by_symbol=(
+                batch_cache.trading_dates_by_symbol if batch_cache else None
+            ),
+        )
+        prices = self._extract_trade_prices(
+            trade,
+            latest_prices=batch_cache.latest_prices if batch_cache else None,
+        )
         pnl_data = self._compute_view_pnl_data(trade, context_dict, prices)
 
         return self._build_view_data(
@@ -451,7 +498,10 @@ class TradeViewService:
         )
 
     def _extract_dates_and_holding(
-        self, trade: dict[str, object]
+        self,
+        trade: dict[str, object],
+        *,
+        trading_dates_by_symbol: dict[str, list[str]] | None = None,
     ) -> tuple[str, str, int]:
         """Extracts display entry/exit dates and trading days holding period."""
         entry_date = trade.get("entry_date")
@@ -459,15 +509,25 @@ class TradeViewService:
         display_entry = str(entry_date).split(" ")[0] if entry_date else "-"
         display_exit = str(exit_date).split(" ")[0] if exit_date else "-"
         days_held = self._calculate_days_held(
-            str(trade.get("symbol", "")), entry_date, exit_date
+            str(trade.get("symbol", "")),
+            entry_date,
+            exit_date,
+            trading_dates_by_symbol=trading_dates_by_symbol,
         )
         return display_entry, display_exit, days_held
 
     def _resolve_current_price(
-        self, symbol: str, status: object, current_price: float
+        self,
+        symbol: str,
+        status: object,
+        current_price: float,
+        *,
+        latest_prices: dict[str, float] | None = None,
     ) -> float:
         """Resolves the current price of an active trade if set to 0.0."""
         if status == TradeStatus.ACTIVE and current_price == 0.0:
+            if latest_prices is not None:
+                return latest_prices.get(symbol, current_price)
             latest_price = self.market_repository.get_latest_price(symbol)
             if latest_price:
                 return latest_price
@@ -607,6 +667,116 @@ class TradeViewService:
 
                 trade["sparkline"] = self.generate_sparkline(dates, prices, is_positive)
 
+    def _preload_batch_cache(
+        self, trades: Sequence[dict[str, object]]
+    ) -> _TradeViewBatchCache:
+        """Preloads market data in batch queries to eliminate N+1 SQLite lookups."""
+        if not trades:
+            return _TradeViewBatchCache()
+
+        trading_dates_by_symbol = self._preload_trading_dates(trades)
+        latest_prices = self._preload_latest_prices(trades)
+        bounce_bandit_histories = self._preload_bounce_bandit_histories(trades)
+        return _TradeViewBatchCache(
+            latest_prices=latest_prices,
+            trading_dates_by_symbol=trading_dates_by_symbol,
+            bounce_bandit_histories=bounce_bandit_histories,
+        )
+
+    def _preload_trading_dates(
+        self, trades: Sequence[dict[str, object]]
+    ) -> dict[str, list[str]] | None:
+        """Batch-loads sorted 1D trading dates for all trades having an entry_date."""
+        symbols: list[str] = []
+        min_start: str | None = None
+        max_end: str | None = None
+        today_str = get_current_us_trading_date().strftime("%Y-%m-%d")
+
+        for trade in trades:
+            entry_date = trade.get("entry_date")
+            symbol = str(trade.get("symbol", ""))
+            if not entry_date or not symbol:
+                continue
+            symbols.append(symbol)
+            start_str = str(entry_date).split(" ")[0]
+            exit_date = trade.get("exit_date")
+            end_str = str(exit_date).split(" ")[0] if exit_date else today_str
+            if min_start is None or start_str < min_start:
+                min_start = start_str
+            if max_end is None or end_str > max_end:
+                max_end = end_str
+
+        if not symbols or min_start is None or max_end is None:
+            return None
+
+        raw_batch = self.market_repository.get_trading_dates_batch(
+            symbols, start_date=min_start, end_date=max_end
+        )
+        return raw_batch if isinstance(raw_batch, dict) else None
+
+    def _preload_latest_prices(
+        self, trades: Sequence[dict[str, object]]
+    ) -> dict[str, float] | None:
+        """Batch-loads latest close prices for ACTIVE trades missing current_price."""
+        zero_price_symbols = [
+            str(trade.get("symbol", ""))
+            for trade in trades
+            if trade.get("status") == TradeStatus.ACTIVE
+            and float(str(trade.get("current_price") or 0.0)) == 0.0
+            and trade.get("symbol")
+        ]
+        if not zero_price_symbols:
+            return None
+        raw_prices = self.market_repository.get_latest_prices_batch(zero_price_symbols)
+        return raw_prices if isinstance(raw_prices, dict) else None
+
+    def _preload_bounce_bandit_histories(
+        self, trades: Sequence[dict[str, object]]
+    ) -> dict[str, pd.DataFrame] | None:
+        """Batch-loads 1D histories for BounceBandit trades missing dynamic indicators."""
+        symbols: list[str] = []
+        min_lookback_start: str | None = None
+
+        for trade in trades:
+            if not self.is_strategy_match(trade, Strategies.BounceBandit):
+                continue
+            context_dict = self._parse_context(trade)
+            if (
+                context_dict.get("sma_8") is not None
+                and context_dict.get("target") is not None
+            ):
+                continue
+            symbol = str(trade.get("symbol", ""))
+            if not symbol:
+                continue
+            symbols.append(symbol)
+            start_date = _resolve_lookback_start_date(
+                trade.get("entry_date") or trade.get("created_at"), lookback_days=60
+            )
+            if min_lookback_start is None or start_date < min_lookback_start:
+                min_lookback_start = start_date
+
+        if not symbols or min_lookback_start is None:
+            return None
+
+        unique_symbols = list(dict.fromkeys(symbols))
+        batch_df = self.market_repository.get_batch_history_raw(
+            unique_symbols, start_date=min_lookback_start
+        )
+        if not isinstance(batch_df, pd.DataFrame):
+            return None
+        if batch_df.empty or "symbol" not in batch_df.columns:
+            return {sym: pd.DataFrame() for sym in unique_symbols}
+
+        histories: dict[str, pd.DataFrame] = {
+            sym: pd.DataFrame() for sym in unique_symbols
+        }
+        for sym, group_df in batch_df.groupby("symbol", sort=False):
+            histories[str(sym)] = group_df.drop(columns=["symbol"]).reset_index(
+                drop=True
+            )
+        return histories
+
     def get_trades(
         self,
         strategies: Sequence[str] | str | None = None,
@@ -621,25 +791,23 @@ class TradeViewService:
             status: Trade status to fetch (default: ACTIVE).
             exclude_exit_reasons: List of ExitReasons to exclude (e.g. ['EXPIRED']).
         """
-
         raw_trades = self.trade_repository.get_by_status([status])
-        view_models = []
+        filtered_trades: list[dict[str, object]] = []
 
         for trade in raw_trades:
-            # Strategy Filter
-            if strategies:
-                if not self.is_strategy_match(trade, strategies):
-                    continue
-
-            # Exit Reason Exclusion Filter
+            if strategies and not self.is_strategy_match(trade, strategies):
+                continue
             if exclude_exit_reasons:
                 trade_exit_reason = trade.get("exit_reason")
                 if trade_exit_reason and trade_exit_reason in exclude_exit_reasons:
                     continue
+            filtered_trades.append(trade)
 
-            view_models.append(self.prepare_trade_view(trade))
-
-        return view_models
+        batch_cache = self._preload_batch_cache(filtered_trades)
+        return [
+            self.prepare_trade_view(trade, batch_cache=batch_cache)
+            for trade in filtered_trades
+        ]
 
     def _calculate_open_pnl_5d_change(
         self,

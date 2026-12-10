@@ -277,6 +277,39 @@ class MarketRepository(BaseRepository):
         )
         return int(raw_count) if raw_count is not None else 0
 
+    def get_trading_dates_batch(
+        self,
+        symbols: Sequence[str],
+        start_date: str = "2020-01-01",
+        end_date: str | None = None,
+    ) -> dict[str, list[str]]:
+        """Loads sorted distinct 1D trading dates per symbol in a single batch query.
+
+        Enables O(log D) in-memory holding-day counting without N+1 SQLite roundtrips.
+        """
+        unique_symbols = list(dict.fromkeys(sym for sym in symbols if sym))
+        if not unique_symbols:
+            return {}
+        if end_date is None:
+            end_date = get_current_us_trading_date().strftime("%Y-%m-%d")
+        start_date_string = str(start_date).split(" ")[0]
+        end_date_string = str(end_date).split(" ")[0]
+        sql_query = build_in_clause_sql(
+            "SELECT DISTINCT symbol, date FROM market_prices "
+            "WHERE symbol IN ({in_placeholders}) AND date >= ? AND date <= ? "
+            "AND timeframe = '1D' ORDER BY symbol ASC, date ASC",
+            len(unique_symbols),
+        )
+        rows = self.fetch_all(
+            sql_query, (*unique_symbols, start_date_string, end_date_string)
+        )
+        dates_by_symbol: dict[str, list[str]] = {sym: [] for sym in unique_symbols}
+        for row in rows:
+            sym = str(row["symbol"])
+            if sym in dates_by_symbol and row["date"] is not None:
+                dates_by_symbol[sym].append(str(row["date"]).split(" ")[0])
+        return dates_by_symbol
+
     # --- Helper for Validation ---
 
     def get_ohlcv(self, symbol: str, date: str) -> dict[str, object] | None:
