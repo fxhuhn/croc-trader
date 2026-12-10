@@ -1,6 +1,7 @@
 import logging
 import warnings
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import TypedDict
 
 from ...const import STRATEGY_ALIASES, Strategies, TradeStatus
 from ...database.repositories.signal import SignalRepository
@@ -8,6 +9,22 @@ from ...tools.formatting import format_iso_date, parse_signal_context
 from ...tools.indicators import extract_safe_float
 
 logger = logging.getLogger(__name__)
+
+type CandidateRecord = dict[str, object]
+type ContextMap = dict[str, object]
+
+
+class TurnoverCandidateRow(TypedDict):
+    """Aggregated Turnover Timing candidate view row."""
+
+    symbol: str
+    display_date: str
+    entry_0_5: float | None
+    entry_1_0: float | None
+    close: float
+    atr: float
+    dollar_volume: float
+    index: str
 
 
 MAX_NDX_MOMENTUM_LEADERS: int = 6
@@ -55,7 +72,7 @@ def _is_croc_strategy(
     )
 
 
-def _extract_display_date(context: dict[str, Any], symbol: object = "") -> str:
+def _extract_display_date(context: Mapping[str, object], symbol: object = "") -> str:
     """Extracts and formats display date from context or logs warning if missing."""
     date_value = context.get("date") or context.get("setup_date")
     if date_value:
@@ -72,43 +89,43 @@ def _resolve_position_status(status_val: object) -> str:
 
 
 def _enrich_candidate_row(
-    row: dict[str, Any], context: dict[str, Any]
-) -> dict[str, Any]:
+    row: Mapping[str, object], context: ContextMap
+) -> CandidateRecord:
     """Enriches raw candidate dictionary with parsed context, status, and display date."""
-    candidate = dict(row)
+    candidate: CandidateRecord = dict(row)
     candidate["context"] = context
     candidate["position_status"] = _resolve_position_status(candidate.get("status", ""))
     candidate["display_date"] = _extract_display_date(context, candidate.get("symbol"))
     return candidate
 
 
+def _extract_context_score(candidate: Mapping[str, object], key: str) -> float:
+    """Extracts a numeric score from a candidate's context mapping."""
+    context = candidate.get("context")
+    if isinstance(context, Mapping):
+        return extract_safe_float(context.get(key))
+    return extract_safe_float(None)
+
+
 def _sort_candidates_by_score(
-    candidates: list[dict[str, Any]], strategy_value: str
-) -> list[dict[str, Any]]:
+    candidates: list[CandidateRecord], strategy_value: str
+) -> list[CandidateRecord]:
     """Sorts candidates by momentum_score (NDXMomentum) or setup_score (DipBuyer)."""
     if strategy_value == Strategies.NDXMomentum:
         candidates.sort(
-            key=lambda x: extract_safe_float(
-                x["context"].get("momentum_score")
-                if isinstance(x.get("context"), dict)
-                else None
-            ),
+            key=lambda item: _extract_context_score(item, "momentum_score"),
             reverse=True,
         )
     elif strategy_value in (Strategies.DipBuyer, Strategies.WoundedBullSprint):
         candidates.sort(
-            key=lambda x: extract_safe_float(
-                x["context"].get("setup_score")
-                if isinstance(x.get("context"), dict)
-                else None
-            ),
+            key=lambda item: _extract_context_score(item, "setup_score"),
             reverse=True,
         )
     return candidates
 
 
 def _update_turnover_metrics_from_context(
-    candidate_dict: dict[str, Any], context: dict[str, Any]
+    candidate_dict: TurnoverCandidateRow, context: Mapping[str, object]
 ) -> None:
     """Updates common numeric metrics, display date, and harmonized index from context."""
     if context.get("setup_close"):
@@ -128,7 +145,7 @@ def _update_turnover_metrics_from_context(
 
 
 def _apply_turnover_variant_entry(
-    candidate_dict: dict[str, Any], strategy_name: object, entry_price: float
+    candidate_dict: TurnoverCandidateRow, strategy_name: object, entry_price: float
 ) -> None:
     """Updates candidate entry price based on 0.5 or 1.0 strategy variant."""
     if strategy_name == Strategies.TurnOverTiming_05:
@@ -147,7 +164,7 @@ class ScreenerViewService:
     def __init__(self, signal_repository: SignalRepository) -> None:
         self.signal_repository = signal_repository
 
-    def _parse_context(self, raw_signal_context: object) -> dict[str, Any]:
+    def _parse_context(self, raw_signal_context: object) -> ContextMap:
         """Safely parses signal context from JSON string or returns dictionary."""
         try:
             return parse_signal_context(raw_signal_context, raise_on_error=True)
@@ -162,7 +179,7 @@ class ScreenerViewService:
 
     def get_candidates(
         self, strategy: str | Strategies | list[str], limit: int = 100
-    ) -> list[dict[str, Any]]:
+    ) -> list[CandidateRecord]:
         """Fetches and prepares trade candidates for a given strategy.
 
         Args:
@@ -170,7 +187,7 @@ class ScreenerViewService:
             limit: Maximum number of candidates to return.
 
         Returns:
-            list[dict[str, Any]]: List of processed candidate dictionaries.
+            list[CandidateRecord]: List of processed candidate dictionaries.
         """
         resolved_strategy, strategy_value = _resolve_canonical_strategy(strategy)
 
@@ -188,7 +205,7 @@ class ScreenerViewService:
 
         return _sort_candidates_by_score(processed_results, strategy_value)
 
-    def _fetch_croc_candidates(self, limit: int) -> list[dict[str, Any]]:
+    def _fetch_croc_candidates(self, limit: int) -> list[CandidateRecord]:
         """Fetches unique trade candidates for Croc strategies.
 
         .. deprecated::
@@ -204,7 +221,7 @@ class ScreenerViewService:
             str(Strategies.SplitTarget),
             "Croc_",  # Legacy
         ]
-        all_results: list[dict[str, Any]] = []
+        all_results: list[CandidateRecord] = []
         seen_ids: set[str | int] = set()
 
         for strategy_name in strategies_to_fetch:
@@ -220,19 +237,14 @@ class ScreenerViewService:
 
     def _filter_new_candidates(
         self,
-        candidates: list[dict[str, Any]],
+        candidates: Sequence[Mapping[str, object]],
         seen_ids: set[str | int],
-        destination: list[dict[str, Any]],
+        destination: list[CandidateRecord],
     ) -> None:
         """Filters out duplicate candidates based on their unique ID.
 
         .. deprecated::
             '_filter_new_candidates' is deprecated and scheduled for future removal.
-
-        Args:
-            candidates: List of candidate dictionary records.
-            seen_ids: Set of IDs that have already been collected.
-            destination: Target list to append unique candidates to.
         """
         warnings.warn(
             "'_filter_new_candidates' is deprecated and scheduled for future removal.",
@@ -246,42 +258,31 @@ class ScreenerViewService:
                 and isinstance(cand_id, str | int)
                 and cand_id not in seen_ids
             ):
-                destination.append(candidate)
+                destination.append(dict(candidate))
                 seen_ids.add(cand_id)
 
     def _fetch_standard_candidates(
         self, strategy: str | Strategies | list[str], strategy_value: str, limit: int
-    ) -> list[dict[str, Any]]:
-        """Fetches candidates for standard non-Croc strategies.
-
-        Args:
-            strategy: The strategy identifier or list of strategies.
-            strategy_value: String representation of the strategy.
-            limit: Maximum candidates to fetch.
-
-        Returns:
-            list[dict[str, Any]]: Raw database candidate records.
-        """
+    ) -> list[CandidateRecord]:
+        """Fetches candidates for standard non-Croc strategies."""
         if strategy_value == str(Strategies.NDXMomentum):
             return self._fetch_ndx_momentum_candidates(limit)
         if isinstance(strategy, list):
-            # Using the newly updated repository method that supports lists
-            return self.signal_repository.get_trade_candidates(
-                strategy, limit=limit, statuses=[TradeStatus.CREATED]
+            return [
+                dict(row)
+                for row in self.signal_repository.get_trade_candidates(
+                    strategy, limit=limit, statuses=[TradeStatus.CREATED]
+                )
+            ]
+        return [
+            dict(row)
+            for row in self.signal_repository.get_trade_candidates(
+                strategy_value, limit=limit, statuses=[TradeStatus.CREATED]
             )
-        return self.signal_repository.get_trade_candidates(
-            strategy_value, limit=limit, statuses=[TradeStatus.CREATED]
-        )
+        ]
 
-    def _fetch_ndx_momentum_candidates(self, limit: int) -> list[dict[str, Any]]:
-        """Fetches and deduplicates NDX Momentum candidates to unique symbols.
-
-        If a complete set of CREATED signals (>= 5) exists for the monthly rebalance,
-        these define the authoritative Top 5 for the new month. Symbols already held
-        in the active portfolio are marked as HOLD, while newly entering symbols are
-        marked as NEW.
-        If fewer than 5 CREATED signals exist, remaining ACTIVE positions are included.
-        """
+    def _fetch_ndx_momentum_candidates(self, limit: int) -> list[CandidateRecord]:
+        """Fetches and deduplicates NDX Momentum candidates to unique symbols."""
         rows = self.signal_repository.get_trade_candidates(
             str(Strategies.NDXMomentum),
             limit=limit,
@@ -300,16 +301,16 @@ class ScreenerViewService:
         )
 
     def _group_momentum_rows(
-        self, rows: list[dict[str, Any]]
+        self, rows: Sequence[Mapping[str, object]]
     ) -> tuple[
-        dict[str, dict[str, Any]],
-        dict[str, dict[str, Any]],
+        dict[str, CandidateRecord],
+        dict[str, CandidateRecord],
         list[str],
         list[str],
     ]:
         """Groups candidate rows into CREATED and ACTIVE symbol mappings."""
-        created_map: dict[str, dict[str, Any]] = {}
-        active_map: dict[str, dict[str, Any]] = {}
+        created_map: dict[str, CandidateRecord] = {}
+        active_map: dict[str, CandidateRecord] = {}
         created_order: list[str] = []
         active_order: list[str] = []
 
@@ -336,14 +337,14 @@ class ScreenerViewService:
 
     def _build_ndx_candidates(
         self,
-        created_map: dict[str, dict[str, Any]],
-        active_map: dict[str, dict[str, Any]],
+        created_map: dict[str, CandidateRecord],
+        active_map: dict[str, CandidateRecord],
         created_order: list[str],
         active_order: list[str],
         limit: int,
-    ) -> list[dict[str, Any]]:
+    ) -> list[CandidateRecord]:
         """Builds deduplicated Top 5 candidates, prioritizing CREATED rebalance signals."""
-        results: list[dict[str, Any]] = []
+        results: list[CandidateRecord] = []
 
         for symbol in created_order:
             candidate = dict(created_map[symbol])
@@ -363,29 +364,21 @@ class ScreenerViewService:
 
         return results[:limit]
 
-    def get_turnover_candidates(self, limit: int = 200) -> list[dict[str, Any]]:
+    def get_turnover_candidates(self, limit: int = 200) -> list[TurnoverCandidateRow]:
         """Fetches and aggregates Turnover Timing candidates.
 
         Aggregates multiple signal variations (e.g., 0.5 vs 1.0) for the same symbol.
         Uses the 20-day Average Dollar Volume (Turnover SMA 20) for ranking.
-
-        Args:
-            limit: Maximum number of candidates to fetch.
-
-        Returns:
-            list[dict[str, Any]]: List of aggregated candidate dictionaries.
         """
-        # Fetch raw candidates using the base strategy name to catch variants
         results = self.signal_repository.get_trade_candidates(
             str(Strategies.TurnOverTiming), limit=limit, statuses=[TradeStatus.CREATED]
         )
 
-        aggregated_results: dict[str, dict[str, Any]] = {}
+        aggregated_results: dict[str, TurnoverCandidateRow] = {}
 
         for row in results:
             symbol = str(row["symbol"])
 
-            # Initialize aggregation bucket if needed
             if symbol not in aggregated_results:
                 aggregated_results[symbol] = {
                     "symbol": symbol,
@@ -400,15 +393,14 @@ class ScreenerViewService:
 
             self._aggregate_turnover_row(aggregated_results[symbol], row)
 
-        # Sort by Dollar Volume (Turnover SMA 20) descending
         return sorted(
             aggregated_results.values(),
-            key=lambda x: float(str(x.get("dollar_volume") or 0.0)),
+            key=lambda x: x["dollar_volume"],
             reverse=True,
         )
 
     def _aggregate_turnover_row(
-        self, candidate_dict: dict[str, Any], row: dict[str, Any]
+        self, candidate_dict: TurnoverCandidateRow, row: Mapping[str, object]
     ) -> None:
         """Aggregates metrics and pricing from a single candidate row.
 
