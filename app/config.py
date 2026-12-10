@@ -481,11 +481,13 @@ class ConfigManager:
                     return [dataclass_to_dict(v) for v in obj]
                 if isinstance(obj, dict):
                     return {k: dataclass_to_dict(v) for k, v in obj.items()}
+                if isinstance(obj, Decimal):
+                    return str(obj)
                 return obj
 
             try:
                 with open(CONFIG_FILE, "w") as config_file:
-                    yaml.dump(
+                    yaml.safe_dump(
                         dataclass_to_dict(default_config), config_file, sort_keys=False
                     )
             except Exception as error:

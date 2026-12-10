@@ -90,3 +90,28 @@ def test_base_trade_strategy_preserves_decimal_in_transitions_and_budget() -> No
     budget = strategy._get_strategy_budget(trade, Decimal("1234.56"))
     assert isinstance(budget, Decimal)
     assert budget == Decimal("1234.56")
+
+
+def test_config_manager_default_yaml_roundtrip_is_safe_loadable(
+    tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: generated default settings.yaml must not contain !!python/object tags."""
+    from pathlib import Path
+
+    import app.config as config_module
+
+    temp_config = Path(str(tmp_path)) / "settings.yaml"
+    monkeypatch.setattr(config_module, "CONFIG_FILE", temp_config)
+
+    # First instantiation creates default settings.yaml
+    first = config_module.ConfigManager()
+    assert temp_config.exists()
+    raw_yaml = temp_config.read_text(encoding="utf-8")
+    assert "!!python/object" not in raw_yaml
+
+    # Second instantiation reloads it via yaml.safe_load without ConstructorError
+    second = config_module.ConfigManager()
+    assert second.app.portfolio.get_budget(
+        "dip_buyer"
+    ) == first.app.portfolio.get_budget("dip_buyer")
+    assert second.app.portfolio.get_budget("dip_buyer") == Decimal("2500")
