@@ -340,10 +340,13 @@ class TradeViewService:
 
         if bounce_bandit_histories is not None and symbol in bounce_bandit_histories:
             symbol_history = bounce_bandit_histories[symbol]
-            start_timestamp = pd.Timestamp(start_date)
-            history_dataframe = symbol_history[
-                symbol_history["date"] >= start_timestamp
-            ]
+            if symbol_history.empty or "date" not in symbol_history.columns:
+                history_dataframe = pd.DataFrame()
+            else:
+                start_timestamp = pd.Timestamp(start_date)
+                history_dataframe = symbol_history[
+                    symbol_history["date"] >= start_timestamp
+                ]
         else:
             history_dataframe = self.market_repository.get_symbol_history_raw(
                 symbol, start_date=start_date

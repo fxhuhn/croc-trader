@@ -12,6 +12,8 @@ from .models import (
     PositionRealityCheck,
     RealityCheckSummary,
     RecordMapping,
+    coerce_int,
+    quantize_money,
     to_decimal,
 )
 
@@ -28,18 +30,6 @@ ACCOUNT_MARKET_DATA_CATEGORIES: frozenset[str] = frozenset({"MARKET_DATA"})
 ACCOUNT_CREDIT_INTEREST_CATEGORIES: frozenset[str] = frozenset(
     {"INTEREST_CREDIT", "SYEP_INCOME", "WITHHOLDING_TAX"}
 )
-
-
-def _coerce_int(value: object, default: int = 0) -> int:
-    """Safely converts an arbitrary scalar object to int."""
-    if value is None or isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    try:
-        return int(float(str(value)))
-    except (ValueError, TypeError):
-        return default
 
 
 def compute_reality_check_summary(
@@ -79,13 +69,13 @@ def compute_reality_check_summary(
         matched_count=matched_count,
         open_matched_count=open_count,
         closed_matched_count=closed_count,
-        net_pnl_bt=net_pnl_backtest.quantize(Decimal("0.01")),
-        net_pnl_broker=net_pnl_broker.quantize(Decimal("0.01")),
-        total_commissions=total_commissions.quantize(Decimal("0.01")),
-        avg_entry_slippage=average_entry.quantize(Decimal("0.01")),
-        avg_exit_slippage=average_exit.quantize(Decimal("0.01")),
-        pnl_delta=pnl_delta.quantize(Decimal("0.01")),
-        total_secondary_pnl=total_secondary_pnl.quantize(Decimal("0.01")),
+        net_pnl_bt=quantize_money(net_pnl_backtest),
+        net_pnl_broker=quantize_money(net_pnl_broker),
+        total_commissions=quantize_money(total_commissions),
+        avg_entry_slippage=quantize_money(average_entry),
+        avg_exit_slippage=quantize_money(average_exit),
+        pnl_delta=quantize_money(pnl_delta),
+        total_secondary_pnl=quantize_money(total_secondary_pnl),
     )
 
 
@@ -115,7 +105,7 @@ def _aggregate_ledger_rows(
     for row in rows:
         category = str(row.get("category", "")).upper()
         is_trade_level = bool(row.get("is_trade_level", 0))
-        count = _coerce_int(row.get("item_count", 0))
+        count = coerce_int(row.get("item_count", 0))
         amount = to_decimal(row.get("total_amount", 0.0))
 
         if is_trade_level:
@@ -154,7 +144,7 @@ def _build_trade_cost_items(
                 category="COMMISSIONS",
                 label="Kommissionen & Fees",
                 count=commissions_count,
-                amount=commissions_amount.quantize(Decimal("0.01")),
+                amount=quantize_money(commissions_amount),
                 currency=commissions_currency,
             )
         )
@@ -164,14 +154,14 @@ def _build_trade_cost_items(
                 category="DIVIDENDS",
                 label="Netto-Dividenden",
                 count=totals.trade_div_count,
-                amount=totals.trade_div_amount.quantize(Decimal("0.01")),
+                amount=quantize_money(totals.trade_div_amount),
                 currency="€",
             ),
             CashLedgerCategorySummary(
                 category="BORROW_FEES",
                 label="Leihgebühren (Short)",
                 count=totals.trade_borrow_count,
-                amount=totals.trade_borrow_amount.quantize(Decimal("0.01")),
+                amount=quantize_money(totals.trade_borrow_amount),
                 currency="€",
             ),
         ]
@@ -188,21 +178,21 @@ def _build_account_cost_items(
             category="MARGIN_INTEREST",
             label="Margin-Sollzinsen",
             count=totals.account_margin_count,
-            amount=totals.account_margin_amount.quantize(Decimal("0.01")),
+            amount=quantize_money(totals.account_margin_amount),
             currency="€",
         ),
         CashLedgerCategorySummary(
             category="MARKET_DATA",
             label="Marktdaten & Abos",
             count=totals.account_market_data_count,
-            amount=totals.account_market_data_amount.quantize(Decimal("0.01")),
+            amount=quantize_money(totals.account_market_data_amount),
             currency="€",
         ),
         CashLedgerCategorySummary(
             category="CREDIT_INTEREST",
             label="Guthabenzins & SYEP",
             count=totals.account_credit_count,
-            amount=totals.account_credit_amount.quantize(Decimal("0.01")),
+            amount=quantize_money(totals.account_credit_amount),
             currency="€",
         ),
     ]
@@ -234,18 +224,18 @@ def compute_broker_cost_breakdown(
 
     trade_secondary = totals.trade_div_amount + totals.trade_borrow_amount
     total_trade_amount = (
-        (resolved_comm_amount + trade_secondary).quantize(Decimal("0.01"))
+        quantize_money(resolved_comm_amount + trade_secondary)
         if resolved_comm_currency == "€"
-        else trade_secondary.quantize(Decimal("0.01"))
+        else quantize_money(trade_secondary)
     )
-    total_account_amount = (
+    total_account_amount = quantize_money(
         totals.account_margin_amount
         + totals.account_market_data_amount
         + totals.account_credit_amount
-    ).quantize(Decimal("0.01"))
-    total_secondary = (trade_secondary + total_account_amount).quantize(Decimal("0.01"))
+    )
+    total_secondary = quantize_money(trade_secondary + total_account_amount)
     total_all_in = (
-        (total_secondary + resolved_comm_amount).quantize(Decimal("0.01"))
+        quantize_money(total_secondary + resolved_comm_amount)
         if resolved_comm_currency == "€"
         else total_secondary
     )
@@ -282,17 +272,15 @@ def compute_dual_equity_curve(
     for record in chronological:
         cumulative_backtest += record.net_pnl_bt
         cumulative_broker += record.net_pnl_broker
-        delta = (cumulative_broker - cumulative_backtest).quantize(Decimal("0.01"))
+        delta = quantize_money(cumulative_broker - cumulative_backtest)
 
         points.append(
             EquityPoint(
                 date=record.date,
                 trade_id=record.trade_id,
                 symbol=record.symbol,
-                cumulative_pnl_bt=float(cumulative_backtest.quantize(Decimal("0.01"))),
-                cumulative_pnl_broker=float(
-                    cumulative_broker.quantize(Decimal("0.01"))
-                ),
+                cumulative_pnl_bt=float(quantize_money(cumulative_backtest)),
+                cumulative_pnl_broker=float(quantize_money(cumulative_broker)),
                 pnl_delta=float(delta),
             )
         )

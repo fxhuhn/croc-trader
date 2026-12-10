@@ -153,3 +153,28 @@ def test_get_trading_dates_batch_handles_empty_and_matches_single_count(
     assert len(batch["SYM00"]) == market_repo.get_trading_days_count(
         "SYM00", "2025-01-01", "2025-03-01"
     )
+
+
+def test_get_trades_bounce_bandit_missing_symbol_does_not_raise_key_error(
+    tmp_path: Path,
+) -> None:
+    """Regression: BounceBandit trade with no stocks.db rows must not raise KeyError('date')."""
+    trade_repo, market_repo, _ = _seed_view_service_databases(tmp_path)
+    with trade_repo.session.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO trades (
+                symbol, strategy, status, initial_size, current_size,
+                entry_price, entry_date, current_price, current_stop_loss,
+                current_target, realized_pnl, signal_context
+            )
+            VALUES ('UNKNOWN_SYM', 'bounce_bandit', 'ACTIVE', 5, 5, 100.0, '2025-05-01', 100.0, 95.0, 110.0, 0.0, '{"date": "2025-05-01"}')
+            """
+        )
+
+    service = TradeViewService(trade_repo, market_repo)
+    active_views = service.get_trades(status=TradeStatus.ACTIVE)
+    unknown_view = next(
+        view for view in active_views if view["symbol"] == "UNKNOWN_SYM"
+    )
+    assert unknown_view["symbol"] == "UNKNOWN_SYM"

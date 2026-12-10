@@ -147,6 +147,35 @@ class EquityPoint:
     pnl_delta: float
 
 
+def quantize_money(amount: Decimal) -> Decimal:
+    """Quantizes a Decimal monetary value to 2 decimal places using explicit ROUND_HALF_UP."""
+    return amount.quantize(DEFAULT_MONEY_QUANTUM, rounding=ROUND_HALF_UP)
+
+
+def coerce_float(value: object, default: float = 0.0) -> float:
+    """Safely converts an arbitrary scalar object to float."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int | float):
+        return float(value)
+    try:
+        return float(str(value))
+    except (ValueError, TypeError):
+        return default
+
+
+def coerce_int(value: object, default: int = 0) -> int:
+    """Safely converts an arbitrary scalar object to int."""
+    if value is None or isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    try:
+        return int(float(str(value)))
+    except (ValueError, TypeError):
+        return default
+
+
 def to_decimal(
     value: object,
     fallback: str = "0.00",

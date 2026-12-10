@@ -173,3 +173,21 @@ def test_trade_repository_decimal_roundtrip_and_validation(tmp_path: Path) -> No
             target=Decimal("0"),
             context={"date": "2026-08-29"},
         )
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        Decimal("-Infinity"),
+        float("nan"),
+        float("inf"),
+    ],
+)
+def test_decimal_to_sqlite_real_rejects_non_finite_values(
+    bad_value: Decimal | float,
+) -> None:
+    """Regression: write boundary must fail closed on NaN/Inf instead of storing SQL NULL."""
+    with pytest.raises(ValueError, match="non-finite"):
+        decimal_to_sqlite_real(bad_value)

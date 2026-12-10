@@ -1,3 +1,4 @@
+import math
 import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -37,8 +38,13 @@ def to_boundary_decimal_or_zero(value: object) -> Decimal:
 
 def decimal_to_sqlite_real(value: Decimal | float) -> float:
     """Converts a finite Decimal or float for binding to legacy SQLite REAL columns."""
-    if isinstance(value, Decimal):
-        return float(value)
+    is_finite = (
+        value.is_finite() if isinstance(value, Decimal) else math.isfinite(value)
+    )
+    if not is_finite:
+        raise ValueError(
+            f"Cannot bind non-finite numeric value to SQLite REAL: {value}"
+        )
     return float(value)
 
 

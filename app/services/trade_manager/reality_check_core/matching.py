@@ -9,37 +9,16 @@ from .models import (
     RecordMapping,
     cast_executions,
     check_timing_drift,
+    coerce_float,
+    coerce_int,
     extract_strategy_from_trade_group_id,
     is_future_strategy,
     matches_strategy_filter,
     parse_trade_id_from_trade_group_id,
+    quantize_money,
     resolve_strategy_meta,
     to_decimal,
 )
-
-
-def _coerce_float(value: object, default: float = 0.0) -> float:
-    """Safely converts an arbitrary scalar object to float."""
-    if value is None or isinstance(value, bool):
-        return default
-    if isinstance(value, int | float):
-        return float(value)
-    try:
-        return float(str(value))
-    except (ValueError, TypeError):
-        return default
-
-
-def _coerce_int(value: object, default: int = 0) -> int:
-    """Safely converts an arbitrary scalar object to int."""
-    if value is None or isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    try:
-        return int(float(str(value)))
-    except (ValueError, TypeError):
-        return default
 
 
 def _calculate_pnl_percentage(
@@ -127,10 +106,10 @@ def _build_position_comparison(
     strategy_display, strategy_badge = resolve_strategy_meta(strategy)
     is_future = is_future_strategy(strategy)
 
-    quantity_backtest = _coerce_float(
+    quantity_backtest = coerce_float(
         backtest_trade.get("current_size") or backtest_trade.get("initial_size")
     )
-    quantity_broker = _coerce_float(position.get("current_size"))
+    quantity_broker = coerce_float(position.get("current_size"))
     entry_backtest = to_decimal(backtest_trade.get("entry_price"))
     entry_broker = to_decimal(position.get("entry_price"))
     entry_slippage = entry_broker - entry_backtest
@@ -168,7 +147,7 @@ def _build_position_comparison(
         entry_date=str(
             position.get("entry_date") or backtest_trade.get("entry_date") or "-"
         ),
-        days_held=_coerce_int(
+        days_held=coerce_int(
             position.get("days_held") or backtest_trade.get("days_held")
         ),
         quantity_bt=quantity_backtest,
@@ -258,9 +237,9 @@ def _compute_history_slippage(
     entry_backtest, entry_broker, exit_backtest, exit_broker = prices
     entry_slippage = entry_broker - entry_backtest
     exit_slippage = exit_broker - exit_backtest
-    total_slippage = (
+    total_slippage = quantize_money(
         (entry_slippage - exit_slippage) * Decimal(str(quantity_broker))
-    ).quantize(Decimal("0.01"))
+    )
     return entry_slippage, exit_slippage, total_slippage
 
 
@@ -276,10 +255,10 @@ def _build_history_comparison(
     strategy_display, strategy_badge = resolve_strategy_meta(strategy)
     is_future = is_future_strategy(strategy)
 
-    quantity_backtest = _coerce_float(
+    quantity_backtest = coerce_float(
         backtest_trade.get("initial_size") or backtest_trade.get("current_size")
     )
-    quantity_broker = _coerce_float(settlement.get("quantity"))
+    quantity_broker = coerce_float(settlement.get("quantity"))
     if quantity_broker == 0.0:
         quantity_broker = 1.0 if is_future else quantity_backtest
 
