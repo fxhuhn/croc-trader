@@ -547,9 +547,19 @@ class NDXMomentumScreener(BaseStrategy[int]):
             for window in self.configuration.roc_windows
         }
 
-        combined_momentum_matrix = sum(
+        roc_matrices = [
             rolling_roc_results[window] for window in self.configuration.roc_windows
-        )
+        ]
+        if not roc_matrices:
+            return {
+                "triggered": False,
+                "date": effective_date.strftime("%Y-%m-%d"),
+                "error": "No momentum scores",
+            }
+
+        combined_momentum_matrix: pd.DataFrame = roc_matrices[0].copy()
+        for roc_matrix in roc_matrices[1:]:
+            combined_momentum_matrix = combined_momentum_matrix + roc_matrix
 
         target_date_momentum_sum = combined_momentum_matrix.loc[effective_date].dropna()
         if target_date_momentum_sum.empty:
