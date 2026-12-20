@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
+from ....tools.formatting import parse_signal_context
 from .models import (
     HistoryRealityCheck,
     PositionRealityCheck,
@@ -38,12 +39,35 @@ def _calculate_pnl_percentage(
         except (ValueError, TypeError):
             continue
 
-    if entry_price > Decimal("0.00") and quantity > 0:
-        cost_basis = entry_price * to_decimal(quantity)
+    abs_quantity = abs(quantity)
+    if entry_price > Decimal("0.00") and abs_quantity > 0:
+        cost_basis = entry_price * to_decimal(abs_quantity)
         if cost_basis > Decimal("0.00"):
             return float((pnl / cost_basis) * Decimal("100"))
 
     return None
+
+
+def _is_short_trade_record(
+    backtest_trade: RecordMapping,
+    broker_record: RecordMapping | None = None,
+) -> bool:
+    """Determines whether a matched trade is a short position."""
+    context = backtest_trade.get("context")
+    if (
+        isinstance(context, Mapping)
+        and str(context.get("direction") or "").lower() == "short"
+    ):
+        return True
+    parsed_context = parse_signal_context(backtest_trade.get("signal_context"))
+    if str(parsed_context.get("direction") or "").lower() == "short":
+        return True
+    if broker_record is not None:
+        if str(broker_record.get("side") or "").upper() == "SHORT":
+            return True
+        if coerce_float(broker_record.get("current_size")) < 0.0:
+            return True
+    return False
 
 
 def _resolve_comparison_strategy(
@@ -90,7 +114,12 @@ def _compute_backtest_open_pnl(
         return open_pnl
     current_price = to_decimal(backtest_trade.get("current_price"))
     if current_price > Decimal("0.00"):
-        return (current_price - entry_backtest) * to_decimal(quantity_backtest)
+        price_delta = (
+            (entry_backtest - current_price)
+            if _is_short_trade_record(backtest_trade)
+            else (current_price - entry_backtest)
+        )
+        return price_delta * to_decimal(abs(quantity_backtest))
     return open_pnl
 
 
@@ -110,9 +139,12 @@ def _build_position_comparison(
         backtest_trade.get("current_size") or backtest_trade.get("initial_size")
     )
     quantity_broker = coerce_float(position.get("current_size"))
+    is_short = _is_short_trade_record(backtest_trade, position)
     entry_backtest = to_decimal(backtest_trade.get("entry_price"))
     entry_broker = to_decimal(position.get("entry_price"))
-    entry_slippage = entry_broker - entry_backtest
+    entry_slippage = (
+        (entry_backtest - entry_broker) if is_short else (entry_broker - entry_backtest)
+    )
 
     bt_date_raw = backtest_trade.get("entry_date")
     broker_date_raw = _resolve_broker_entry_date(position)
@@ -121,7 +153,7 @@ def _build_position_comparison(
         str(broker_date_raw) if broker_date_raw else None,
     )
 
-    total_cost_diff = entry_slippage * to_decimal(quantity_broker)
+    total_cost_diff = entry_slippage * to_decimal(abs(quantity_broker))
     slippage_cost = Decimal("0.00") if has_drift else total_cost_diff
     drift_cost = total_cost_diff if has_drift else Decimal("0.00")
 
@@ -164,7 +196,11 @@ def _build_position_comparison(
         strategy_display=strategy_display,
         strategy_badge_class=strategy_badge,
         has_quantity_diff=not is_future
-        and (int(quantity_backtest) != int(quantity_broker)),
+        and (
+            int(abs(quantity_backtest)) != int(abs(quantity_broker))
+            or (is_short and quantity_broker > 0.0)
+            or (not is_short and quantity_broker < 0.0)
+        ),
         has_entry_price_diff=entry_backtest != entry_broker,
         has_pnl_diff=open_pnl_backtest != open_pnl_broker,
         pnl_percentage=_calculate_pnl_percentage(
@@ -228,17 +264,28 @@ def _compute_history_slippage(
     quantity_broker: float,
     *,
     is_future: bool,
+    is_short: bool = False,
 ) -> tuple[Decimal, Decimal, Decimal]:
-    """Computes (entry_slippage, exit_slippage, total_adverse_slippage) for a closed trade."""
+    """Computes (entry_slippage, exit_slippage, total_adverse_slippage) for a closed trade.
+
+    Sign convention (consistent across long and short trades):
+        - ``entry_slippage > 0`` = adverse entry fill, ``< 0`` = favorable.
+        - ``exit_slippage < 0`` = adverse exit fill, ``> 0`` = favorable.
+        - ``total_slippage > 0`` = net adverse slippage cost.
+    """
     if is_future:
         entry_slippage = to_decimal(settlement.get("price_diff_slippage"))
         return entry_slippage, Decimal("0.00"), entry_slippage
 
     entry_backtest, entry_broker, exit_backtest, exit_broker = prices
-    entry_slippage = entry_broker - entry_backtest
-    exit_slippage = exit_broker - exit_backtest
+    if is_short:
+        entry_slippage = entry_backtest - entry_broker
+        exit_slippage = exit_backtest - exit_broker
+    else:
+        entry_slippage = entry_broker - entry_backtest
+        exit_slippage = exit_broker - exit_backtest
     total_slippage = quantize_money(
-        (entry_slippage - exit_slippage) * Decimal(str(quantity_broker))
+        (entry_slippage - exit_slippage) * Decimal(str(abs(quantity_broker)))
     )
     return entry_slippage, exit_slippage, total_slippage
 
@@ -266,11 +313,13 @@ def _build_history_comparison(
     entry_broker = to_decimal(settlement.get("avg_entry_price"))
     exit_backtest = to_decimal(backtest_trade.get("exit_price"))
     exit_broker = to_decimal(settlement.get("avg_exit_price"))
+    is_short = _is_short_trade_record(backtest_trade, settlement)
     entry_slippage, exit_slippage, total_slippage = _compute_history_slippage(
         settlement,
         (entry_backtest, entry_broker, exit_backtest, exit_broker),
         quantity_broker,
         is_future=is_future,
+        is_short=is_short,
     )
 
     net_pnl_backtest = to_decimal(backtest_trade.get("realized_pnl"))
@@ -303,7 +352,7 @@ def _build_history_comparison(
         strategy_display=strategy_display,
         strategy_badge_class=strategy_badge,
         has_quantity_diff=not is_future
-        and (int(quantity_backtest) != int(quantity_broker)),
+        and (int(abs(quantity_backtest)) != int(abs(quantity_broker))),
         has_entry_price_diff=entry_backtest != entry_broker,
         has_exit_price_diff=exit_backtest != exit_broker,
         has_pnl_diff=net_pnl_backtest != net_pnl_broker,

@@ -400,7 +400,7 @@ def test_ikarus_exit_due_triggers_time_stop_after_4_bars() -> None:
     assert (is_due_bar4, reason_bar4, bars_bar4) == (True, ExitReason.TIME_STOP, 4)
 
 
-def test_ikarus_order_actions_are_short_and_excluded_from_phase1_csv(
+def test_ikarus_order_actions_and_phase2_csv_export(
     tmp_path: Path,
 ) -> None:
     strategy = IkarusFadeTradeStrategy()
@@ -451,7 +451,7 @@ def test_ikarus_order_actions_are_short_and_excluded_from_phase1_csv(
     assert exit_order.exits[0].type == "MKT"
     assert exit_order.exits[0].time_in_force == "OPG"
 
-    # Phase 1 invariant: IkarusFade MUST NOT be exported to CSV yet
+    # Phase 2: IkarusFade exports both Same-Day-Re-Entry (SELL LMT DAY) and Cover (BUY MKT OPG)
     csv_path = write_csv_orders_file(
         [(created_trade, entry_order), (active_trade, exit_order)],
         date_string="2026-02-11",
@@ -459,7 +459,18 @@ def test_ikarus_order_actions_are_short_and_excluded_from_phase1_csv(
         resolve_strategy_fn=Strategies,
         output_directory=tmp_path,
     )
-    assert csv_path is None
+    assert csv_path is not None
+    lines = csv_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    assert lines[0].endswith(",strategy_name,currency")
+    assert (
+        lines[1]
+        == "10_IkarusFade_TER,ENTRY,TER,STK,SMART,DU12345,SELL,30,LMT,324.85,DAY,IkarusFade,"
+    )
+    assert (
+        lines[2]
+        == "11_IkarusFade_TER,EXIT,TER,STK,SMART,DU12345,BUY,33,MKT,,OPG,IkarusFade,"
+    )
 
 
 def test_manager_allows_same_day_reentry_order_when_exiting_at_open(

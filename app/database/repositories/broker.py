@@ -111,6 +111,7 @@ class ActivePositionRecord(TypedDict):
     pnl_percentage: float
     trade_group_id: str
     strategy_filter: NotRequired[str]
+    side: NotRequired[str]
 
 
 class CashLedgerAggregateRow(TypedDict):
@@ -428,7 +429,7 @@ class BrokerRepository(BaseRepository):
             JOIN orders o ON e.order_id = o.order_id
             WHERE o.strategy_name NOT IN ({in_placeholders})
             GROUP BY o.trade_group_id
-            HAVING net_quantity > 0.0
+            HAVING ABS(net_quantity) > 0.0
             """,
             len(EXCLUDED_STRATEGIES),
         )
@@ -445,10 +446,13 @@ class BrokerRepository(BaseRepository):
             strategy_name = str(group_row["strategy_name"])
 
             trade_group_executions = self.get_executions_for_trade_group(trade_group_id)
+            entry_action = "SELL" if net_quantity < 0.0 else "BUY"
             avg_entry_price = self._calculate_average_entry_price(
-                trade_group_executions
+                trade_group_executions, entry_action=entry_action
             )
-            latest_buy = self._resolve_latest_buy_execution(trade_group_executions)
+            latest_entry = self._resolve_latest_entry_execution(
+                trade_group_executions, entry_action=entry_action
+            )
             current_price = self._resolve_latest_price_fallback(
                 symbol, trade_group_executions
             )
@@ -458,7 +462,7 @@ class BrokerRepository(BaseRepository):
             parts = trade_group_id.split("_")
             local_id = int(parts[0]) if parts and parts[0].isdigit() else 0
 
-            executed_at = latest_buy.get("executed_at") if latest_buy else None
+            executed_at = latest_entry.get("executed_at") if latest_entry else None
             latest_execution_date = executed_at[:10] if executed_at is not None else "-"
 
             position_record: ActivePositionRecord = {
@@ -475,43 +479,66 @@ class BrokerRepository(BaseRepository):
                 "unrealized_pnl": Decimal("0"),
                 "pnl_percentage": 0.0,
                 "trade_group_id": trade_group_id,
+                "side": "SHORT" if net_quantity < 0.0 else "LONG",
             }
             active_positions.append(position_record)
 
         return active_positions
 
     def _calculate_average_entry_price(
-        self, executions: list[ExecutionRecord]
+        self,
+        executions: list[ExecutionRecord],
+        *,
+        entry_action: str = "BUY",
     ) -> Decimal:
-        """Calculates volumetric average entry price (VWAP) from BUY executions using Decimal."""
-        buy_executions = [
-            execution for execution in executions if execution.get("action") == "BUY"
+        """Calculates volumetric average entry price (VWAP) for long or short entries."""
+        entry_executions = [
+            execution
+            for execution in executions
+            if str(execution.get("bracket_role") or "").upper() == "ENTRY"
         ]
-        total_buy_quantity = sum(
-            (Decimal(str(buy_execution["qty"])) for buy_execution in buy_executions),
+        if not entry_executions:
+            entry_executions = [
+                execution
+                for execution in executions
+                if execution.get("action") == entry_action
+            ]
+        total_entry_quantity = sum(
+            (Decimal(str(execution["qty"])) for execution in entry_executions),
             Decimal("0"),
         )
-        if total_buy_quantity <= Decimal("0"):
+        if total_entry_quantity <= Decimal("0"):
             return Decimal("0")
-        total_buy_cost = sum(
+        total_entry_cost = sum(
             (
-                Decimal(str(buy_execution["qty"]))
-                * to_boundary_decimal_or_zero(buy_execution["price"])
-                for buy_execution in buy_executions
+                Decimal(str(execution["qty"]))
+                * to_boundary_decimal_or_zero(execution["price"])
+                for execution in entry_executions
             ),
             Decimal("0"),
         )
-        return total_buy_cost / total_buy_quantity
+        return total_entry_cost / total_entry_quantity
 
-    def _resolve_latest_buy_execution(
-        self, executions: list[ExecutionRecord]
+    def _resolve_latest_entry_execution(
+        self,
+        executions: list[ExecutionRecord],
+        *,
+        entry_action: str = "BUY",
     ) -> ExecutionRecord | None:
-        """Determines the last buy execution or fallback execution."""
-        buy_executions = [
-            execution for execution in executions if execution.get("action") == "BUY"
+        """Determines the latest entry execution (BUY for long, SELL for short) or fallback."""
+        entry_executions = [
+            execution
+            for execution in executions
+            if str(execution.get("bracket_role") or "").upper() == "ENTRY"
         ]
-        if buy_executions:
-            return buy_executions[-1]
+        if not entry_executions:
+            entry_executions = [
+                execution
+                for execution in executions
+                if execution.get("action") == entry_action
+            ]
+        if entry_executions:
+            return entry_executions[-1]
         return executions[-1] if executions else None
 
     def _resolve_latest_price_fallback(

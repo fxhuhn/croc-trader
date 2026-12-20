@@ -189,7 +189,7 @@ def test_tws_status_and_helpers_edge_cases(broker_session: DatabaseSession) -> N
     assert tws_status == "Error"
     assert len(tws_orders) == 2
 
-    # Sell-only execution to test _resolve_latest_buy_execution fallback
+    # Sell-only execution to test _resolve_latest_entry_execution fallback
     sell_exec: ExecutionRecord = {
         "exec_id": "exec-501",
         "order_id": 501,
@@ -198,7 +198,7 @@ def test_tws_status_and_helpers_edge_cases(broker_session: DatabaseSession) -> N
         "commission": 0.0,
         "action": "SELL",
     }
-    latest_buy = repo._resolve_latest_buy_execution([sell_exec])
+    latest_buy = repo._resolve_latest_entry_execution([sell_exec])
     assert latest_buy == sell_exec
 
     # Price fallback with empty database row

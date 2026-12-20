@@ -76,6 +76,7 @@ _CSV_SUPPORTED_STRATEGIES: frozenset[Strategies] = frozenset(
         Strategies.TGIM,
         Strategies.BridgeScout,
         Strategies.WoundedBullSprint,
+        Strategies.IkarusFade,
     }
 )
 

@@ -15,6 +15,7 @@ from ...database.repositories.broker import (
 )
 from ...database.repositories.market import MarketRepository
 from ...database.repositories.trade import TradeRepository
+from ...tools.formatting import parse_signal_context
 from ...tools.trading_calendar import get_current_us_trading_date
 from .reality_check import FUTURES_STRATEGY_MAP
 from .view_models import (
@@ -85,7 +86,7 @@ def _compute_position_valuation(
         )
 
     invested = abs(size) * entry_price
-    market_value = size * current_price
+    market_value = abs(size) * current_price
     unrealized_pnl = (current_price - entry_price) * size
     pnl_percentage = (
         float((unrealized_pnl / invested) * Decimal("100"))
@@ -204,18 +205,40 @@ def _parse_trade_group_identifier(trade_group_id: str) -> tuple[str, str, str]:
     return local_trade_id, symbol, strategy_name
 
 
+def _resolve_settlement_direction(executions: list[ExecutionRecord]) -> str:
+    """Infers settlement direction ('short' or 'long') from entry executions."""
+    for execution in executions:
+        if str(execution.get("bracket_role") or "").upper() == "ENTRY":
+            return "short" if execution.get("action") == "SELL" else "long"
+    if executions:
+        return "short" if executions[0].get("action") == "SELL" else "long"
+    return "long"
+
+
 def _extract_execution_timeline(
     executions: list[ExecutionRecord],
-) -> tuple[str, int, int]:
-    """Extracts first entry date, holding period in days, and total buy quantity."""
+) -> tuple[str, int, int, str]:
+    """Extracts first entry date, holding period in days, entry quantity, and direction."""
     if not executions:
-        return "", 0, 0
+        return "", 0, 0, "long"
+
+    direction = _resolve_settlement_direction(executions)
+    entry_action = "SELL" if direction == "short" else "BUY"
+    has_explicit_entry_role = any(
+        str(execution.get("bracket_role") or "").upper() == "ENTRY"
+        for execution in executions
+    )
 
     timestamps = []
-    buy_quantity = 0
+    entry_quantity = 0
     for execution in executions:
-        if execution.get("action") == "BUY":
-            buy_quantity += int(execution.get("qty") or 0)
+        is_entry_leg = (
+            str(execution.get("bracket_role") or "").upper() == "ENTRY"
+            if has_explicit_entry_role
+            else execution.get("action") == entry_action
+        )
+        if is_entry_leg:
+            entry_quantity += int(execution.get("qty") or 0)
         if not execution.get("executed_at"):
             continue
         timestamp = pd.Timestamp(str(execution["executed_at"]))
@@ -224,14 +247,14 @@ def _extract_execution_timeline(
         timestamps.append(timestamp)
 
     if not timestamps:
-        return "", 0, buy_quantity
+        return "", 0, entry_quantity, direction
 
     executed_dates = sorted(timestamps)
     first_date = executed_dates[0].date()
     last_date = executed_dates[-1].date()
     entry_date_str = str(first_date)
     days_held = max(0, (last_date - first_date).days)
-    return entry_date_str, days_held, buy_quantity
+    return entry_date_str, days_held, entry_quantity, direction
 
 
 def _enrich_single_settlement(
@@ -240,7 +263,9 @@ def _enrich_single_settlement(
     """Attaches execution lists and computes summary metrics on a single settlement."""
     trade_group_identifier = str(settlement.get("trade_group_id") or "")
     local_id, symbol, strat_name = _parse_trade_group_identifier(trade_group_identifier)
-    entry_date_str, days_held, buy_quantity = _extract_execution_timeline(executions)
+    entry_date_str, days_held, entry_quantity, direction = _extract_execution_timeline(
+        executions
+    )
 
     settlement["executions"] = executions
     settlement["local_trade_id"] = local_id
@@ -248,12 +273,17 @@ def _enrich_single_settlement(
     settlement["strategy_name"] = strat_name
     settlement["entry_date"] = entry_date_str
     settlement["days_held"] = days_held
-    settlement["quantity"] = buy_quantity
+    settlement["quantity"] = entry_quantity
 
     entry_price = float(str(settlement.get("avg_entry_price") or 0.0))
     exit_price = float(str(settlement.get("avg_exit_price") or 0.0))
+    price_delta = (
+        (entry_price - exit_price)
+        if direction == "short"
+        else (exit_price - entry_price)
+    )
     settlement["pnl_percentage"] = (
-        ((exit_price - entry_price) / entry_price * 100) if entry_price > 0 else 0.0
+        (price_delta / entry_price * 100) if entry_price > 0 else 0.0
     )
     settlement["strategy_filter"] = _map_order_strategy_filter(strat_name)
 
@@ -261,15 +291,19 @@ def _enrich_single_settlement(
 def _resolve_local_symbol_state(
     symbol_trades: list[dict[str, object]],
 ) -> tuple[str, float]:
-    """Resolves local trade status (ACTIVE or CLOSED) and position size for a symbol."""
+    """Resolves local trade status (ACTIVE or CLOSED) and signed position size."""
     active_trades = [t for t in symbol_trades if t.get("status") == TradeStatus.ACTIVE]
     if active_trades:
+        active_trade = active_trades[0]
         size_val = (
-            active_trades[0].get("current_size")
-            or active_trades[0].get("initial_size")
-            or 0.0
+            active_trade.get("current_size") or active_trade.get("initial_size") or 0.0
         )
-        return TradeStatus.ACTIVE.value, float(str(size_val))
+        context = parse_signal_context(active_trade.get("signal_context"))
+        is_short = str(context.get("direction") or "long").lower() == "short"
+        signed_size = (
+            -abs(float(str(size_val))) if is_short else abs(float(str(size_val)))
+        )
+        return TradeStatus.ACTIVE.value, signed_size
     return TradeStatus.CLOSED.value, 0.0
 
 
@@ -623,6 +657,16 @@ def _check_local_trade_discrepancy(
             "discrepancy_type": "MISSING_EXECUTION",
             "quantity_difference": local_position,
             "recommended_action": "Trade in Croc-Trader stornieren / bereinigen",
+            "strategy": strategy,
+        }
+    if local_status == TradeStatus.ACTIVE and (local_position * tws_position) < 0.0:
+        return {
+            "symbol": symbol,
+            "local_status": local_status,
+            "broker_status": f"Falsche Richtung ({int(tws_position)})",
+            "discrepancy_type": "DIRECTION_MISMATCH",
+            "quantity_difference": tws_position - local_position,
+            "recommended_action": "Richtung in TWS und Croc-Trader sofort prüfen",
             "strategy": strategy,
         }
     if local_status == TradeStatus.CLOSED and tws_position != 0.0:
