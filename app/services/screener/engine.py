@@ -13,6 +13,7 @@ from ...database.repositories.market_data_provider import (
 from ...database.repositories.signal import SignalRepository
 from ...database.repositories.trade import TradeRepository
 from ...services.telegram import TelegramBot
+from ...tools.trading_calendar import get_last_completed_us_trading_date
 from .protocols import StrategyProtocol
 
 logger = logging.getLogger(__name__)
@@ -99,11 +100,37 @@ class ScreenerEngine:
         )
         return filter_key in (name_key, identifier_key)
 
+    def _clamp_to_completed_us_date(self, latest_date_str: str) -> str:
+        """Clamps latest_date_str to the last completed US trading day if ahead."""
+        max_completed_date = get_last_completed_us_trading_date().strftime("%Y-%m-%d")
+        if latest_date_str <= max_completed_date:
+            return latest_date_str
+
+        logger.warning(
+            "[ScreenerEngine] Latest DB date %s exceeds last completed US trading day %s; "
+            "clamping analysis date.",
+            latest_date_str,
+            max_completed_date,
+        )
+        start_search = (
+            pd.Timestamp(max_completed_date) - pd.Timedelta(days=14)
+        ).strftime("%Y-%m-%d")
+        available_dates = self.data_provider.get_available_dates(
+            start_date=start_search,
+            end_date=max_completed_date,
+        )
+        if available_dates:
+            return str(available_dates[-1].strftime("%Y-%m-%d"))
+        return max_completed_date
+
     def _resolve_analysis_date(
         self, days: int, expected_min_date: str | None
     ) -> str | None:
         """Resolves global analysis date and validates the optional market-data cutoff."""
         latest_date_str = self.data_provider.get_latest_date()
+        if days == 0 and isinstance(latest_date_str, str) and latest_date_str:
+            latest_date_str = self._clamp_to_completed_us_date(latest_date_str)
+
         if days == 0 and expected_min_date is not None:
             if not latest_date_str or latest_date_str < expected_min_date:
                 raise MarketDataLoadError(

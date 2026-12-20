@@ -209,6 +209,51 @@ def test_get_latest_date_falls_back_when_only_continuous_futures_exist(
     assert latest == "2026-08-03"
 
 
+def test_get_latest_date_ignores_isolated_outlier_bar_below_quorum(
+    tmp_path: Path,
+) -> None:
+    """Regression: A single outlier symbol with a newer date must not shift latest date."""
+    db_file = tmp_path / "test_quorum.db"
+    session = DatabaseSession(str(db_file))
+
+    with session.connect() as conn:
+        conn.execute(
+            """
+            CREATE TABLE market_prices (
+                symbol TEXT NOT NULL,
+                date TEXT NOT NULL,
+                open REAL,
+                high REAL,
+                low REAL,
+                close REAL,
+                volume INTEGER,
+                timeframe TEXT DEFAULT '1D',
+                provider TEXT DEFAULT 'yahoo',
+                PRIMARY KEY (symbol, date, timeframe, provider)
+            )
+            """
+        )
+        # 10 equity symbols have completed Thursday bars
+        for idx in range(10):
+            conn.execute(
+                """
+                INSERT INTO market_prices (symbol, date, open, high, low, close, volume, timeframe, provider)
+                VALUES (?, '2026-12-17', 100.0, 105.0, 99.0, 102.0, 1000, '1D', 'yahoo')
+                """,
+                (f"SYM{idx}",),
+            )
+        # 1 isolated outlier has an unclosed Friday bar
+        conn.execute(
+            """
+            INSERT INTO market_prices (symbol, date, open, high, low, close, volume, timeframe, provider)
+            VALUES ('SYM0', '2026-12-18', 102.0, 103.0, 101.0, 102.5, 100, '1D', 'yahoo')
+            """
+        )
+
+    provider = MarketDataProvider(session)
+    assert provider.get_latest_date() == "2026-12-17"
+
+
 @pytest.mark.parametrize(
     "injected_error",
     [

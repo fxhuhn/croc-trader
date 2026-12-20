@@ -5,6 +5,7 @@ for quantitative screeners and backtesting modules.
 """
 
 import logging
+import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
 
@@ -32,6 +33,7 @@ class MarketDataProvider:
 
     DEFAULT_UNIVERSE_CHUNK_SIZE: int = 500
     MAX_CACHE_ENTRIES: int = 4
+    QUORUM_LOOKBACK_DAYS: int = 14
 
     def __init__(self, session: DatabaseSession) -> None:
         """Initializes MarketDataProvider with a shared DatabaseSession.
@@ -469,12 +471,45 @@ class MarketDataProvider:
 
         return [pd.Timestamp(row[0]) for row in rows]
 
+    def _resolve_quorum_latest_date(
+        self,
+        connection: sqlite3.Connection,
+        raw_max_date: str,
+    ) -> str:
+        """Selects the latest non-futures date meeting the 50% universe quorum."""
+        window_start = (
+            pd.Timestamp(raw_max_date) - pd.Timedelta(days=self.QUORUM_LOOKBACK_DAYS)
+        ).strftime("%Y-%m-%d")
+        query = build_in_clause_sql(
+            "SELECT substr(date, 1, 10) AS trading_date, "
+            "COUNT(DISTINCT symbol) AS symbol_count "
+            "FROM market_prices "
+            "WHERE timeframe = '1D' AND date >= ? "
+            "AND symbol NOT IN ({in_placeholders}) "
+            "GROUP BY substr(date, 1, 10) "
+            "ORDER BY trading_date DESC",
+            len(CONTINUOUS_FUTURES_SYMBOLS),
+        )
+        rows = connection.execute(
+            query, [window_start, *CONTINUOUS_FUTURES_SYMBOLS]
+        ).fetchall()
+        if not rows:
+            return raw_max_date
+
+        max_symbol_count = max(int(row[1]) for row in rows)
+        quorum = max(1, (max_symbol_count + 1) // 2)
+        for trading_date, symbol_count in rows:
+            if int(symbol_count) >= quorum:
+                return str(trading_date)
+        return raw_max_date
+
     def get_latest_date(self) -> str | None:
         """Returns the latest available date string on the daily timeframe.
 
-        Excludes continuous futures contracts (e.g. MNQ=F, MES=F) to prevent
-        Sunday market sessions from distorting equity EOD analysis dates.
-        Falls back to all symbols if no non-futures records exist.
+        Excludes continuous futures contracts (e.g. MNQ=F, MES=F) and applies a
+        50% symbol-count quorum over a 14-day window to prevent isolated outlier
+        bars from distorting equity EOD analysis dates. Falls back to all symbols
+        if no non-futures records exist.
 
         Returns:
             Date string (YYYY-MM-DD), or None if no records exist.
@@ -491,7 +526,10 @@ class MarketDataProvider:
                         query, list(CONTINUOUS_FUTURES_SYMBOLS)
                     ).fetchone()
                     if row and row[0]:
-                        return str(row[0]).split(" ")[0]
+                        raw_max_date = str(row[0]).split(" ")[0]
+                        return self._resolve_quorum_latest_date(
+                            connection, raw_max_date
+                        )
 
                 query = "SELECT MAX(date) FROM market_prices WHERE timeframe='1D'"
                 row = connection.execute(query).fetchone()

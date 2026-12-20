@@ -7,7 +7,7 @@ from app.services.telegram import TelegramBot
 from app.tools.market_holidays import MarketHolidayChecker
 from app.tools.trading_calendar import (
     get_current_us_trading_date,
-    get_last_completed_trading_day,
+    get_last_completed_us_trading_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,8 +42,8 @@ class MarketQualityService:
         # 1. Check Recency (Data Gap at the end)
         # Dynamic calculation based on trading days and market holidays
         current_trading_date = get_current_us_trading_date()
-        last_completed_trading_day = get_last_completed_trading_day(
-            current_trading_date, self.holiday_checker
+        last_completed_trading_day = get_last_completed_us_trading_date(
+            holiday_checker=self.holiday_checker
         )
         thresh_recency = last_completed_trading_day.strftime("%Y-%m-%d")
 
@@ -203,8 +203,8 @@ class MarketQualityService:
         Returns:
             bool: True if data is complete, False if warning was triggered.
         """
-        last_completed_trading_day = get_last_completed_trading_day(
-            get_current_us_trading_date(), self.holiday_checker
+        last_completed_trading_day = get_last_completed_us_trading_date(
+            holiday_checker=self.holiday_checker
         )
         target_date_string = last_completed_trading_day.strftime("%Y-%m-%d")
 

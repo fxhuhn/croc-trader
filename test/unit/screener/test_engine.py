@@ -1,6 +1,8 @@
 # filename: test_engine.py
-from unittest.mock import MagicMock
+import datetime
+from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 
 from app.database.repositories.market_data_provider import MarketDataLoadError
@@ -189,3 +191,28 @@ def test_screener_engine_accepts_fresh_market_data_cutoff(
 
     assert results == {"mock_strategy": 5}
     mock_strategy.run.assert_called_once_with(days=0, analysis_date="2026-11-23")
+
+
+def test_screener_engine_clamps_unclosed_us_trading_date(
+    mock_dependencies, mock_strategy, caplog
+) -> None:
+    """Regression: Live run before US close clamps latest DB date to last completed US day."""
+    trade_repo, signal_repo, data_provider = mock_dependencies
+    data_provider.get_latest_date.return_value = "2026-12-18"
+    data_provider.get_available_dates.return_value = [pd.Timestamp("2026-12-17")]
+    engine = ScreenerEngine(
+        trade_repository=trade_repo,
+        signal_repository=signal_repo,
+        data_provider=data_provider,
+        strategies=[mock_strategy],
+    )
+
+    with patch(
+        "app.services.screener.engine.get_last_completed_us_trading_date",
+        return_value=datetime.date(2026, 12, 17),
+    ):
+        results = engine.run_all(days=0)
+
+    assert results == {"mock_strategy": 5}
+    mock_strategy.run.assert_called_once_with(days=0, analysis_date="2026-12-17")
+    assert "clamping analysis date" in caplog.text

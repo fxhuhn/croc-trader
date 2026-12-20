@@ -24,7 +24,7 @@ from .tools.market_holidays import MarketHolidayChecker
 from .tools.symbol_lists import ExchangeSymbol, IndexDiff, SymbolRefreshResult
 from .tools.trading_calendar import (
     get_current_us_trading_date,
-    get_last_completed_trading_day,
+    get_last_completed_us_trading_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -238,8 +238,8 @@ def _verify_screener_market_cutoff(app: Flask) -> None:
         return
 
     holiday_checker = app.extensions.get("holiday_checker") or MarketHolidayChecker()
-    expected_date = get_last_completed_trading_day(
-        get_current_us_trading_date(), holiday_checker
+    expected_date = get_last_completed_us_trading_date(
+        holiday_checker=holiday_checker
     ).strftime("%Y-%m-%d")
     latest_date = market_data_provider.get_latest_date()
     if not latest_date or str(latest_date) < expected_date:

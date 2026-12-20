@@ -281,3 +281,77 @@ def test_initial_size_set_to_zero(
     # Assert Entry is calculated (Limit)
     assert creation_args["entry"] > 0
     assert creation_args["entry"] < 205  # Should be below Close (~200)
+
+
+@patch("app.services.screener.strategies.turnover_timing.ExchangeSymbol")
+@patch(
+    "app.services.screener.strategies.turnover_timing.MarketHolidayChecker.is_holiday"
+)
+def test_friday_morning_outlier_bar_produces_zero_signals(
+    mock_is_holiday, MockExchangeSymbol, strategy, mock_provider, mock_repo
+):
+    """Regression: 1 outlier Friday bar among Thursday-only US stocks must yield 0 signals."""
+    mock_is_holiday.return_value = False
+
+    symbols = [f"SYM_{i}" for i in range(10)]
+    thursday = "2026-12-17"
+    friday = "2026-12-18"
+
+    data = create_market_data(symbols, thursday, turnover_val=500_000_000)
+    # Inject a single outlier symbol row on Friday (leaving 9/10 symbols NaN)
+    friday_ts = pd.Timestamp(friday)
+    for col, value in [
+        ("open", 200.0),
+        ("high", 205.0),
+        ("low", 195.0),
+        ("close", 201.0),
+        ("volume", 2_000_000),
+    ]:
+        data[col].loc[friday_ts] = np.nan
+        data[col].loc[friday_ts, "SYM_0"] = value
+
+    mock_provider.get_universe_daily_data.return_value = data
+    mock_ex = MockExchangeSymbol.return_value
+    mock_ex.nasdaq_100 = symbols
+    mock_ex.sp_500 = []
+    mock_ex.russell_1000 = []
+    mock_repo.exists.return_value = False
+
+    count = strategy.run(analysis_date=friday)
+
+    assert count == 0
+    mock_repo.create_trade.assert_not_called()
+
+
+@patch("app.services.screener.strategies.turnover_timing.ExchangeSymbol")
+@patch(
+    "app.services.screener.strategies.turnover_timing.MarketHolidayChecker.is_holiday"
+)
+def test_missing_open_or_high_on_setup_date_excludes_candidate(
+    mock_is_holiday, MockExchangeSymbol, strategy, mock_provider, mock_repo
+):
+    """Regression: Candidate with NaN open or high on Friday must be excluded."""
+    mock_is_holiday.return_value = False
+
+    friday = "2026-12-18"
+    symbols = ["VALID_1", "VALID_2", "NO_OPEN", "NO_HIGH"]
+    data = create_market_data(symbols, friday, turnover_val=500_000_000)
+
+    friday_ts = pd.Timestamp(friday)
+    data["open"].loc[friday_ts, "NO_OPEN"] = np.nan
+    data["high"].loc[friday_ts, "NO_HIGH"] = np.nan
+
+    mock_provider.get_universe_daily_data.return_value = data
+    mock_ex = MockExchangeSymbol.return_value
+    mock_ex.nasdaq_100 = symbols
+    mock_ex.sp_500 = []
+    mock_ex.russell_1000 = []
+    mock_repo.exists.return_value = False
+
+    count = strategy.run(analysis_date=friday)
+
+    traded = {c[1]["symbol"] for c in mock_repo.create_trade.call_args_list}
+    assert count == 4  # 2 valid stocks * 2 factors
+    assert traded == {"VALID_1", "VALID_2"}
+    assert "NO_OPEN" not in traded
+    assert "NO_HIGH" not in traded

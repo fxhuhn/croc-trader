@@ -21,7 +21,7 @@ from app.tools.market_holidays import MarketHolidayChecker
 from app.tools.symbol_lists import ExchangeSymbol
 from app.tools.trading_calendar import (
     get_current_us_trading_date,
-    get_last_completed_trading_day,
+    get_last_completed_us_trading_date,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,6 +176,8 @@ class MarketDataUpdater:
         symbol: str,
         ignore_today: bool,
         today_str: str,
+        *,
+        max_completed_date: str | None = None,
     ) -> tuple[list[MarketPrice], str, bool]:
         """Extracts and cleans market prices for a single symbol from DataFrame.
 
@@ -205,6 +207,19 @@ class MarketDataUpdater:
                     logger.debug(
                         "Skipping current day record for %s due to ignore_today flag",
                         symbol,
+                    )
+                    continue
+
+                if (
+                    max_completed_date is not None
+                    and symbol not in CONTINUOUS_FUTURES_SYMBOLS
+                    and price_model.date > max_completed_date
+                ):
+                    logger.debug(
+                        "Skipping unclosed US session record for %s on %s (cutoff=%s)",
+                        symbol,
+                        price_model.date,
+                        max_completed_date,
                     )
                     continue
 
@@ -285,8 +300,8 @@ class MarketDataUpdater:
                 ignore_today,
             )
 
-        target_trading_day = get_last_completed_trading_day(
-            get_current_us_trading_date(), MarketHolidayChecker()
+        target_trading_day = get_last_completed_us_trading_date(
+            holiday_checker=MarketHolidayChecker()
         ).strftime("%Y-%m-%d")
 
         bulk_data: list[MarketPrice] = []
@@ -306,6 +321,7 @@ class MarketDataUpdater:
                     symbol,
                     ignore_today,
                     today_str,
+                    max_completed_date=target_trading_day,
                 )
             )
             if not symbol_prices or has_integrity_error:
@@ -348,6 +364,7 @@ class MarketDataUpdater:
         *,
         ignore_today: bool,
         today_str: str,
+        max_completed_date: str | None = None,
     ) -> list[MarketPrice]:
         """Fetches and parses historical daily bars for a single symbol via TradingView."""
         records = self.tv_provider.fetch_symbol_history(
@@ -367,6 +384,18 @@ class MarketDataUpdater:
                     logger.debug(
                         "Skipping current day TradingView record for %s due to ignore_today flag",
                         symbol,
+                    )
+                    continue
+                if (
+                    max_completed_date is not None
+                    and symbol not in CONTINUOUS_FUTURES_SYMBOLS
+                    and price_model.date > max_completed_date
+                ):
+                    logger.debug(
+                        "Skipping unclosed US session TradingView record for %s on %s (cutoff=%s)",
+                        symbol,
+                        price_model.date,
+                        max_completed_date,
                     )
                     continue
                 parsed_prices.append(price_model)
@@ -417,6 +446,9 @@ class MarketDataUpdater:
             return 0
 
         today_str = get_current_us_trading_date().strftime("%Y-%m-%d")
+        max_completed_date = get_last_completed_us_trading_date(
+            holiday_checker=MarketHolidayChecker()
+        ).strftime("%Y-%m-%d")
         logger.info(
             "Triggering TradingView fetch/fallback for %d symbols...",
             len(failed_symbols),
@@ -439,6 +471,7 @@ class MarketDataUpdater:
                     number_of_bars,
                     ignore_today=ignore_today,
                     today_str=today_str,
+                    max_completed_date=max_completed_date,
                 )
             except (MemoryError, sqlite3.OperationalError):
                 raise

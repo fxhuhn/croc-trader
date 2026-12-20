@@ -10,7 +10,7 @@ from app.database.session import DatabaseSession
 from app.services.market.provider import ProviderInfrastructureError, YahooDataProvider
 from app.services.market.tv_provider import TradingViewDataProvider
 from app.services.market.updater import MarketDataUpdater
-from app.tools.trading_calendar import get_current_us_trading_date
+from app.tools.trading_calendar import get_last_completed_us_trading_date
 
 
 def test_yahoo_data_provider_fetch_batch_raw_finds_failures() -> None:
@@ -110,7 +110,7 @@ def test_market_updater_process_batch_identifies_empty_data_as_failure() -> None
         if symbol == "AAPL":
             return pd.DataFrame(
                 {"close": [100.0]},
-                index=pd.DatetimeIndex([get_current_us_trading_date()]),
+                index=pd.DatetimeIndex([get_last_completed_us_trading_date()]),
             )
         elif symbol == "PSTG":
             return pd.DataFrame({"close": [None]})
@@ -337,6 +337,75 @@ def test_fallback_to_tradingview_filters_today_invalid_rows_and_propagates_memor
     updater.tv_provider.fetch_symbol_history.side_effect = MemoryError("OOM")
     with pytest.raises(MemoryError, match="OOM"):
         updater._fallback_to_tradingview(["AAPL"], full_reload=False)
+
+
+@pytest.mark.tier1
+def test_market_updater_drops_unclosed_us_bars_for_equities_and_keeps_futures() -> None:
+    """Regression: Unclosed US-session bars must be skipped for equities (Yahoo & TV) but kept for futures."""
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+
+    # Yahoo path: AAPL has Thu + unclosed Fri; MNQ=F has unclosed Fri
+    aapl_df = pd.DataFrame(
+        {
+            "open": [100.0, 101.0],
+            "high": [102.0, 103.0],
+            "low": [99.0, 100.0],
+            "close": [101.0, 102.0],
+            "volume": [1000, 2000],
+        },
+        index=pd.DatetimeIndex(["2026-12-17", "2026-12-18"]),
+    )
+    aapl_prices, aapl_max, _ = updater._extract_symbol_market_prices(
+        aapl_df,
+        "AAPL",
+        ignore_today=False,
+        today_str="2026-12-18",
+        max_completed_date="2026-12-17",
+    )
+    assert [p.date for p in aapl_prices] == ["2026-12-17"]
+    assert aapl_max == "2026-12-17"
+
+    futures_df = aapl_df.copy()
+    futures_prices, futures_max, _ = updater._extract_symbol_market_prices(
+        futures_df,
+        "MNQ=F",
+        ignore_today=False,
+        today_str="2026-12-18",
+        max_completed_date="2026-12-17",
+    )
+    assert [p.date for p in futures_prices] == ["2026-12-17", "2026-12-18"]
+    assert futures_max == "2026-12-18"
+
+    # TradingView path: unclosed Fri bar dropped for AAPL
+    updater.tv_provider.fetch_symbol_history.return_value = [
+        {
+            "date": "2026-12-17",
+            "open": 100.0,
+            "high": 102.0,
+            "low": 99.0,
+            "close": 101.0,
+            "volume": 1000,
+        },
+        {
+            "date": "2026-12-18",
+            "open": 101.0,
+            "high": 103.0,
+            "low": 100.0,
+            "close": 102.0,
+            "volume": 2000,
+        },
+    ]
+    tv_prices = updater._collect_tradingview_symbol_prices(
+        "AAPL",
+        number_of_bars=5,
+        ignore_today=False,
+        today_str="2026-12-18",
+        max_completed_date="2026-12-17",
+    )
+    assert [p.date for p in tv_prices] == ["2026-12-17"]
 
 
 @pytest.mark.tier1

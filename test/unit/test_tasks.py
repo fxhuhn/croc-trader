@@ -419,7 +419,7 @@ def test_run_daily_strategy_check_rejects_stale_cutoff_and_alerts() -> None:
     app.extensions["holiday_checker"] = mock_holiday
     app.extensions["telegram"] = mock_bot
 
-    with patch("app.tasks.get_last_completed_trading_day") as mock_last_trading_day:
+    with patch("app.tasks.get_last_completed_us_trading_date") as mock_last_trading_day:
         mock_last_trading_day.return_value.strftime.return_value = "2026-11-23"
         run_daily_strategy_check(app)
 

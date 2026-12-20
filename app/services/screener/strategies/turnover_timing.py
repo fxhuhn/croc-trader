@@ -163,9 +163,9 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         if not data_frames or "close" not in data_frames or data_frames["close"].empty:
             return 0
 
-        # Find last available trading day
-        closes = data_frames["close"].ffill()
-        setup_date = self._resolve_target_date(closes, analysis_timestamp)
+        # Find last available trading day using real (non-forward-filled) closes
+        valid_closes = self._filter_valid_trading_dates(data_frames["close"])
+        setup_date = self._resolve_target_date(valid_closes, analysis_timestamp)
         if setup_date is None:
             return 0
 
@@ -186,6 +186,20 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
         self._report_signals_to_telegram(candidates, setup_date)
 
         return count
+
+    @staticmethod
+    def _filter_valid_trading_dates(raw_closes: pd.DataFrame) -> pd.DataFrame:
+        """Filters out sparse dates whose non-null coverage is below the 50% quorum."""
+        if raw_closes.empty:
+            return raw_closes
+
+        non_null_counts = raw_closes.notna().sum(axis=1)
+        peak_count = int(non_null_counts.max())
+        if peak_count <= 0:
+            return raw_closes.iloc[0:0]
+
+        quorum = max(1, (peak_count + 1) // 2)
+        return raw_closes[non_null_counts >= quorum]
 
     def _resolve_target_date(
         self,
@@ -260,12 +274,28 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
 
         Uses vectorized Pandas operations to rank by turnover and filter by trend.
         """
-        closes = data_frames["close"].ffill()
-        highs = data_frames["high"].ffill()
-        lows = data_frames["low"].ffill()
+        raw_opens = data_frames["open"]
+        raw_highs = data_frames["high"]
+        raw_lows = data_frames["low"]
+        raw_closes = data_frames["close"]
         volumes = data_frames["volume"].fillna(0)
 
         try:
+            raw_open_at_setup = raw_opens.loc[setup_date]
+            raw_high_at_setup = raw_highs.loc[setup_date]
+            raw_low_at_setup = raw_lows.loc[setup_date]
+            raw_close_at_setup = raw_closes.loc[setup_date]
+            valid_ohlc_mask = (
+                raw_open_at_setup.notna()
+                & raw_high_at_setup.notna()
+                & raw_low_at_setup.notna()
+                & raw_close_at_setup.notna()
+            )
+
+            closes = raw_closes.ffill()
+            highs = raw_highs.ffill()
+            lows = raw_lows.ffill()
+
             # Slice inputs for calculation window
             required_window = self.configuration.sma_window
             start_location = max(0, closes.index.get_loc(setup_date) - required_window)
@@ -281,7 +311,7 @@ class TurnoverTimingStrategy(BaseStrategy[int]):
                 closes_slice, highs_slice, lows_slice, volumes_slice
             )
 
-            current_close = closes.loc[setup_date]
+            current_close = raw_close_at_setup.where(valid_ohlc_mask)
             current_sma_price = indicators_dict["sma_price"].loc[setup_date]
             current_sma_turnover = indicators_dict["sma_turnover"].loc[setup_date]
             current_atr = indicators_dict["atr"].loc[setup_date]

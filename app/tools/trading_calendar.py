@@ -29,6 +29,7 @@ SATURDAY: int = 5
 SUNDAY: int = 6
 DECEMBER_MONTH: int = 12
 US_MARKET_TIMEZONE: str = "America/New_York"
+US_MARKET_CLOSE_CUTOFF: datetime.time = datetime.time(16, 30)
 
 
 def get_current_us_trading_date(
@@ -51,7 +52,7 @@ def get_current_us_trading_timestamp(
 
 def is_trading_day(
     check_date: datetime.date,
-    holiday_checker: MarketHolidayChecker | None = None,
+    holiday_checker: HolidayCheckerProtocol | None = None,
 ) -> bool:
     """Checks whether check_date is an active market trading day.
 
@@ -71,7 +72,7 @@ def is_trading_day(
 
 def get_last_completed_trading_day(
     reference_date: datetime.date,
-    holiday_checker: MarketHolidayChecker | None = None,
+    holiday_checker: HolidayCheckerProtocol | None = None,
 ) -> datetime.date:
     """Calculates the most recent completed market trading day.
 
@@ -93,6 +94,43 @@ def get_last_completed_trading_day(
         candidate_date -= datetime.timedelta(days=1)
 
     return candidate_date
+
+
+def get_last_completed_us_trading_date(
+    now_us: datetime.datetime | None = None,
+    holiday_checker: HolidayCheckerProtocol | None = None,
+    *,
+    timezone_name: str = US_MARKET_TIMEZONE,
+) -> datetime.date:
+    """Returns the most recent completed US equity trading date.
+
+    Applies the US regular-session settlement cutoff (16:30 America/New_York):
+    on a trading day at or after 16:30 ET, returns that trading date; before
+    16:30 ET or on weekends/holidays, returns the previous completed trading day.
+
+    Args:
+        now_us: Optional reference datetime (converted to US market timezone if aware).
+        holiday_checker: Optional holiday checker instance.
+        timezone_name: IANA timezone name for US market hours.
+
+    Returns:
+        datetime.date: Most recent completed US trading date.
+    """
+    us_zone = ZoneInfo(timezone_name)
+    if now_us is None:
+        current_us = datetime.datetime.now(us_zone)
+    elif now_us.tzinfo is not None:
+        current_us = now_us.astimezone(us_zone)
+    else:
+        current_us = now_us
+
+    checker = holiday_checker or MarketHolidayChecker()
+    if (
+        is_trading_day(current_us.date(), checker)
+        and current_us.time() >= US_MARKET_CLOSE_CUTOFF
+    ):
+        return current_us.date()
+    return get_last_completed_trading_day(current_us.date(), checker)
 
 
 def get_next_trading_day(
@@ -332,8 +370,13 @@ __all__ = [
     "SATURDAY",
     "SUNDAY",
     "THURSDAY",
+    "US_MARKET_CLOSE_CUTOFF",
+    "US_MARKET_TIMEZONE",
     "WEDNESDAY",
+    "get_current_us_trading_date",
+    "get_current_us_trading_timestamp",
     "get_last_completed_trading_day",
+    "get_last_completed_us_trading_date",
     "get_next_trading_day",
     "get_remaining_trading_days_in_month",
     "get_trading_day_of_month",
