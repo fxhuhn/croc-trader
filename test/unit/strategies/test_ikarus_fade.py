@@ -208,6 +208,11 @@ def test_select_ikarus_candidates_enforces_ranking_share_class_and_sector_cap() 
         make_candidate("H3", 0.02, "Health Care"),  # exceeds max_setups=8
     ]
 
+    stub_filter = MagicMock(spec=SymbolFilter)
+    stub_filter.get_related_symbols.side_effect = lambda symbol: (
+        {"GOOG", "GOOGL"} if symbol in {"GOOG", "GOOGL"} else {symbol}
+    )
+
     selected = select_ikarus_candidates(
         candidates,
         IkarusSelectionContext(
@@ -216,7 +221,7 @@ def test_select_ikarus_candidates_enforces_ranking_share_class_and_sector_cap() 
             active_sector_counts={"Information Technology": 2},
         ),
         configuration=IkarusFadeConfiguration(max_setups=8, max_same_sector=5),
-        symbol_filter=SymbolFilter(),
+        symbol_filter=stub_filter,
     )
 
     selected_symbols = [item.symbol for item in selected]
