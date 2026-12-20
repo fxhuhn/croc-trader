@@ -1474,8 +1474,8 @@ def test_view_analytics_monthly_matrix_excludes_croc_trades(
         assert b"Dip Buyer" in response.data
         assert b"+10,0%" in response.data
 
-        # Portfolio Month 1 average is 10.0% / 8 = 1.2%, not skewed by Croc trades (+50.0%)
-        assert b"+1,2%" in response.data
+        # Portfolio Month 1 average is 10.0% / 9 = 1.1%, not skewed by Croc trades (+50.0%)
+        assert b"+1,1%" in response.data
 
 
 def test_view_analytics_monthly_matrix_compounded_return(
@@ -1524,8 +1524,8 @@ def test_view_analytics_monthly_matrix_compounded_return(
         assert b"+20,0%" in response.data
         # Dip Buyer Compounded Gesamt shows +8,0%
         assert b"+8,0%" in response.data
-        # Portfolio Month 1 average across 8 strategies (+20.0% / 8) shows +2,5%
-        assert b"+2,5%" in response.data
+        # Portfolio Month 1 average across 9 strategies (+20.0% / 9) shows +2,2%
+        assert b"+2,2%" in response.data
 
 
 def test_view_analytics_monthly_matrix_badge_styles(

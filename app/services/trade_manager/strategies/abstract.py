@@ -3,7 +3,7 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
-from typing import TYPE_CHECKING, Protocol, cast, final
+from typing import TYPE_CHECKING, Literal, Protocol, cast, final
 
 import pandas as pd
 
@@ -17,7 +17,14 @@ from ....tools.trading_calendar import (
     get_next_trading_day,
     is_last_trading_day_of_week,
 )
-from ....types import ExitReason, OrderType, TimeInForce, TradeData, TradeStatus
+from ....types import (
+    ExitReason,
+    OrderAction,
+    OrderType,
+    TimeInForce,
+    TradeData,
+    TradeStatus,
+)
 from ..types import TradeTransition
 
 if TYPE_CHECKING:
@@ -75,8 +82,17 @@ class BaseTradeStrategy(ABC):
     """
 
     name: str | Strategies = ""
+    trade_direction: Literal["long", "short"] = "long"
     FRIDAY_INDEX: int = FRIDAY
     THURSDAY_INDEX: int = THURSDAY
+
+    def _entry_order_action(self) -> OrderAction:
+        """Returns the broker order action for opening a position in this strategy."""
+        return "SELL" if self.trade_direction == "short" else "BUY"
+
+    def _exit_order_action(self) -> OrderAction:
+        """Returns the broker order action for closing a position in this strategy."""
+        return "BUY" if self.trade_direction == "short" else "SELL"
 
     def _is_end_of_trading_week(
         self,
@@ -327,7 +343,7 @@ class BaseTradeStrategy(ABC):
         entry_price: Decimal,
         options: OrderOptions | None = None,
     ) -> Order:
-        """Generates a standard Buy Entry Order."""
+        """Generates a directional Entry Order (BUY for long, SELL for short)."""
         resolved_options = options or OrderOptions()
         return self._create_order(
             OrderPayload(
@@ -335,7 +351,7 @@ class BaseTradeStrategy(ABC):
                 quantity=quantity,
                 mode="Entry",
                 entry=OrderLeg(
-                    action="BUY",
+                    action=self._entry_order_action(),
                     type=resolved_options.order_type,
                     price=entry_price,
                     quantity=quantity,
@@ -353,7 +369,7 @@ class BaseTradeStrategy(ABC):
         price: Decimal | None = None,
         options: OrderOptions | None = None,
     ) -> Order:
-        """Generates a standard Sell Exit Order."""
+        """Generates a directional Exit Order (SELL for long, BUY for short)."""
         resolved_options = options or OrderOptions(
             order_type="MKT", time_in_force="OPG"
         )
@@ -365,7 +381,7 @@ class BaseTradeStrategy(ABC):
                 entry=None,
                 exits=[
                     OrderLeg(
-                        action="SELL",
+                        action=self._exit_order_action(),
                         type=resolved_options.order_type,
                         price=price if price is not None else Decimal("0.0"),
                         quantity=quantity,

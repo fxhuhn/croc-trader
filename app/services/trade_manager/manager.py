@@ -19,6 +19,9 @@ from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
 from ...models import Order
 from ...services.market.updater import MarketDataUpdater
+from ...services.screener.strategies.ikarus_fade import (
+    DEFAULT_HISTORY_FETCH_DAYS as IKARUS_HISTORY_FETCH_DAYS,
+)
 from ...services.screener.strategies.ndx_momentum import NDXMomentumConfiguration
 from ...services.screener.strategies.wounded_bull_sprint import (
     DEFAULT_HISTORY_FETCH_DAYS,
@@ -43,6 +46,7 @@ from .strategies.bounce_bandit import BounceBanditTradeStrategy
 from .strategies.bridge_scout import BridgeScoutTradeStrategy
 from .strategies.dip_buyer import DipBuyerStrategy
 from .strategies.hold_target import HoldTargetStrategy
+from .strategies.ikarus_fade import IkarusFadeTradeStrategy
 from .strategies.ndx_momentum import (
     NDXMomentumTradeStrategy,
     ndx_created_trade_sort_key,
@@ -74,6 +78,15 @@ _SINGLE_POSITION_STRATEGIES: frozenset[Strategies] = frozenset(
         Strategies.BridgeScout,
         Strategies.BounceBandit,
         Strategies.WoundedBullSprint,
+        Strategies.IkarusFade,
+    }
+)
+
+# Strategies that explicitly permit a new same-day entry limit order on the
+# same symbol when the active position is scheduled to exit at the next Open.
+_SAME_DAY_REENTRY_STRATEGIES: frozenset[Strategies] = frozenset(
+    {
+        Strategies.IkarusFade,
     }
 )
 
@@ -179,6 +192,9 @@ class TradeManager:
             ),
             Strategies.BounceBandit: BounceBanditTradeStrategy(),
             Strategies.WoundedBullSprint: WoundedBullSprintTradeStrategy(),
+            Strategies.IkarusFade: IkarusFadeTradeStrategy(
+                symbol_filter=self.symbol_filter
+            ),
         }
 
         logger.info(
@@ -926,6 +942,16 @@ class TradeManager:
             for strategy in policies
         }
 
+        remaining_active_by_strategy: dict[Strategies, set[str]] = {
+            strategy: (
+                {item.upper().strip() for item in symbols}
+                - exiting_map.get(strategy, set())
+                if strategy in _SAME_DAY_REENTRY_STRATEGIES
+                else {item.upper().strip() for item in symbols}
+            )
+            for strategy, symbols in active_symbols_by_strategy.items()
+        }
+
         for trade in sorted_trades:
             symbol = str(trade.get("symbol", ""))
             resolved_strategy = self._resolve_strategy_name(
@@ -935,7 +961,7 @@ class TradeManager:
             if self._is_entry_order_blocked(
                 symbol,
                 resolved_strategy,
-                active_symbols_by_strategy,
+                remaining_active_by_strategy,
                 effective_active_by_strategy,
                 policies=policies,
             ):
@@ -990,7 +1016,11 @@ class TradeManager:
                 policy,
             )
 
-        if symbol in active_symbols_by_strategy.get(resolved_strategy, set()):
+        normalized_active = {
+            item.upper().strip()
+            for item in active_symbols_by_strategy.get(resolved_strategy, set())
+        }
+        if symbol.upper().strip() in normalized_active:
             logger.info(
                 "Skipping entry order for [%s] (%s) - position already active.",
                 symbol,
@@ -1098,6 +1128,8 @@ def _resolve_trade_lookback_days(strategy_name: str, lookback_days: int = 60) ->
     lowered = strategy_name.lower()
     if Strategies.WoundedBullSprint.lower() in lowered:
         return max(lookback_days, DEFAULT_HISTORY_FETCH_DAYS)
+    if Strategies.IkarusFade.lower() in lowered:
+        return max(lookback_days, IKARUS_HISTORY_FETCH_DAYS)
     if Strategies.BounceBandit.lower() in lowered:
         return max(lookback_days, 350)
     return lookback_days

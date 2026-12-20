@@ -169,6 +169,9 @@ class PortfolioConfig:
     wounded_bull_sprint: PortfolioStrategyConfig = field(
         default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
     )
+    ikarus_fade: PortfolioStrategyConfig = field(
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
+    )
 
     def get_budget(self, strategy_key: str) -> Decimal:
         """Returns the budget for a strategy. Decimal('0') if not budget-based."""
@@ -298,6 +301,7 @@ def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
         wounded_bull_sprint=get_strat_config(
             "wounded_bull_sprint", default_budget=Decimal("10000")
         ),
+        ikarus_fade=get_strat_config("ikarus_fade", default_budget=Decimal("10000")),
     )
 
 

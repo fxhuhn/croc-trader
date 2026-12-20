@@ -1,0 +1,75 @@
+{% extends "screener_base.html" %}
+
+{% block page_title %}Ikarus Fade (SHORT) Signale{% endblock %}
+{% block header_title %}Ikarus Fade (SHORT){% endblock %}
+{% block page_key %}ikarus_fade{% endblock %}
+
+{% block screener_card %}
+{% call cards.screener_card(row.symbol, None, row.context.get('entry_limit', row.entry_price or 0), "Short Limit (SELL LMT)") %}
+<div class="grid grid-cols-2 gap-x-6 text-xs mb-2">
+    <!-- Left Column -->
+    <div class="flex flex-col">
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Datum</span>
+            <span class="font-bold text-slate-800">{{ row.display_date }}</span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Richtung</span>
+            <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200/60">SHORT</span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Close</span>
+            <span class="font-bold text-slate-600 font-sans tabular-nums">
+                {{ row.context.get('setup_close') | de_number(2) }}
+            </span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Band(5)</span>
+            <span class="font-bold text-slate-600 font-sans tabular-nums">
+                {{ row.context.get('band_5') | de_number(2) }}
+            </span>
+        </div>
+    </div>
+    <!-- Right Column -->
+    <div class="flex flex-col">
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Vola (Score)</span>
+            <span class="font-bold text-orange-600 font-sans tabular-nums">
+                {% if row.context.get('setup_score') is not none %}
+                {{ (row.context.get('setup_score') * 100) | de_number(2) }}&nbsp;%
+                {% else %}-{% endif %}
+            </span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">PctRank (252)</span>
+            <span class="font-bold text-slate-800 font-sans tabular-nums">
+                {% if row.context.get('vola_pctrank') is not none %}
+                {{ row.context.get('vola_pctrank') | de_number(1) }}&nbsp;%
+                {% else %}-{% endif %}
+            </span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">ATR(3)</span>
+            <span class="font-bold text-slate-600 font-sans tabular-nums">
+                {{ row.context.get('atr_3') | de_number(2) }}
+            </span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Sektor</span>
+            <span class="font-bold text-slate-700 truncate max-w-[110px]" title="{{ row.context.get('sector', '-') }}">
+                {{ row.context.get('sector', '-') }}
+            </span>
+        </div>
+    </div>
+</div>
+
+<!-- Action Button (Chart) -->
+{{ cards.tradingview_btn(row.symbol) }}
+{% endcall %}
+{% endblock %}
+
+{% block footer_note %}
+<div class="mt-4 px-2 py-2 text-xs text-slate-600 font-medium tracking-wide text-center">
+    Short-Limit-Orders (max. 8/Abend, max. 5/Sektor) werden täglich nach US-Marktschluss berechnet.
+</div>
+{% endblock %}

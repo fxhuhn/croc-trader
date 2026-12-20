@@ -1,0 +1,116 @@
+{% extends "trades_base.html" %}
+
+{% block page_title %}Ikarus Fade (SHORT){% endblock %}
+{% block page_key %}ikarus_fade{% endblock %}
+{% block show_history_signal %}false{% endblock %}
+
+{% block active_trades %}
+{% if active_trades %}
+<section class="mb-12">
+    {{ render_section_header("Short Positions", icon="trending-down") }}
+
+    <!-- Mobile View (Accordion Cards) -->
+    <div class="md:hidden flex flex-col gap-4">
+        {% for trade in active_trades %}
+        {% call cards.trade_accordion_card(
+            symbol=trade.symbol,
+            pnl_value=trade.unrealized_pnl,
+            pnl_percentage=trade.pnl_percentage
+        ) %}
+            <div class="grid grid-cols-2 gap-8 items-start">
+                <!-- Left Column: Date & Quantity -->
+                <div class="flex flex-col">
+                    <div class="flex justify-between items-center py-1.5 border-b border-slate-100">
+                        <span class="text-slate-500 font-medium text-xs">Date</span>
+                        <span class="text-slate-700 font-bold text-xs font-sans tabular-nums">{{ trade.entry_date }} ({{ trade.days_held }}d)</span>
+                    </div>
+                    <div class="flex justify-between items-center py-1.5 border-b border-slate-100">
+                        <span class="text-slate-500 font-medium text-xs">Quantity</span>
+                        <span class="text-slate-700 font-bold text-xs font-sans tabular-nums">{{ trade.current_size|int }}</span>
+                    </div>
+                </div>
+
+                <!-- Right Column: Short Entry & Exit Trigger -->
+                <div class="flex flex-col">
+                    <div class="flex justify-between items-center py-1.5 border-b border-slate-100">
+                        <span class="text-slate-500 font-medium text-xs">Short Entry</span>
+                        <span class="font-sans tabular-nums text-slate-700 font-bold text-xs">{{ trade.entry_price | de_number(2) }}</span>
+                    </div>
+                    <div class="flex justify-between items-center py-1.5 border-b border-slate-100">
+                        <span class="text-slate-500 font-medium text-xs text-rose-600">Cover Trigger</span>
+                        <span class="font-sans tabular-nums text-rose-600 font-bold text-xs">C &lt; C[1] / TE (4d)</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Full Width TradingView Button -->
+            {{ tradingview_link(trade.symbol, text="View on TradingView", is_button=true) }}
+        {% endcall %}
+        {% endfor %}
+    </div>
+
+    <!-- Desktop Grid View -->
+    <div class="hidden md:block bg-white md:rounded-3xl md:shadow-sm border border-slate-200 overflow-hidden">
+        <!-- Desktop Header -->
+        <div class="grid grid-cols-7 gap-4 p-4 border-b border-slate-200 bg-slate-50 text-slate-600 font-medium text-sm">
+            <div>Date</div>
+            <div>Symbol</div>
+            <div class="text-right">Quantity</div>
+            <div class="text-right">Short Entry</div>
+            <div class="text-right">Last Price</div>
+            <div class="text-right">Cover Trigger</div>
+            <div class="text-right">Open PnL</div>
+        </div>
+
+        <!-- Active Trades List (Desktop) -->
+        <div class="divide-y divide-slate-100">
+            {% for trade in active_trades %}
+            <div class="hover:bg-slate-50/50 transition-colors">
+                <div class="grid grid-cols-7 gap-4 px-4 py-3.5 items-center text-sm">
+                    <!-- 1. Date -->
+                    <div class="text-slate-500 font-sans tabular-nums whitespace-nowrap">
+                        {{ trade.entry_date }} ({{ trade.days_held }}d)
+                    </div>
+
+                    <!-- 2. Symbol -->
+                    <div class="font-bold text-slate-700 whitespace-nowrap flex items-center gap-1.5">
+                        {{ tradingview_link(trade.symbol, is_button=false) }}
+                        <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200/60">SHORT</span>
+                    </div>
+
+                    <!-- 3. Quantity -->
+                    <div class="text-right font-sans tabular-nums text-slate-600 font-medium whitespace-nowrap">
+                        {{ trade.current_size|int }}
+                    </div>
+
+                    <!-- 4. Short Entry -->
+                    <div class="text-right font-sans tabular-nums text-slate-600 font-medium whitespace-nowrap">
+                        {{ trade.entry_price | de_number(2) }}
+                    </div>
+
+                    <!-- 5. Last Price -->
+                    <div class="text-right font-sans tabular-nums text-slate-900 font-bold whitespace-nowrap">
+                        {{ trade.current_price | de_number(2) }}
+                    </div>
+
+                    <!-- 6. Cover Trigger -->
+                    <div class="text-right text-xs text-rose-600 font-medium whitespace-nowrap">
+                        {% if trade.context and trade.context.get('exit_signal_date') %}
+                        EXIT NEXT OPEN
+                        {% else %}
+                        C &lt; C[1] / TE (4d)
+                        {% endif %}
+                    </div>
+
+                    <!-- 7. Open PnL -->
+                    <div class="flex flex-col items-end text-right whitespace-nowrap">
+                        {{ render_pnl_cell(trade.unrealized_pnl, trade.pnl_percentage) }}
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</section>
+{% endif %}
+{% endblock %}

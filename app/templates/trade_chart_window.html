@@ -223,23 +223,24 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     // Trade Arrow Markers (text rendered as wrapped multi-line badges below/above arrows)
+    const isShortTrade = (payload.direction || 'long').toLowerCase() === 'short';
     const markers = [];
     const labelSpecs = [];
     if (payload.entry_date) {
         markers.push({
             time: payload.entry_date,
-            position: 'belowBar',
-            color: '#10b981',
-            shape: 'arrowUp',
+            position: isShortTrade ? 'aboveBar' : 'belowBar',
+            color: isShortTrade ? '#f43f5e' : '#10b981',
+            shape: isShortTrade ? 'arrowDown' : 'arrowUp',
             text: '',
         });
         labelSpecs.push({
             time: payload.entry_date,
-            position: 'below',
-            title: 'ENTRY',
+            position: isShortTrade ? 'above' : 'below',
+            title: isShortTrade ? 'SHORT ENTRY' : 'ENTRY',
             priceText: formatDe(payload.entry_price) + '\u00a0$',
-            titleClass: 'text-emerald-700',
-            borderClass: 'border-emerald-200',
+            titleClass: isShortTrade ? 'text-rose-700' : 'text-emerald-700',
+            borderClass: isShortTrade ? 'border-rose-200' : 'border-emerald-200',
         });
     }
 
@@ -247,15 +248,15 @@ document.addEventListener('DOMContentLoaded', function () {
         const exitPositive = Boolean(payload.is_profitable);
         markers.push({
             time: payload.exit_date,
-            position: 'aboveBar',
+            position: isShortTrade ? 'belowBar' : 'aboveBar',
             color: exitPositive ? '#10b981' : '#f43f5e',
-            shape: 'arrowDown',
+            shape: isShortTrade ? 'arrowUp' : 'arrowDown',
             text: '',
         });
         labelSpecs.push({
             time: payload.exit_date,
-            position: 'above',
-            title: 'EXIT',
+            position: isShortTrade ? 'below' : 'above',
+            title: isShortTrade ? 'COVER EXIT' : 'EXIT',
             priceText: payload.exit_price ? (formatDe(payload.exit_price) + '\u00a0$') : '',
             titleClass: exitPositive ? 'text-emerald-700' : 'text-rose-700',
             borderClass: exitPositive ? 'border-emerald-200' : 'border-rose-200',

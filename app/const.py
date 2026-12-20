@@ -41,6 +41,9 @@ class Strategies(StrEnum):
     # Wounded Bull Sprint Strategy
     WoundedBullSprint = "wounded_bull_sprint"
 
+    # Ikarus Fade Strategy (Short)
+    IkarusFade = "ikarus_fade"
+
 
 STRATEGY_ALIASES = {
     # Bounce Bandit
@@ -106,6 +109,11 @@ STRATEGY_ALIASES = {
     "woundedbullsprint": Strategies.WoundedBullSprint,
     "wounded bull sprint": Strategies.WoundedBullSprint,
     "wbs": Strategies.WoundedBullSprint,
+    # Ikarus Fade
+    "ikarus_fade": Strategies.IkarusFade,
+    "ikarusfade": Strategies.IkarusFade,
+    "ikarus fade": Strategies.IkarusFade,
+    "ikarus": Strategies.IkarusFade,
 }
 
 # --- Trade Management Enums ---
@@ -134,6 +142,7 @@ class ExitReason(StrEnum):
     LOC_PROFIT = "LOC_PROFIT"
     TARGET_HIT = "TARGET_HIT"
     CLOSE_ABOVE_PREV_HIGH = "CLOSE_ABOVE_PREV_HIGH"
+    CLOSE_BELOW_PREV_CLOSE = "CLOSE_BELOW_PREV_CLOSE"
 
     # Stop / Time Exits
     STOP_LOSS = "STOP_LOSS"
@@ -328,6 +337,15 @@ STRATEGY_REGISTRY: dict[Strategies, StrategyMetadata] = {
         hex_color="#10b981",
         bg_color_class="bg-emerald-600",
         badge_class="bg-emerald-50 text-emerald-700 border-emerald-200/60",
+    ),
+    Strategies.IkarusFade: StrategyMetadata(
+        strategy=Strategies.IkarusFade,
+        display_name="Ikarus Fade",
+        export_name="IkarusFade",
+        allocator_label="IkarusFade",
+        hex_color="#ea580c",
+        bg_color_class="bg-orange-600",
+        badge_class="bg-orange-50 text-orange-700 border-orange-200/60",
     ),
     Strategies.CrocSetup: StrategyMetadata(
         strategy=Strategies.CrocSetup,

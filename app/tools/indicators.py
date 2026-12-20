@@ -1,8 +1,11 @@
 import datetime
 
+import numpy as np
 import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
 
 MIN_RSI_INVERSION_WINDOW = 2
+MIN_PERCENT_RANK_WINDOW = 2
 MAX_RSI_VALUE = 100.0
 
 
@@ -234,3 +237,62 @@ def calculate_mtd_return(
 
     current_close = float(valid_closes.iloc[-1])
     return (current_close / base_close) - 1.0
+
+
+def calculate_rolling_lowest(series: pd.Series, window: int) -> pd.Series:
+    """Calculates the rolling minimum over the last ``window`` bars (inclusive).
+
+    Args:
+        series: Input price series (e.g., closing prices).
+        window: Positive rolling lookback length.
+
+    Returns:
+        pd.Series: Rolling minimum values aligned with ``series.index``.
+
+    Raises:
+        ValueError: If ``series`` is empty or ``window < 1``.
+    """
+    if series.empty:
+        raise ValueError("Cannot calculate rolling lowest: series is empty.")
+    if window < 1:
+        raise ValueError(f"Rolling lowest window must be >= 1, got {window}.")
+    return series.rolling(window=window).min()
+
+
+def calculate_rolling_percent_rank(series: pd.Series, window: int = 252) -> pd.Series:
+    """Calculates the RealTest-compatible rolling time-series PercentRank (0..100).
+
+    For each bar ``i >= window - 1``, evaluates the slice ``[i - window + 1 .. i]``
+    and computes ``(count(values < current) / (window - 1)) * 100.0``. Windows
+    containing any NaN yield NaN. Zero lookahead bias by construction.
+
+    Args:
+        series: Numeric indicator series for a single symbol.
+        window: Rolling window length (must be >= 2). Defaults to 252.
+
+    Returns:
+        pd.Series: Rolling percentile rank series on a 0..100 scale.
+
+    Raises:
+        ValueError: If ``series`` is empty or ``window < 2``.
+    """
+    if series.empty:
+        raise ValueError("Cannot calculate PercentRank: series is empty.")
+    if window < MIN_PERCENT_RANK_WINDOW:
+        raise ValueError(
+            f"PercentRank window must be >= {MIN_PERCENT_RANK_WINDOW}, got {window}."
+        )
+
+    values = series.to_numpy(dtype=float)
+    total_bars = len(values)
+    result = np.full(total_bars, np.nan, dtype=float)
+    if total_bars < window:
+        return pd.Series(result, index=series.index)
+
+    windows = sliding_window_view(values, window_shape=window)
+    current_values = windows[:, -1:]
+    valid_mask = ~np.isnan(windows).any(axis=1)
+    strictly_less_counts = np.sum(windows < current_values, axis=1)
+    ranks = (strictly_less_counts / float(window - 1)) * 100.0
+    result[window - 1 :] = np.where(valid_mask, ranks, np.nan)
+    return pd.Series(result, index=series.index)

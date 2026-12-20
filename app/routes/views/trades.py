@@ -441,6 +441,18 @@ def view_trades_wounded_bull_sprint() -> str:
     )
 
 
+@views_bp.route("/trades/ikarus-fade", methods=["GET"])
+@views_bp.route("/trades/ikarus_fade", methods=["GET"])
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
+def view_trades_ikarus_fade() -> str:
+    """Displays the Ikarus Fade (Short) trade history and active positions."""
+    return _render_standard_strategy_trades(
+        "trades_ikarus_fade.html",
+        Strategies.IkarusFade,
+        include_index_stats=False,
+    )
+
+
 def _prepare_active_orders(orders: list[dict[str, object]]) -> list[dict[str, object]]:
     """Groups and sorts active orders hierarchically."""
     if not orders:

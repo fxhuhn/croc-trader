@@ -45,6 +45,7 @@ def test_strategy_registry_derived_maps_preserve_ui_contracts() -> None:
         "Bridge Scout",
         "Bounce Bandit",
         "Wounded Bull Sprint",
+        "Ikarus Fade",
     )
     groups = get_strategy_groups()
     assert list(groups.keys()) == list(ACTIVE_STRATEGY_GROUP_NAMES)

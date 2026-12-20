@@ -41,6 +41,7 @@ from ..tools.symbol_filter import SymbolFilter
 from .screener.strategies.bounce_bandit import BounceBanditStrategy
 from .screener.strategies.bridge_scout import BridgeScoutStrategy
 from .screener.strategies.dip_buyer import DipBuyerStrategy
+from .screener.strategies.ikarus_fade import IkarusFadeStrategy
 from .screener.strategies.ndx_momentum import NDXMomentumScreener
 from .screener.strategies.tgim import TGIMStrategy
 from .screener.strategies.turnover_timing import TurnoverTimingStrategy
@@ -156,6 +157,12 @@ def register_services(app: "Flask", config: "ConfigManager") -> None:
             data_provider=md_provider,
             telegram_bot=telegram,
             holiday_checker=holiday_checker,
+        ),
+        IkarusFadeStrategy(
+            trade_repository=trade_repository,
+            data_provider=md_provider,
+            telegram_bot=telegram,
+            symbol_filter=symbol_filter,
         ),
     ]
 

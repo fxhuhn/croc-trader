@@ -95,6 +95,16 @@ def _build_chart_candles(dataframe: pd.DataFrame) -> list[TradeCandleRecord]:
     return candles
 
 
+def _resolve_trade_direction(trade_view: TradeViewData) -> str:
+    """Extracts normalized trade direction ('long' or 'short') from TradeViewData."""
+    context = trade_view.get("context")
+    if isinstance(context, dict):
+        raw_direction = str(context.get("direction") or "long").lower().strip()
+        if raw_direction == "short":
+            return "short"
+    return "long"
+
+
 def _build_empty_chart_context(
     trade_view: TradeViewData, target_price: float | None
 ) -> TradeChartContext:
@@ -108,6 +118,7 @@ def _build_empty_chart_context(
         target_price=target_price,
         exit_reason="",
         is_profitable=True,
+        direction=_resolve_trade_direction(trade_view),
     )
     return TradeChartContext(
         trade=trade_view,
@@ -171,6 +182,7 @@ def build_trade_chart_context(
         target_price=target_price,
         exit_reason=str(trade_view.get("exit_reason") or ""),
         is_profitable=realized_pnl_val >= 0.0,
+        direction=_resolve_trade_direction(trade_view),
     )
 
     return TradeChartContext(

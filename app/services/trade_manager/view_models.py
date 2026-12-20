@@ -102,6 +102,7 @@ class TradeChartPayload(TypedDict):
     target_price: float | None
     exit_reason: str
     is_profitable: bool
+    direction: str
 
 
 class TradeChartContext(TypedDict):

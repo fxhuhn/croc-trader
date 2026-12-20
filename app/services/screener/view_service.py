@@ -116,7 +116,11 @@ def _sort_candidates_by_score(
             key=lambda item: _extract_context_score(item, "momentum_score"),
             reverse=True,
         )
-    elif strategy_value in (Strategies.DipBuyer, Strategies.WoundedBullSprint):
+    elif strategy_value in (
+        Strategies.DipBuyer,
+        Strategies.WoundedBullSprint,
+        Strategies.IkarusFade,
+    ):
         candidates.sort(
             key=lambda item: _extract_context_score(item, "setup_score"),
             reverse=True,

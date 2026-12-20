@@ -663,8 +663,15 @@ class TradeViewService:
                 dates = rows["date"].tolist()
                 prices = rows["close"].tolist()
 
-                # Determine color based on PnL first, else price action
-                is_positive = prices[-1] >= prices[0]
+                # Determine color based on PnL first, else directional price action
+                direction = str(
+                    (trade.get("context") or {}).get("direction", "long")
+                ).lower()
+                is_positive = (
+                    prices[-1] <= prices[0]
+                    if direction == "short"
+                    else prices[-1] >= prices[0]
+                )
                 if trade["unrealized_pnl"] != 0:
                     is_positive = trade["unrealized_pnl"] > 0
 

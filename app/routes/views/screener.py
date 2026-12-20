@@ -63,6 +63,9 @@ def _get_strategy_overview(
     count_wbs = len(
         signals_repository.get_trade_candidates(Strategies.WoundedBullSprint, limit=100)
     )
+    count_ikarus = len(
+        signals_repository.get_trade_candidates(Strategies.IkarusFade, limit=100)
+    )
 
     return [
         {
@@ -128,6 +131,14 @@ def _get_strategy_overview(
             "icon": "shield-alert",
             "count": count_wbs,
             "is_active": count_wbs > 0,
+        },
+        {
+            "id": "ikarus-fade",
+            "name": "Ikarus Fade",
+            "desc": "Short Mean-Reversion auf überdehnte S&P 500 Titel.",
+            "icon": "trending-down",
+            "count": count_ikarus,
+            "is_active": count_ikarus > 0,
         },
     ]
 
@@ -262,3 +273,18 @@ def view_screener_wounded_bull_sprint() -> str:
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.WoundedBullSprint, limit=limit)
     return render_template("screener_wounded_bull_sprint.html", results=results)
+
+
+@views_bp.route("/screener/ikarus-fade", methods=["GET"])
+@views_bp.route("/screener/ikarus_fade", methods=["GET"])
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
+def view_screener_ikarus_fade() -> str:
+    """Displays the Ikarus Fade (Short) screener with current candidates.
+
+    Returns:
+        str: Rendered HTML template with Ikarus Fade candidates list.
+    """
+    limit = parse_clamped_int_param("limit", 50)
+    service = _get_screener_view_service()
+    results = service.get_candidates(Strategies.IkarusFade, limit=limit)
+    return render_template("screener_ikarus_fade.html", results=results)

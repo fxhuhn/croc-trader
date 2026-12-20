@@ -213,6 +213,60 @@ def extract_symbols_from_tables(
     return []
 
 
+def extract_symbol_sectors_from_tables(
+    tables: Sequence[pd.DataFrame],
+    search_columns: Sequence[str],
+    sector_columns: Sequence[str] = ("GICS Sector", "Sector"),
+) -> dict[str, str]:
+    """Extracts a cleaned ``symbol -> sector`` mapping from parsed HTML tables.
+
+    Args:
+        tables: Sequence of parsed HTML DataFrames (e.g. Wikipedia S&P 500 page).
+        search_columns: Candidate ticker column names (e.g. 'Symbol', 'Ticker').
+        sector_columns: Candidate sector column names (e.g. 'GICS Sector').
+
+    Returns:
+        dict[str, str]: Mapping of cleaned ticker symbols to non-empty sector names.
+    """
+    normalized_symbol_cols = {col.strip().lower() for col in search_columns}
+    normalized_sector_cols = {col.strip().lower() for col in sector_columns}
+
+    for table in tables:
+        symbol_col = next(
+            (
+                c
+                for c in table.columns
+                if str(c).strip().lower() in normalized_symbol_cols
+            ),
+            None,
+        )
+        sector_col = next(
+            (
+                c
+                for c in table.columns
+                if str(c).strip().lower() in normalized_sector_cols
+            ),
+            None,
+        )
+        if symbol_col is None or sector_col is None:
+            continue
+
+        sector_map: dict[str, str] = {}
+        for raw_symbol, raw_sector in zip(
+            table[symbol_col], table[sector_col], strict=False
+        ):
+            if pd.isna(raw_symbol) or pd.isna(raw_sector):
+                continue
+            cleaned = clean_symbol(str(raw_symbol))
+            sector_text = str(raw_sector).strip()
+            if cleaned and sector_text and sector_text.lower() != "nan":
+                sector_map[cleaned] = sector_text
+        if sector_map:
+            return dict(sorted(sector_map.items()))
+
+    return {}
+
+
 # --- Imperative Shell (Singleton, I/O, Cache & Thread Orchestration) ---
 
 
@@ -247,6 +301,7 @@ class ExchangeSymbol:
 
             self._cache_file: Path | None = cache_file
             self._sp_500: list[str] = []
+            self._sp_500_sectors: dict[str, str] = {}
             self._sp_100: list[str] = []
             self._nasdaq_100: list[str] = []
             self._dow_30: list[str] = []
@@ -292,6 +347,16 @@ class ExchangeSymbol:
                 return
 
             self._sp_500 = list(cached_data.get("sp_500", []))
+            raw_sp500_sectors = cached_data.get("sp_500_sectors", {})
+            self._sp_500_sectors = (
+                {
+                    str(k): str(v)
+                    for k, v in raw_sp500_sectors.items()
+                    if str(k).strip() and str(v).strip()
+                }
+                if isinstance(raw_sp500_sectors, dict)
+                else {}
+            )
             self._sp_100 = list(cached_data.get("sp_100", []))
             self._nasdaq_100 = list(cached_data.get("nasdaq_100", []))
             self._dow_30 = list(cached_data.get("dow_30", []))
@@ -327,6 +392,7 @@ class ExchangeSymbol:
             target_cache_file.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "sp_500": self._sp_500,
+                "sp_500_sectors": self._sp_500_sectors,
                 "sp_100": self._sp_100,
                 "nasdaq_100": self._nasdaq_100,
                 "dow_30": self._dow_30,
@@ -370,8 +436,13 @@ class ExchangeSymbol:
                     cached_meta = self._metadata.get(source.cache_key, {})
 
                     # If not forced and Last-Modified matches cached value, skip parsing
+                    # unless S&P 500 GICS sector mapping has not been populated yet.
+                    missing_sectors = (
+                        source.cache_key == "sp_500" and not self._sp_500_sectors
+                    )
                     if (
                         not force
+                        and not missing_sectors
                         and url_meta.get("last_modified")
                         and url_meta.get("last_modified")
                         == cached_meta.get("last_modified")
@@ -470,6 +541,12 @@ class ExchangeSymbol:
 
                 symbols = extract_symbols_from_tables(tables, search_columns)
                 if symbols:
+                    if name == "S&P 500":
+                        sectors = extract_symbol_sectors_from_tables(
+                            tables, search_columns
+                        )
+                        if sectors:
+                            self._sp_500_sectors = sectors
                     return symbols
 
                 logger.warning(
@@ -489,6 +566,11 @@ class ExchangeSymbol:
     def sp_500(self) -> list[str]:
         """Returns a copy of S&P 500 symbols."""
         return self._sp_500.copy()
+
+    @property
+    def sp_500_sectors(self) -> dict[str, str]:
+        """Returns a copy of the S&P 500 symbol-to-GICS-sector mapping."""
+        return self._sp_500_sectors.copy()
 
     @property
     def sp_100(self) -> list[str]:
