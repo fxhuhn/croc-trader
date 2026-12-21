@@ -35,7 +35,6 @@ from ....tools.indicators import (
     calculate_rolling_percent_rank,
 )
 from ....tools.symbol_filter import SymbolFilter
-from ..models import SignalReportItem
 from .base import BaseStrategy
 
 logger = logging.getLogger(__name__)
@@ -366,7 +365,7 @@ class IkarusFadeStrategy(BaseStrategy[IkarusFadeConfiguration]):
         target_date_str: str,
     ) -> None:
         """Persists CREATED short setups and dispatches Telegram notification."""
-        report_items: list[SignalReportItem] = []
+        report_rows: list[dict[str, str]] = []
 
         for candidate in candidates:
             entry_limit = round(candidate.entry_limit, 4)
@@ -394,22 +393,20 @@ class IkarusFadeStrategy(BaseStrategy[IkarusFadeConfiguration]):
                 target=0.0,
                 context=trade_context,
             )
-            report_items.append(
-                SignalReportItem(
-                    symbol=candidate.symbol,
-                    action="SELL LMT (SHORT)",
-                    entry_price=entry_limit,
-                    details={
-                        "Vola": f"{candidate.vola * 100.0:.2f}%",
-                        "PctRank": f"{candidate.vola_pctrank:.1f}%",
-                        "Sektor": candidate.sector,
-                    },
-                )
+            report_rows.append(
+                {
+                    "SYM": candidate.symbol,
+                    "ENTRY": f"{entry_limit:.2f}",
+                    "Rank": f"{candidate.vola_pctrank:.1f}%",
+                }
             )
 
-        if self.telegram_bot and report_items:
-            self._send_telegram_report(
-                "Ikarus Fade (SHORT)", report_items, target_date_str
+        if self.telegram_bot and report_rows:
+            signal_count = len(report_rows)
+            signal_word = "signal" if signal_count == 1 else "signals"
+            self.telegram_bot.send_dataframe(
+                pd.DataFrame(report_rows),
+                title=f"Ikarus Fade (SHORT) ({signal_count} {signal_word})",
             )
 
     @override

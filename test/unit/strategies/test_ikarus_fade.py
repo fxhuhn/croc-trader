@@ -562,6 +562,14 @@ def test_screener_run_excludes_exiting_position_and_sends_telegram() -> None:
     assert call_kwargs["context"]["direction"] == "short"
     assert call_kwargs["context"]["sector"] == "Information Technology"
     mock_telegram.send_dataframe.assert_called_once()
+    sent_df = mock_telegram.send_dataframe.call_args.args[0]
+    assert list(sent_df.columns) == ["SYM", "ENTRY", "Rank"]
+    assert sent_df.iloc[0]["SYM"] == "TER"
+    assert sent_df.iloc[0]["Rank"].endswith("%")
+    assert (
+        mock_telegram.send_dataframe.call_args.kwargs["title"]
+        == "Ikarus Fade (SHORT) (1 signal)"
+    )
 
 
 def test_chart_context_exposes_short_direction() -> None:
