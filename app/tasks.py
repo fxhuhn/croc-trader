@@ -676,6 +676,7 @@ def _prewarm_target_routes(app: Flask) -> None:
         "/trades/bridge-scout",
         "/trades/bounce-bandit",
         "/trades/wounded-bull-sprint",
+        "/trades/ikarus-fade",
         "/screener",
         "/screener/dip-buyer",
         "/screener/turnover",
@@ -685,6 +686,7 @@ def _prewarm_target_routes(app: Flask) -> None:
         "/screener/bridge-scout",
         "/screener/bounce-bandit",
         "/screener/wounded-bull-sprint",
+        "/screener/ikarus-fade",
     ]
 
     logger.info("🔥 Starting pre-warming of registered routes...")
