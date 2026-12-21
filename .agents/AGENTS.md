@@ -83,7 +83,8 @@ whenever a task involves:
 | New components, architecture changes, contracts, state/data flows, or architecture review | `architecture-specification` |
 | Implementation or modification of Python code | `python-craftsman` |
 | Behavior changes, bug fixes, new logic, regression testing, or explicit test requests | `python-tester` |
-| Non-trivial Python changes or explicit quality/architecture review | `python-auditor` |
+| Non-trivial Python changes or explicit quality/architecture review of a change set | `python-auditor` |
+| Proactive read-only repository/module housekeeping, tech-debt, or dead-code review (outside active change-set gates) | `python-housekeeping-review` |
 | Trust boundaries, external input, persistence, files, subprocesses, network, secrets, monetary values, orders, dependencies, or security review | `python-security` |
 | Architecture documentation sync (only for triggers defined in its skill) | `architecture-sync` |
 | Historical EOD market-data providers, fallback, provenance, sync, and data-quality contracts | `data-ingestion` |
