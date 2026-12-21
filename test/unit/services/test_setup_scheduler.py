@@ -1,6 +1,7 @@
 """Unit tests for scheduler configuration in app/services/setup.py."""
 
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 from app.services.setup import configure_scheduler
 
@@ -32,3 +33,29 @@ def test_configure_scheduler_morning_pipeline_schedule() -> None:
         assert "hour='7'" in str(trigger)
         assert "minute='0'" in str(trigger)
         assert "sun" not in str(trigger.fields[4])
+        assert trigger.timezone == ZoneInfo("Europe/Berlin")
+
+
+def test_configure_scheduler_uses_zoneinfo_timezones() -> None:
+    """Verifies all scheduled jobs use stdlib ZoneInfo timezones."""
+    mock_app = MagicMock()
+    mock_app.extensions = {"trade_manager": MagicMock()}
+    mock_config = MagicMock()
+    mock_config.get_db_path.return_value = "data/stocks.db"
+
+    with patch("app.services.setup.BackgroundScheduler") as mock_scheduler_class:
+        mock_scheduler = MagicMock()
+        mock_scheduler_class.return_value = mock_scheduler
+
+        configure_scheduler(mock_app, mock_config)
+
+        triggers_by_id = {
+            call.kwargs["id"]: call.kwargs["trigger"]
+            for call in mock_scheduler.add_job.call_args_list
+        }
+        assert triggers_by_id["market_data_update_ny"].timezone == ZoneInfo(
+            "America/New_York"
+        )
+        for job_id, trigger in triggers_by_id.items():
+            if job_id != "market_data_update_ny":
+                assert trigger.timezone == ZoneInfo("Europe/Berlin")

@@ -93,7 +93,6 @@ module = [
     "tvDatafeed",
     "scipy.*",
     "plotly.*",
-    "pytz.*",
     "apscheduler.*",
     "yaml.*",
     "yaml",

@@ -1,7 +1,7 @@
 import datetime
 import logging.config
+from zoneinfo import ZoneInfo
 
-import pytz
 from flask import Flask, Response, request, send_from_directory
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -15,6 +15,8 @@ from .routes import main_bp
 # Services Setup
 from .services.setup import configure_scheduler, register_services
 from .tools.formatting import format_german_number
+
+BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
 
 
 def create_app(config_object: ConfigManager = settings) -> Flask:
@@ -67,9 +69,8 @@ def create_app(config_object: ConfigManager = settings) -> Flask:
         try:
             dt = datetime.datetime.fromisoformat(str(utc_str))
             if dt.tzinfo is None:
-                dt = pytz.utc.localize(dt)
-            berlin_tz = pytz.timezone("Europe/Berlin")
-            dt_local = dt.astimezone(berlin_tz)
+                dt = dt.replace(tzinfo=datetime.UTC)
+            dt_local = dt.astimezone(BERLIN_TIMEZONE)
             return dt_local.strftime("%Y-%m-%d %H:%M:%S")
         except Exception:
             return str(utc_str)

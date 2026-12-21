@@ -1,8 +1,8 @@
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
-import pytz
 import yaml
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -204,6 +204,10 @@ def register_services(app: "Flask", config: "ConfigManager") -> None:
             )
 
 
+BERLIN_TIMEZONE = ZoneInfo("Europe/Berlin")
+NEW_YORK_TIMEZONE = ZoneInfo("America/New_York")
+
+
 def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
     """Configures the APScheduler background jobs."""
     scheduler = BackgroundScheduler()
@@ -218,7 +222,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
             day_of_week="mon-sat",
             hour=4,
             minute=30,
-            timezone=pytz.timezone("Europe/Berlin"),
+            timezone=BERLIN_TIMEZONE,
         ),
         id="symbol_universe_update",
         replace_existing=True,
@@ -233,7 +237,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
             day_of_week="mon-fri",
             hour=17,
             minute=0,
-            timezone=pytz.timezone("America/New_York"),
+            timezone=NEW_YORK_TIMEZONE,
         ),
         id="market_data_update_ny",
         max_instances=1,
@@ -248,7 +252,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
             day_of_week="mon-sat",
             hour=5,
             minute=15,
-            timezone=pytz.timezone("Europe/Berlin"),
+            timezone=BERLIN_TIMEZONE,
         ),
         id="market_data_update_berlin",
         max_instances=1,
@@ -259,9 +263,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
     scheduler.add_job(
         func=run_db_maintenance,
         args=[db_stocks],
-        trigger=CronTrigger(
-            day_of_week="sun", hour=4, timezone=pytz.timezone("Europe/Berlin")
-        ),
+        trigger=CronTrigger(day_of_week="sun", hour=4, timezone=BERLIN_TIMEZONE),
         id="db_maintenance",
         max_instances=1,
         replace_existing=True,
@@ -277,7 +279,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
             day_of_week="mon-sat",
             hour=7,
             minute=0,
-            timezone=pytz.timezone("Europe/Berlin"),
+            timezone=BERLIN_TIMEZONE,
         ),
         id="morning_eod_pipeline",
         max_instances=1,
@@ -289,7 +291,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
     scheduler.add_job(
         func=run_db_backup,
         args=[db_signals],
-        trigger=CronTrigger(hour=1, minute=0, timezone=pytz.timezone("Europe/Berlin")),
+        trigger=CronTrigger(hour=1, minute=0, timezone=BERLIN_TIMEZONE),
         id="daily_backup_signals",
         replace_existing=True,
     )
@@ -299,7 +301,7 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
         func=run_ignored_symbols_check,
         args=[db_stocks, app],
         trigger=CronTrigger(
-            day_of_week="sat", hour=9, minute=0, timezone=pytz.timezone("Europe/Berlin")
+            day_of_week="sat", hour=9, minute=0, timezone=BERLIN_TIMEZONE
         ),
         id="weekly_ignored_symbols_check",
         replace_existing=True,

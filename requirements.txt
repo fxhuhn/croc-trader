@@ -8,7 +8,6 @@ numpy==2.4.0
 pandas==2.3.3
 plotly==6.5.2
 python-dotenv==1.2.2
-pytz==2025.2
 PyYAML==6.0.3
 scipy==1.18.0
 yfinance==1.4.0
