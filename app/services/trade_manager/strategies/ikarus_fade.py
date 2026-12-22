@@ -202,15 +202,19 @@ class IkarusFadeTradeStrategy(BaseTradeStrategy):
         if quantity <= 0 or dataframe_history.empty:
             return None
 
+        latest_date_str = str(dataframe_history.iloc[-1]["date"])[:10]
         exit_signal_date = str(
             self._get_context_value(trade, "exit_signal_date") or ""
         ).strip()
+        has_active_exit_signal = bool(
+            exit_signal_date and exit_signal_date >= latest_date_str
+        )
         is_due, _, _ = is_ikarus_exit_due(
             trade,
             dataframe_history,
             max_bars_held=self.configuration.max_bars_held,
         )
-        if not exit_signal_date and not is_due:
+        if not has_active_exit_signal and not is_due:
             return None
 
         return self._create_exit_order(

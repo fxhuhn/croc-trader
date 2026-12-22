@@ -11,6 +11,9 @@ from unittest.mock import MagicMock
 import numpy as np
 import pandas as pd
 import pytest
+from hypothesis import given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 
 from app.const import ExitReason, Strategies, TradeStatus
 from app.services.screener.strategies.ikarus_fade import (
@@ -614,3 +617,196 @@ def test_chart_context_exposes_short_direction() -> None:
     )
     assert chart_context["chart_payload"]["direction"] == "short"
     assert chart_context["chart_payload"]["is_profitable"] is True
+
+
+# ---------------------------------------------------------------------------
+# 4. BVA Edge Cases, Defensive Guards & Tier-2 Property Tests
+# ---------------------------------------------------------------------------
+
+
+def test_ikarus_bva_guards_in_screener_and_trade_strategy() -> None:
+    # Empty / invalid inputs in pure core
+    assert is_ikarus_exit_due({"entry_date": None}, pd.DataFrame()) == (False, None, 0)
+    assert (
+        evaluate_ikarus_symbol("EMPTY", pd.DataFrame(), datetime.date(2026, 5, 1))
+        is None
+    )
+
+    zero_close_history = _build_ohlcv_history(total_bars=270, spike_last_bars=4)
+    zero_close_history.loc[zero_close_history.index[-1], "close"] = 0.0
+    last_date = datetime.date.fromisoformat(str(zero_close_history.iloc[-1]["date"]))
+    assert evaluate_ikarus_symbol("ZERO", zero_close_history, last_date) is None
+
+    # TradeStrategy guards: share-class duplicate, invalid entry_limit, stale exit_signal_date
+    stub_filter = MagicMock(spec=SymbolFilter)
+    stub_filter.get_related_symbols.side_effect = lambda sym: (
+        {"GOOG", "GOOGL"} if sym in {"GOOG", "GOOGL"} else {sym}
+    )
+    strategy = IkarusFadeTradeStrategy(symbol_filter=stub_filter)
+
+    candle = pd.Series(
+        {"date": "2026-05-02", "open": 100.0, "high": 110.0, "close": 105.0}
+    )
+    dup_trade = {
+        "id": 1,
+        "symbol": "GOOGL",
+        "strategy": Strategies.IkarusFade,
+        "status": TradeStatus.CREATED,
+        "entry_price": 105.0,
+        "signal_context": json.dumps(
+            {"direction": "short", "setup_date": "2026-05-01"}
+        ),
+    }
+    dup_transition = strategy.check_entry(
+        dup_trade, candle, pd.DataFrame(), active_symbols={"GOOG"}
+    )
+    assert dup_transition is not None
+    assert dup_transition.updates["status"] == TradeStatus.INVALIDATED
+
+    bad_limit_trade = {**dup_trade, "symbol": "AAPL", "entry_price": 0.0}
+    bad_transition = strategy.check_entry(bad_limit_trade, candle, pd.DataFrame())
+    assert bad_transition is not None
+    assert bad_transition.updates["status"] == TradeStatus.INVALIDATED
+
+    # get_daily_updates: empty history, non-due bar, and preserving existing exit_signal_date
+    assert strategy.get_daily_updates(dup_trade, pd.DataFrame()) == {}
+    rising_history = pd.DataFrame(
+        [
+            {
+                "date": "2026-05-01",
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0,
+            },
+            {
+                "date": "2026-05-02",
+                "open": 101.0,
+                "high": 103.0,
+                "low": 100.0,
+                "close": 102.0,
+            },
+        ]
+    )
+    active_non_due = {
+        "id": 2,
+        "symbol": "AAPL",
+        "strategy": Strategies.IkarusFade,
+        "status": TradeStatus.ACTIVE,
+        "entry_date": "2026-05-02",
+        "current_size": 50,
+        "signal_context": json.dumps({"direction": "short"}),
+    }
+    non_due_updates = strategy.get_daily_updates(active_non_due, rising_history)
+    assert non_due_updates["exit_signal_date"] is None
+    assert (
+        strategy.generate_orders(active_non_due, rising_history, budget=10000.0) is None
+    )
+
+    # Stale exit_signal_date (< latest_date) must NOT emit a duplicate exit order when not due
+    stale_trade = {
+        **active_non_due,
+        "signal_context": json.dumps(
+            {
+                "direction": "short",
+                "exit_signal_date": "2026-05-01",
+                "exit_trigger_reason": ExitReason.CLOSE_BELOW_PREV_CLOSE.value,
+            }
+        ),
+    }
+    preserved = strategy.get_daily_updates(stale_trade, rising_history)
+    assert preserved["exit_signal_date"] == "2026-05-01"
+    assert strategy.generate_orders(stale_trade, rising_history, budget=10000.0) is None
+
+    # Zero quantity must not generate an exit order
+    zero_qty_trade = {**active_non_due, "current_size": 0}
+    assert (
+        strategy.generate_orders(zero_qty_trade, rising_history, budget=10000.0) is None
+    )
+
+
+def test_screener_run_blocks_non_exiting_active_and_handles_empty_universe() -> None:
+    history = _build_ohlcv_history(total_bars=270, spike_last_bars=4)
+    target_date_str = str(history.iloc[-1]["date"])
+
+    mock_repo = MagicMock()
+    mock_repo.get_by_status.side_effect = lambda status: (
+        [
+            {
+                "symbol": "TER",
+                "strategy": Strategies.IkarusFade,
+                "entry_date": target_date_str,
+                "signal_context": json.dumps(
+                    {"direction": "short", "sector": "Information Technology"}
+                ),
+            }
+        ]
+        if status == TradeStatus.ACTIVE
+        else []
+    )
+    mock_provider = MagicMock()
+    mock_provider.get_batch_history.return_value = {"TER": history}
+
+    screener = IkarusFadeStrategy(
+        trade_repository=mock_repo,
+        data_provider=mock_provider,
+    )
+    screener.exchange_symbols = MagicMock()
+
+    # Empty universe -> returns 0 cleanly
+    screener.exchange_symbols.sp_500 = []
+    screener.exchange_symbols.sp_500_sectors = {}
+    assert screener.run(analysis_date=target_date_str) == 0
+
+    # Non-exiting active TER (close rising, bars_held=1) blocks duplicate TER setup
+    screener.exchange_symbols.sp_500 = ["TER"]
+    screener.exchange_symbols.sp_500_sectors = {}
+    assert screener.run(analysis_date=target_date_str) == 0
+    mock_repo.create_trade.assert_not_called()
+
+
+@pytest.mark.tier2
+@given(
+    values=st.lists(
+        st.floats(
+            min_value=0.01, max_value=1000.0, allow_nan=False, allow_infinity=False
+        ),
+        min_size=10,
+        max_size=40,
+    ),
+    window=st.integers(min_value=2, max_value=10),
+)
+@hypothesis_settings(max_examples=50, deadline=None)
+def test_hypothesis_percent_rank_bounds(values: list[float], window: int) -> None:
+    """Invariant: Non-NaN rolling PercentRank values always lie strictly within [0.0, 100.0]."""
+    result = calculate_rolling_percent_rank(pd.Series(values), window=window)
+    valid = result.dropna()
+    assert ((valid >= 0.0) & (valid <= 100.0)).all()
+
+
+@pytest.mark.tier2
+@given(
+    entry=st.decimals(
+        min_value=Decimal("1.00"), max_value=Decimal("2000.00"), places=2
+    ),
+    exit_price=st.decimals(
+        min_value=Decimal("1.00"), max_value=Decimal("2000.00"), places=2
+    ),
+    quantity=st.integers(min_value=1, max_value=5000),
+)
+@hypothesis_settings(max_examples=50, deadline=None)
+def test_hypothesis_short_pnl_antisymmetry(
+    entry: Decimal, exit_price: Decimal, quantity: int
+) -> None:
+    """Invariant: Short realized PnL is exact Decimal negation of Long realized PnL."""
+    strategy = IkarusFadeTradeStrategy()
+    short_trade = {"signal_context": json.dumps({"direction": "short"})}
+    long_trade = {"signal_context": json.dumps({"direction": "long"})}
+
+    short_pnl = strategy._calculate_directional_pnl(
+        short_trade, float(entry), float(exit_price), quantity
+    )
+    long_pnl = strategy._calculate_directional_pnl(
+        long_trade, float(entry), float(exit_price), quantity
+    )
+    assert short_pnl == -long_pnl
