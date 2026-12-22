@@ -146,6 +146,12 @@ def test_evaluate_ikarus_symbol_triggers_and_preserves_zero_lookahead() -> None:
     )
     assert candidate is not None
     assert candidate.symbol == "TEST"
+    assert candidate.setup_date == target_date.strftime("%Y-%m-%d")
+    assert candidate.close == pytest.approx(float(history.iloc[-1]["close"]))
+    assert candidate.low_5 == pytest.approx(float(history["close"].iloc[-5:].min()))
+    assert candidate.atr_63 > 0.0
+    assert candidate.atr_3 > 0.0
+    assert candidate.vola == pytest.approx(candidate.atr_3 / candidate.close)
     assert candidate.vola_pctrank > 85.0
     assert candidate.close > candidate.band_5
     assert candidate.entry_limit == pytest.approx(candidate.close + candidate.atr_3)
@@ -562,12 +568,28 @@ def test_screener_run_excludes_exiting_position_and_sends_telegram() -> None:
     call_kwargs = mock_repo.create_trade.call_args.kwargs
     assert call_kwargs["symbol"] == "TER"
     assert call_kwargs["strategy"] == Strategies.IkarusFade
-    assert call_kwargs["context"]["direction"] == "short"
-    assert call_kwargs["context"]["sector"] == "Information Technology"
+    assert call_kwargs["size"] == 0.0
+    assert call_kwargs["stop_loss"] == 0.0
+    assert call_kwargs["target"] == 0.0
+    assert call_kwargs["entry"] > 0.0
+    ctx = call_kwargs["context"]
+    assert ctx["direction"] == "short"
+    assert ctx["date"] == target_date_str
+    assert ctx["setup_date"] == target_date_str
+    assert ctx["sector"] == "Information Technology"
+    assert ctx["source"] == "ScreenerEngine"
+    assert ctx["entry_limit"] == call_kwargs["entry"]
+    assert ctx["setup_close"] > ctx["band_5"]
+    assert ctx["vola_pctrank"] > 85.0
+    assert ctx["setup_score"] > 0.0
+    assert ctx["atr_3"] > 0.0
+    assert ctx["atr_63"] > 0.0
+    assert ctx["low_5"] > 0.0
     mock_telegram.send_dataframe.assert_called_once()
     sent_df = mock_telegram.send_dataframe.call_args.args[0]
     assert list(sent_df.columns) == ["SYM", "ENTRY", "Rank"]
     assert sent_df.iloc[0]["SYM"] == "TER"
+    assert sent_df.iloc[0]["ENTRY"] == f"{call_kwargs['entry']:.2f}"
     assert sent_df.iloc[0]["Rank"].endswith("%")
     assert (
         mock_telegram.send_dataframe.call_args.kwargs["title"]
@@ -810,3 +832,79 @@ def test_hypothesis_short_pnl_antisymmetry(
         long_trade, float(entry), float(exit_price), quantity
     )
     assert short_pnl == -long_pnl
+
+
+def test_ikarus_boundary_operator_mutation_guards() -> None:
+    """Pins exact boundary operators (> vs >= and < vs <=) against mutations."""
+    # 1. High == entry_limit MUST fill (>= vs >)
+    strategy = IkarusFadeTradeStrategy()
+    created_trade = {
+        "id": 100,
+        "symbol": "PSX",
+        "strategy": Strategies.IkarusFade,
+        "status": TradeStatus.CREATED,
+        "entry_price": 150.0,
+        "signal_context": json.dumps(
+            {"direction": "short", "setup_date": "2026-05-01"}
+        ),
+    }
+    exact_touch_candle = pd.Series(
+        {"date": "2026-05-02", "open": 145.0, "high": 150.0, "close": 149.0}
+    )
+    exact_touch = strategy.check_entry(
+        created_trade, exact_touch_candle, pd.DataFrame()
+    )
+    assert exact_touch is not None
+    assert exact_touch.updates["status"] == TradeStatus.ACTIVE
+    assert exact_touch.updates["entry_price"] == pytest.approx(150.0)
+
+    # 2. Close == PrevClose MUST NOT trigger CLOSE_BELOW_PREV_CLOSE (< vs <=)
+    flat_close_history = pd.DataFrame(
+        [
+            {
+                "date": "2026-05-01",
+                "open": 100.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": 100.0,
+            },
+            {
+                "date": "2026-05-02",
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.0,
+            },
+        ]
+    )
+    is_due, reason, bars_held = is_ikarus_exit_due(
+        {"entry_date": "2026-05-02"}, flat_close_history
+    )
+    assert (is_due, reason, bars_held) == (False, None, 1)
+
+    # 3. vola_pctrank == min_percent_rank MUST NOT trigger (> vs >=)
+    # Build candidate history, measure exact pct_rank and band_5, then pin thresholds at exact equality
+    history = _build_ohlcv_history(total_bars=270, spike_last_bars=4)
+    target_date = datetime.date.fromisoformat(str(history.iloc[-1]["date"]))
+    baseline = evaluate_ikarus_symbol("EDGE", history, target_date)
+    assert baseline is not None
+    assert baseline.band_5 == pytest.approx(baseline.low_5 + 2.0 * baseline.atr_63)
+
+    # Setting min_percent_rank == baseline.vola_pctrank must reject (> vs >=)
+    at_rank_boundary = evaluate_ikarus_symbol(
+        "EDGE",
+        history,
+        target_date,
+        configuration=IkarusFadeConfiguration(min_percent_rank=baseline.vola_pctrank),
+    )
+    assert at_rank_boundary is None
+
+    # Setting band_atr_multiplier so band_5 == close must reject (> vs >=)
+    exact_multiplier = (baseline.close - baseline.low_5) / baseline.atr_63
+    at_band_boundary = evaluate_ikarus_symbol(
+        "EDGE",
+        history,
+        target_date,
+        configuration=IkarusFadeConfiguration(band_atr_multiplier=exact_multiplier),
+    )
+    assert at_band_boundary is None
