@@ -5,17 +5,13 @@
 {% block page_key %}ikarus_fade{% endblock %}
 
 {% block screener_card %}
-{% call cards.screener_card(row.symbol, None, row.context.get('entry_limit', row.entry_price or 0), "Short Limit (SELL LMT)") %}
+{% call cards.screener_card(row.symbol, None, row.context.get('entry_limit', row.entry_price or 0), "Sell") %}
 <div class="grid grid-cols-2 gap-x-6 text-xs mb-2">
     <!-- Left Column -->
     <div class="flex flex-col">
         <div class="flex justify-between py-1.5 border-b border-slate-100">
             <span class="text-slate-500 font-medium">Datum</span>
             <span class="font-bold text-slate-800">{{ row.display_date }}</span>
-        </div>
-        <div class="flex justify-between py-1.5 border-b border-slate-100">
-            <span class="text-slate-500 font-medium">Richtung</span>
-            <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200/60">SHORT</span>
         </div>
         <div class="flex justify-between py-1.5 border-b border-slate-100">
             <span class="text-slate-500 font-medium">Close</span>
