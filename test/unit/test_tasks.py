@@ -1,5 +1,6 @@
 """Unit tests for app/tasks.py achieving 100% test coverage."""
 
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +21,7 @@ from app.tasks import (
     run_db_maintenance,
     run_market_data_update,
     run_order_generation,
+    run_scheduled_morning_eod_pipeline,
     run_symbol_universe_update,
 )
 
@@ -490,3 +492,46 @@ def test_run_daily_eod_pipeline_fails_closed_when_preflight_sync_errors(
     assert "stocks.db locked" in str(summary.get("preflight_sync", ""))
     mock_tm.run_daily_cycle.assert_not_called()
     mock_engine.run_all.assert_not_called()
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    ("us_date", "expected_run_screener_and_orders"),
+    [
+        (date(2026, 12, 24), True),  # Thursday trading day (early close)
+        (date(2026, 12, 25), False),  # Friday US holiday (Christmas)
+        (date(2026, 12, 26), False),  # Saturday weekend
+        (date(2026, 12, 28), True),  # Monday trading day
+        (date(2026, 1, 19), False),  # Monday US holiday (MLK Day)
+    ],
+)
+def test_run_scheduled_morning_eod_pipeline_respects_us_trading_days(
+    us_date: date,
+    expected_run_screener_and_orders: bool,
+) -> None:
+    """Morning EOD pipeline runs settlement-only on weekends and US holidays."""
+    app = Flask(__name__)
+    holiday_checker = MagicMock()
+    holiday_checker.is_holiday.side_effect = lambda d: (
+        d
+        in {
+            date(2026, 1, 19),
+            date(2026, 12, 25),
+        }
+    )
+    app.extensions["holiday_checker"] = holiday_checker
+
+    with (
+        patch("app.tasks.get_current_us_trading_date", return_value=us_date),
+        patch(
+            "app.tasks.run_daily_eod_pipeline", return_value={"status": "success"}
+        ) as mock_pipeline,
+    ):
+        result = run_scheduled_morning_eod_pipeline(app)
+
+    assert result == {"status": "success"}
+    mock_pipeline.assert_called_once_with(
+        app,
+        run_screener_and_orders=expected_run_screener_and_orders,
+        include_preflight=True,
+    )

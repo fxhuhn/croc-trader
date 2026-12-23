@@ -17,10 +17,14 @@ from ....database.repositories.market_data_provider import MarketDataProvider
 from ....database.repositories.trade import TradeRepository
 from ....tools.market_holidays import MarketHolidayChecker
 from ....tools.trading_calendar import (
+    FRIDAY,
     MONDAY,
+    SATURDAY,
+    SUNDAY,
     get_last_completed_trading_day,
+    get_next_trading_day,
+    is_last_trading_day_of_week,
     is_trading_day,
-    roll_weekend_to_monday,
 )
 from ...telegram import TelegramBot
 from ..models import SignalReportItem
@@ -129,7 +133,7 @@ class TGIMStrategy(BaseStrategy[int]):
     def run(self, days: int = 0, analysis_date: str | None = None) -> int:
         """Executes the TGIM screening logic for the specified date."""
         resolved_date = self._resolve_analysis_date(days, analysis_date)
-        target_date = roll_weekend_to_monday(resolved_date)
+        target_date = self._roll_to_target_date(resolved_date)
         if not self._is_eligible_monday(target_date):
             return 0
 
@@ -310,16 +314,26 @@ class TGIMStrategy(BaseStrategy[int]):
             return raw_date
         return datetime.date.fromisoformat(str(raw_date)[:10])
 
+    def _roll_to_target_date(self, resolved_date: datetime.date) -> datetime.date:
+        """Rolls weekly close (Friday or holiday-adjusted Thursday) and weekend dates to the next trading day."""
+        if resolved_date.weekday() in (
+            FRIDAY,
+            SATURDAY,
+            SUNDAY,
+        ) or is_last_trading_day_of_week(resolved_date, self.holiday_checker):
+            return get_next_trading_day(resolved_date, self.holiday_checker)
+        return resolved_date
+
     def _resolve_target_date(
         self, days: int, analysis_date: str | None
     ) -> datetime.date:
         """Resolves the target analysis date as a datetime.date object.
 
-        If the analysis date falls on Friday (weekend setup bar), Saturday, or Sunday,
-        it automatically rolls forward to the target Monday for TGIM screening.
+        Rolls Friday, holiday-adjusted Thursday (before a Friday holiday),
+        Saturday, or Sunday forward to the next US trading day for TGIM screening.
         """
         resolved_date = self._resolve_analysis_date(days, analysis_date)
-        return roll_weekend_to_monday(resolved_date)
+        return self._roll_to_target_date(resolved_date)
 
     def _is_eligible_monday(self, target_date: datetime.date) -> bool:
         """Validates that target_date is a non-holiday Monday."""

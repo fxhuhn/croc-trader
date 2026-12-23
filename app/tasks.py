@@ -8,7 +8,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from flask import Flask, current_app, has_app_context
 
@@ -25,12 +24,12 @@ from .tools.symbol_lists import ExchangeSymbol, IndexDiff, SymbolRefreshResult
 from .tools.trading_calendar import (
     get_current_us_trading_date,
     get_last_completed_us_trading_date,
+    is_trading_day,
 )
 
 logger = logging.getLogger(__name__)
 
 HTTP_OK: int = 200
-SATURDAY_WEEKDAY: int = 5
 _EOD_PIPELINE_THREAD_LOCK = threading.Lock()
 
 
@@ -209,14 +208,18 @@ def run_daily_eod_pipeline(
 def run_scheduled_morning_eod_pipeline(app: Flask) -> dict[str, Any]:
     """Scheduled morning EOD entrypoint (mon-sat 07:00 Europe/Berlin).
 
-    Runs full pipeline Mon-Fri; runs settlement-only (Pre-Flight + TradeManager +
-    Cache) on Saturday morning to process Friday's US market close.
+    Runs full pipeline on active US trading days; runs settlement-only
+    (Pre-Flight + TradeManager + Cache) on weekends and US market holidays
+    so prior session closes settle without premature screening or orders.
     """
-    berlin_weekday = datetime.now(ZoneInfo("Europe/Berlin")).weekday()
-    is_saturday = berlin_weekday == SATURDAY_WEEKDAY
+    holiday_checker = app.extensions.get("holiday_checker") or MarketHolidayChecker()
+    is_us_trading_day = is_trading_day(
+        get_current_us_trading_date(),
+        holiday_checker=holiday_checker,
+    )
     return run_daily_eod_pipeline(
         app,
-        run_screener_and_orders=not is_saturday,
+        run_screener_and_orders=is_us_trading_day,
         include_preflight=True,
     )
 

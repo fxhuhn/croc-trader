@@ -658,3 +658,75 @@ def test_tgim_date_helpers_and_eligible_monday(
     assert holiday_strategy._resolve_setup_prices(
         thursday_latest, datetime.date(2026, 7, 20), "2026-07-20"
     ) == (Decimal("496.0"), 0.0, Decimal("496.0"), Decimal("499.0"))
+
+
+@pytest.mark.tier1
+def test_tgim_rolls_holiday_thursday_to_monday_and_creates_signal(
+    mock_trade_repo: MagicMock, mock_data_provider: MagicMock
+) -> None:
+    """When Friday is a US holiday (e.g. Christmas 2026-12-25), Thursday EOD rolls to Monday."""
+    holiday_checker = MagicMock(spec=MarketHolidayChecker)
+    holiday_checker.is_holiday.side_effect = lambda d: d == datetime.date(2026, 12, 25)
+    holiday_checker.get_holiday_name.side_effect = lambda d: (
+        "Christmas" if d == datetime.date(2026, 12, 25) else None
+    )
+
+    mock_data_provider.get_batch_history.return_value = {
+        "SPY": pd.DataFrame(
+            [
+                {"date": pd.Timestamp("2026-12-23"), "close": 598.50},
+                {"date": pd.Timestamp("2026-12-24"), "close": 595.00},
+            ]
+        )
+    }
+
+    strategy = TGIMStrategy(
+        trade_repository=mock_trade_repo,
+        data_provider=mock_data_provider,
+        holiday_checker=holiday_checker,
+    )
+
+    assert strategy._resolve_target_date(0, "2026-12-24") == datetime.date(2026, 12, 28)
+    assert strategy._resolve_target_date(0, "2026-12-25") == datetime.date(2026, 12, 28)
+    assert strategy._resolve_target_date(0, "2026-12-17") == datetime.date(2026, 12, 17)
+
+    hits = strategy.run(days=0, analysis_date="2026-12-24")
+
+    assert hits == 1
+    mock_data_provider.get_batch_history.assert_called_once_with(
+        symbols=["SPY"],
+        days=30,
+        end_date="2026-12-24",
+    )
+    mock_trade_repo.create_trade.assert_called_once()
+    call_kwargs = mock_trade_repo.create_trade.call_args.kwargs
+    assert call_kwargs["symbol"] == "SPY"
+    assert call_kwargs["entry"] == 595.0
+    assert call_kwargs["context"]["setup_date"] == "2026-12-28"
+    assert call_kwargs["context"]["date"] == "2026-12-28"
+
+
+@pytest.mark.tier1
+def test_tgim_skips_when_holiday_thursday_is_followed_by_monday_holiday(
+    mock_trade_repo: MagicMock, mock_data_provider: MagicMock
+) -> None:
+    """When both Friday and Monday are holidays, rolling lands on Tuesday and TGIM skips."""
+    holiday_checker = MagicMock(spec=MarketHolidayChecker)
+    holiday_checker.is_holiday.side_effect = lambda d: (
+        d
+        in {
+            datetime.date(2026, 12, 25),
+            datetime.date(2026, 12, 28),
+        }
+    )
+    holiday_checker.get_holiday_name.return_value = "Holiday"
+
+    strategy = TGIMStrategy(
+        trade_repository=mock_trade_repo,
+        data_provider=mock_data_provider,
+        holiday_checker=holiday_checker,
+    )
+
+    assert strategy._resolve_target_date(0, "2026-12-24") == datetime.date(2026, 12, 29)
+    assert strategy.run(days=0, analysis_date="2026-12-24") == 0
+    mock_trade_repo.create_trade.assert_not_called()
