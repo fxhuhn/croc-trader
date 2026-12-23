@@ -34,8 +34,3 @@ def get_screener_view_service() -> ScreenerViewService:
 def get_signal_repository() -> SignalRepository:
     """Returns a SignalRepository bound to signals.db."""
     return _get_signal_repository()
-
-
-def build_mcp_error(message: str, *, code: str = "error") -> dict[str, str]:
-    """Returns a uniform error payload dictionary for MCP tool responses."""
-    return {"status": code, "error": message}

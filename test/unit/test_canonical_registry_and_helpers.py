@@ -13,7 +13,6 @@ from app.const import (
     get_strategy_display_label_map,
     get_strategy_groups,
     get_strategy_hex_colors,
-    get_strategy_metadata,
 )
 from app.database.repositories.base import build_in_clause_sql
 from app.services.trade_manager.order_export import get_strategy_display_name
@@ -70,29 +69,6 @@ def test_strategy_registry_derived_maps_preserve_ui_contracts() -> None:
     assert (
         get_strategy_display_name(Strategies.TurnOverTiming_05) == "TurnoverTiming_0.5"
     )
-
-
-@pytest.mark.tier1
-@pytest.mark.parametrize(
-    ("raw", "expected_strategy"),
-    [
-        (Strategies.DipBuyer, Strategies.DipBuyer),
-        ("wbs", Strategies.WoundedBullSprint),
-        ("qqq_eom", Strategies.BridgeScout),
-        ("turnover 0.5", Strategies.TurnOverTiming_05),
-        ("unknown_strategy_xyz", None),
-    ],
-)
-def test_get_strategy_metadata_resolution(
-    raw: Strategies | str,
-    expected_strategy: Strategies | None,
-) -> None:
-    meta = get_strategy_metadata(raw)
-    if expected_strategy is None:
-        assert meta is None
-    else:
-        assert meta is not None
-        assert meta.strategy is expected_strategy
 
 
 @pytest.mark.tier1

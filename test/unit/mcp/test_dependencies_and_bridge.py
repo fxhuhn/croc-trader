@@ -9,7 +9,6 @@ import pytest
 from flask import Flask
 
 from app.mcp.dependencies import (
-    build_mcp_error,
     get_database_path,
     get_screener_view_service,
     get_signal_repository,
@@ -23,15 +22,6 @@ from app.services.screener.strategies.wounded_bull_sprint import (
     WoundedBullSprintParameters,
     WoundedBullSprintStrategy,
 )
-
-
-def test_build_mcp_error_default_and_custom_code() -> None:
-    """Verifies uniform MCP error payload generation."""
-    assert build_mcp_error("boom") == {"status": "error", "error": "boom"}
-    assert build_mcp_error("denied", code="forbidden") == {
-        "status": "forbidden",
-        "error": "denied",
-    }
 
 
 def test_mcp_dependencies_delegate_in_app_context(tmp_path: Path) -> None:

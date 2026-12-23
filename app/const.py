@@ -141,7 +141,6 @@ class ExitReason(StrEnum):
     LOC_HIT = "LOC_HIT"
     LOC_PROFIT = "LOC_PROFIT"
     TARGET_HIT = "TARGET_HIT"
-    CLOSE_ABOVE_PREV_HIGH = "CLOSE_ABOVE_PREV_HIGH"
     CLOSE_BELOW_PREV_CLOSE = "CLOSE_BELOW_PREV_CLOSE"
 
     # Stop / Time Exits
@@ -384,18 +383,6 @@ ACTIVE_STRATEGY_GROUP_NAMES: tuple[str, ...] = tuple(
         meta.display_name for meta in STRATEGY_REGISTRY.values() if meta.is_active_group
     )
 )
-
-
-def get_strategy_metadata(strategy: Strategies | str) -> StrategyMetadata | None:
-    """Returns canonical StrategyMetadata for a Strategies enum or raw alias string."""
-    resolved = (
-        strategy
-        if isinstance(strategy, Strategies)
-        else resolve_strategy_enum(strategy)
-    )
-    if resolved is None:
-        return None
-    return STRATEGY_REGISTRY.get(resolved)
 
 
 def get_strategy_groups() -> dict[str, list[Strategies | str]]:
