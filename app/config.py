@@ -122,14 +122,18 @@ def _to_config_decimal(value: object, default: Decimal = _ZERO_DECIMAL) -> Decim
 
 @dataclass(frozen=True)
 class PortfolioStrategyConfig:
-    """Sizing parameters for a single strategy stored as exact Decimal."""
+    """Sizing and optional regime-filter parameters for a single strategy."""
 
     budget: Decimal = _ZERO_DECIMAL
     risk_amount: Decimal = _ZERO_DECIMAL
+    market_filter_enabled: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "budget", _to_config_decimal(self.budget))
         object.__setattr__(self, "risk_amount", _to_config_decimal(self.risk_amount))
+        object.__setattr__(
+            self, "market_filter_enabled", bool(self.market_filter_enabled)
+        )
 
 
 @dataclass(frozen=True)
@@ -171,6 +175,9 @@ class PortfolioConfig:
     )
     ikarus_fade: PortfolioStrategyConfig = field(
         default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("10000"))
+    )
+    anchor_rui: PortfolioStrategyConfig = field(
+        default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("6666.67"))
     )
 
     def get_budget(self, strategy_key: str) -> Decimal:
@@ -227,12 +234,17 @@ def _parse_database_config(db_data: dict[str, Any]) -> DatabaseConfig:
 
 
 def _extract_strategy_config_from_dict(data: dict[str, Any]) -> PortfolioStrategyConfig:
-    """Extracts budget and risk from a strategy mapping."""
+    """Extracts budget, risk, and optional market filter flag from a strategy mapping."""
     raw_budget = data.get("budget", data.get("quantity", _ZERO_DECIMAL))
     raw_risk = data.get("risk_amount", _ZERO_DECIMAL)
+    raw_market_filter = data.get("market_filter_enabled", True)
     budget = _to_config_decimal(raw_budget)
     risk = _to_config_decimal(raw_risk)
-    return PortfolioStrategyConfig(budget=budget, risk_amount=risk)
+    return PortfolioStrategyConfig(
+        budget=budget,
+        risk_amount=risk,
+        market_filter_enabled=bool(raw_market_filter),
+    )
 
 
 def _parse_strategy_config_entry(strat_val: Any) -> PortfolioStrategyConfig:
@@ -302,6 +314,7 @@ def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
             "wounded_bull_sprint", default_budget=Decimal("10000")
         ),
         ikarus_fade=get_strat_config("ikarus_fade", default_budget=Decimal("10000")),
+        anchor_rui=get_strat_config("anchor_rui", default_budget=Decimal("6666.67")),
     )
 
 

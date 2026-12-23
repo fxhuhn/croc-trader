@@ -44,6 +44,9 @@ class Strategies(StrEnum):
     # Ikarus Fade Strategy (Short)
     IkarusFade = "ikarus_fade"
 
+    # Anchor RUI Strategy (Russell 1000 Low Volatility)
+    AnchorRUI = "anchor_rui"
+
 
 STRATEGY_ALIASES = {
     # Bounce Bandit
@@ -114,6 +117,11 @@ STRATEGY_ALIASES = {
     "ikarusfade": Strategies.IkarusFade,
     "ikarus fade": Strategies.IkarusFade,
     "ikarus": Strategies.IkarusFade,
+    # Anchor RUI
+    "anchor_rui": Strategies.AnchorRUI,
+    "anchorrui": Strategies.AnchorRUI,
+    "anchor rui": Strategies.AnchorRUI,
+    "anchor": Strategies.AnchorRUI,
 }
 
 # --- Trade Management Enums ---
@@ -345,6 +353,15 @@ STRATEGY_REGISTRY: dict[Strategies, StrategyMetadata] = {
         hex_color="#ea580c",
         bg_color_class="bg-orange-600",
         badge_class="bg-orange-50 text-orange-700 border-orange-200/60",
+    ),
+    Strategies.AnchorRUI: StrategyMetadata(
+        strategy=Strategies.AnchorRUI,
+        display_name="Anchor RUI",
+        export_name="AnchorRUI",
+        allocator_label="AnchorRUI",
+        hex_color="#0891b2",
+        bg_color_class="bg-cyan-600",
+        badge_class="bg-cyan-50 text-cyan-700 border-cyan-200/60",
     ),
     Strategies.CrocSetup: StrategyMetadata(
         strategy=Strategies.CrocSetup,

@@ -232,6 +232,7 @@ STRATEGY_FILTER_TOKEN_MAP: tuple[tuple[str, str], ...] = (
     ("bull", "WoundedBullSprint"),
     ("wbs", "WoundedBullSprint"),
     ("ikarus", "IkarusFade"),
+    ("anchor", "AnchorRUI"),
 )
 
 FUTURES_INSTRUMENT_SPECS: dict[str, FutureInstrumentSpec] = {

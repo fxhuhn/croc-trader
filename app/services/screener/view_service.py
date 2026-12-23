@@ -110,11 +110,18 @@ def _extract_context_score(candidate: Mapping[str, object], key: str) -> float:
 def _sort_candidates_by_score(
     candidates: list[CandidateRecord], strategy_value: str
 ) -> list[CandidateRecord]:
-    """Sorts candidates by momentum_score (NDXMomentum) or setup_score (DipBuyer)."""
+    """Sorts candidates by strategy-specific score or rank."""
     if strategy_value == Strategies.NDXMomentum:
         candidates.sort(
             key=lambda item: _extract_context_score(item, "momentum_score"),
             reverse=True,
+        )
+    elif strategy_value == Strategies.AnchorRUI:
+        candidates.sort(
+            key=lambda item: (
+                _extract_context_score(item, "rank") or 10_000.0,
+                _extract_context_score(item, "daily_volatility") or float("inf"),
+            ),
         )
     elif strategy_value in (
         Strategies.DipBuyer,

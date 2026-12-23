@@ -1474,8 +1474,8 @@ def test_view_analytics_monthly_matrix_excludes_croc_trades(
         assert b"Dip Buyer" in response.data
         assert b"+10,0%" in response.data
 
-        # Portfolio Month 1 average is 10.0% / 9 = 1.1%, not skewed by Croc trades (+50.0%)
-        assert b"+1,1%" in response.data
+        # Portfolio Month 1 average is 10.0% / 10 = 1.0%, not skewed by Croc trades (+50.0%)
+        assert b"+1,0%" in response.data
 
 
 def test_view_analytics_monthly_matrix_compounded_return(
@@ -1524,8 +1524,8 @@ def test_view_analytics_monthly_matrix_compounded_return(
         assert b"+20,0%" in response.data
         # Dip Buyer Compounded Gesamt shows +8,0%
         assert b"+8,0%" in response.data
-        # Portfolio Month 1 average across 9 strategies (+20.0% / 9) shows +2,2%
-        assert b"+2,2%" in response.data
+        # Portfolio Month 1 average across 10 strategies (+20.0% / 10) shows +2,0%
+        assert b"+2,0%" in response.data
 
 
 def test_view_analytics_monthly_matrix_badge_styles(
@@ -2067,3 +2067,55 @@ def test_aggregate_turnover_variants_does_not_require_private_service_method() -
     assert result["Turnover 1.0"]["loss"] == 0
     assert result["Turnover 1.0"]["pnl"] == pytest.approx(400.0)
     assert result["Turnover 1.0"]["average_pnl"] == pytest.approx(400.0)
+
+
+def test_view_screener_and_trades_anchor_rui_smoke(test_client: FlaskClient) -> None:
+    """Verifies /screener/anchor-rui and /trades/anchor-rui render cleanly."""
+    with (
+        patch("app.routes.views.screener._get_screener_view_service") as mock_screener,
+        patch("app.routes.views.trades._get_trade_view_service") as mock_trades,
+    ):
+        mock_screener.return_value.get_candidates.return_value = [
+            {
+                "symbol": "KO",
+                "display_date": "2026-10-20",
+                "context": {
+                    "date": "2026-10-20",
+                    "rank": 1,
+                    "market_regime": "INVEST",
+                    "daily_volatility": 0.0105,
+                    "annualized_volatility": 0.1667,
+                    "spy_close": 580.0,
+                    "spy_sma_200": 540.0,
+                },
+            }
+        ]
+        mock_trades.return_value.get_trades.return_value = []
+        mock_trades.return_value.get_portfolio_summary.return_value = {
+            "total_pnl": 0.0,
+            "open_pnl": 0.0,
+            "realized_pnl": 0.0,
+            "win_rate": 0.0,
+            "total_trades": 0,
+            "win_count": 0,
+            "loss_count": 0,
+            "last_updated": "2026-10-20",
+        }
+        mock_trades.return_value.get_closed_summary.return_value = {
+            "total_pnl": 0.0,
+            "win_rate": 0.0,
+            "count": 0,
+            "win_count": 0,
+            "loss_count": 0,
+        }
+        mock_trades.return_value.group_trades_by_symbol.return_value = []
+        mock_trades.return_value.group_trades_history.return_value = []
+
+        screener_response = test_client.get("/screener/anchor-rui")
+        assert screener_response.status_code == 200
+        assert b"Anchor RUI" in screener_response.data
+        assert b"KO" in screener_response.data
+
+        trades_response = test_client.get("/trades/anchor-rui")
+        assert trades_response.status_code == 200
+        assert b"Anchor RUI" in trades_response.data

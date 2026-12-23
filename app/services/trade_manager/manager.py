@@ -19,6 +19,7 @@ from ...database.repositories.trade import TradeRepository
 from ...database.session import DatabaseSession
 from ...models import Order
 from ...services.market.updater import MarketDataUpdater
+from ...services.screener.strategies.anchor_rui import AnchorRUIConfiguration
 from ...services.screener.strategies.ikarus_fade import (
     DEFAULT_HISTORY_FETCH_DAYS as IKARUS_HISTORY_FETCH_DAYS,
 )
@@ -42,6 +43,10 @@ from ...tools.trading_calendar import (
 from ...types import TradeData, TradeStatus
 from .order_export import write_csv_orders_file
 from .strategies.abstract import BaseTradeStrategy
+from .strategies.anchor_rui import (
+    AnchorRUITradeStrategy,
+    anchor_rui_created_trade_sort_key,
+)
 from .strategies.bounce_bandit import BounceBanditTradeStrategy
 from .strategies.bridge_scout import BridgeScoutTradeStrategy
 from .strategies.dip_buyer import DipBuyerStrategy
@@ -79,6 +84,7 @@ _SINGLE_POSITION_STRATEGIES: frozenset[Strategies] = frozenset(
         Strategies.BounceBandit,
         Strategies.WoundedBullSprint,
         Strategies.IkarusFade,
+        Strategies.AnchorRUI,
     }
 )
 
@@ -195,6 +201,11 @@ class TradeManager:
             Strategies.IkarusFade: IkarusFadeTradeStrategy(
                 symbol_filter=self.symbol_filter
             ),
+            Strategies.AnchorRUI: AnchorRUITradeStrategy(
+                configuration=AnchorRUIConfiguration(
+                    market_filter_enabled=settings.app.portfolio.anchor_rui.market_filter_enabled,
+                )
+            ),
         }
 
         logger.info(
@@ -264,6 +275,13 @@ class TradeManager:
                 ),
                 check_related_symbols=False,
             ),
+            Strategies.AnchorRUI: _StrategySlotPolicy(
+                max_positions=self._get_anchor_rui_max_positions(),
+                sort_trades=lambda trades: sorted(
+                    trades, key=anchor_rui_created_trade_sort_key
+                ),
+                check_related_symbols=True,
+            ),
         }
 
     def _sort_created_trades(
@@ -294,6 +312,13 @@ class TradeManager:
             return strategy.configuration.maximum_ticker_count
         return NDXMomentumConfiguration().maximum_ticker_count
 
+    def _get_anchor_rui_max_positions(self) -> int:
+        """Returns the configured maximum simultaneous positions for Anchor RUI."""
+        strategy = self.strategies.get(Strategies.AnchorRUI)
+        if isinstance(strategy, AnchorRUITradeStrategy):
+            return strategy.configuration.maximum_ticker_count
+        return AnchorRUIConfiguration().maximum_ticker_count
+
     def _get_daily_updates_for_strategy(
         self,
         strategy: BaseTradeStrategy,
@@ -316,22 +341,34 @@ class TradeManager:
             )
         return strategy.get_daily_updates(cast(TradeData, trade), history_dataframe)
 
-    def _get_ndx_momentum_leaders(self) -> set[str]:
-        """Loads current leader symbols for NDXMomentum strategy.
+    def _get_monthly_strategy_leaders(self, strategy: Strategies) -> set[str]:
+        """Loads current leader symbols for a monthly rebalancing strategy.
 
         Fails closed on database errors to prevent falsely closing active positions.
         """
+        extractor = (
+            AnchorRUITradeStrategy.extract_latest_leaders
+            if strategy == Strategies.AnchorRUI
+            else NDXMomentumTradeStrategy.extract_latest_leaders
+        )
         try:
-            ndx_trades: object = self.trade_repository.get_all_by_strategy(
-                Strategies.NDXMomentum
+            strategy_trades: object = self.trade_repository.get_all_by_strategy(
+                strategy
             )
-            if isinstance(ndx_trades, list):
-                return NDXMomentumTradeStrategy.extract_latest_leaders(ndx_trades)
+            if isinstance(strategy_trades, list):
+                return extractor(strategy_trades)
         except (sqlite3.OperationalError, sqlite3.DatabaseError) as database_error:
+            strategy_label = (
+                "NDX momentum" if strategy == Strategies.NDXMomentum else "Anchor RUI"
+            )
             raise RuntimeError(
-                "Database unavailable loading NDX momentum leaders. Halting."
+                f"Database unavailable loading {strategy_label} leaders. Halting."
             ) from database_error
         return set()
+
+    def _get_ndx_momentum_leaders(self) -> set[str]:
+        """Loads current leader symbols for NDXMomentum strategy."""
+        return self._get_monthly_strategy_leaders(Strategies.NDXMomentum)
 
     def _resolve_strategy_name(self, name: str) -> Strategies | None:
         """Resolves a string (legacy or canonical) to a strict Strategies Enum member.
@@ -442,14 +479,23 @@ class TradeManager:
                 "Database unavailable during active trade load. Halting daily process."
             ) from database_error
 
-        ndx_leaders = self._get_ndx_momentum_leaders()
+        ndx_leaders = self._get_monthly_strategy_leaders(Strategies.NDXMomentum)
+        anchor_rui_leaders = self._get_monthly_strategy_leaders(Strategies.AnchorRUI)
         wbs_run_cache: dict[datetime.date, set[str]] = {}
         try:
             logger.info("Checking %d active trades for exits.", len(active_trades))
             for trade in active_trades:
+                resolved_active = self._resolve_strategy_name(
+                    str(trade.get("strategy", ""))
+                )
+                trade_leaders = (
+                    anchor_rui_leaders
+                    if resolved_active == Strategies.AnchorRUI
+                    else ndx_leaders
+                )
                 self._process_active_trade(
                     trade,
-                    latest_leaders=ndx_leaders,
+                    latest_leaders=trade_leaders,
                     reference_date=reference_date,
                     verify_recency=True,
                     wbs_setups_cache=wbs_run_cache,
@@ -582,12 +628,12 @@ class TradeManager:
         self,
         resolved_strategy: Strategies | None,
         history_dataframe: pd.DataFrame,
-        ndx_leaders: set[str] | None,
+        monthly_leaders: set[str] | None,
         wbs_setups_cache: dict[datetime.date, set[str]],
     ) -> set[str] | None:
         """Resolves strategy-isolated leader or setup sets for active trade management."""
-        if resolved_strategy == Strategies.NDXMomentum:
-            return ndx_leaders
+        if resolved_strategy in (Strategies.NDXMomentum, Strategies.AnchorRUI):
+            return monthly_leaders
         if resolved_strategy == Strategies.WoundedBullSprint:
             prior_date, _ = _resolve_wbs_eval_dates(history_dataframe)
             if prior_date is None:
@@ -862,8 +908,9 @@ class TradeManager:
         active_exit_orders: list[tuple[dict[str, object], Order]] = []
         cache = wbs_setups_cache if wbs_setups_cache is not None else {}
 
-        # Get latest leaders for NDXMomentum strategy to avoid exiting active leaders on month switch
-        ndx_leaders = self._get_ndx_momentum_leaders()
+        # Get latest leaders for monthly rebalancing strategies
+        ndx_leaders = self._get_monthly_strategy_leaders(Strategies.NDXMomentum)
+        anchor_rui_leaders = self._get_monthly_strategy_leaders(Strategies.AnchorRUI)
 
         for active_trade in active_trades:
             resolved_strategy = self._resolve_strategy_name(
@@ -883,6 +930,8 @@ class TradeManager:
                 trade_created_symbols = created_symbols
                 if resolved_strategy == Strategies.NDXMomentum:
                     trade_created_symbols = ndx_leaders
+                elif resolved_strategy == Strategies.AnchorRUI:
+                    trade_created_symbols = anchor_rui_leaders
 
                 order = self._generate_order_for_trade(
                     active_trade,

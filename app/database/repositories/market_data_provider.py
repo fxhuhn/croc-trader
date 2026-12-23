@@ -232,13 +232,19 @@ class MarketDataProvider:
         return pivoted_result
 
     def get_universe_daily_data(
-        self, symbols: list[str], days: int
+        self,
+        symbols: list[str],
+        days: int,
+        *,
+        provider: str | None = None,
     ) -> MarketDataDict | None:
         """Loads and pivots data for a specific list of ticker symbols.
 
         Args:
             symbols: List of ticker symbols to fetch.
             days: Lookback period in days.
+            provider: Optional exact provider filter (e.g. 'yahoo') to avoid
+                mixing unadjusted and adjusted price series across providers.
 
         Returns:
             MarketDataDict containing pivoted DataFrames, or None if empty/error.
@@ -246,7 +252,7 @@ class MarketDataProvider:
         if not symbols:
             return None
 
-        if self._in_memory_cache and days <= self._cache_lookback:
+        if provider is None and self._in_memory_cache and days <= self._cache_lookback:
             filtered_dict: MarketDataDict = {}
             for column_name, dataframe in self._in_memory_cache.items():
                 available_columns = [
@@ -262,13 +268,14 @@ class MarketDataProvider:
             get_current_us_trading_timestamp() - pd.Timedelta(days=days)
         ).strftime("%Y-%m-%d")
         logger.info(
-            "[MarketData] Loading universe data (%d symbols, %dd)...",
+            "[MarketData] Loading universe data (%d symbols, %dd, provider=%s)...",
             len(symbols),
             days,
+            provider or "ranked",
         )
 
         all_dataframes = self._fetch_universe_chunks(
-            symbols=symbols, start_date=start_date
+            symbols=symbols, start_date=start_date, provider=provider
         )
 
         if not all_dataframes:
@@ -279,13 +286,18 @@ class MarketDataProvider:
         return self._pivot_data(full_dataframe)
 
     def _fetch_universe_chunks(
-        self, symbols: list[str], start_date: str
+        self,
+        symbols: list[str],
+        start_date: str,
+        *,
+        provider: str | None = None,
     ) -> list[pd.DataFrame]:
         """Fetches market price chunks for large symbol universes to avoid SQLite variable limits.
 
         Args:
             symbols: Complete list of ticker symbols.
             start_date: Range start date string (YYYY-MM-DD).
+            provider: Optional exact provider filter (e.g. 'yahoo').
 
         Returns:
             List of non-empty DataFrames fetched per chunk.
@@ -297,13 +309,28 @@ class MarketDataProvider:
             with self.session.connect() as connection:
                 for index in range(0, len(symbols), chunk_size):
                     symbol_chunk = symbols[index : index + chunk_size]
-                    query = build_in_clause_sql(
-                        self._build_ranked_query(
-                            "symbol IN ({in_placeholders}) AND date >= ?"
-                        ),
-                        len(symbol_chunk),
-                    )
-                    query_params = tuple(symbol_chunk) + (start_date,)
+                    if provider is not None:
+                        query = build_in_clause_sql(
+                            "SELECT date, symbol, open, high, low, close, volume "
+                            "FROM market_prices "
+                            "WHERE symbol IN ({in_placeholders}) "
+                            "AND date >= ? AND provider = ? AND timeframe = '1D' "
+                            "ORDER BY date ASC",
+                            len(symbol_chunk),
+                        )
+                        query_params: tuple[str, ...] = (
+                            *symbol_chunk,
+                            start_date,
+                            provider,
+                        )
+                    else:
+                        query = build_in_clause_sql(
+                            self._build_ranked_query(
+                                "symbol IN ({in_placeholders}) AND date >= ?"
+                            ),
+                            len(symbol_chunk),
+                        )
+                        query_params = (*symbol_chunk, start_date)
                     chunk_dataframe = pd.read_sql_query(
                         query, connection, params=query_params
                     )

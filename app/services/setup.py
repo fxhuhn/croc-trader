@@ -38,6 +38,11 @@ from ..tools.market_holidays import MarketHolidayChecker
 from ..tools.symbol_filter import SymbolFilter
 
 # Strategies
+from .screener.strategies.anchor_rui import (
+    AnchorRUIConfiguration,
+    AnchorRUIDependencies,
+    AnchorRUIScreener,
+)
 from .screener.strategies.bounce_bandit import BounceBanditStrategy
 from .screener.strategies.bridge_scout import BridgeScoutStrategy
 from .screener.strategies.dip_buyer import DipBuyerStrategy
@@ -163,6 +168,18 @@ def register_services(app: "Flask", config: "ConfigManager") -> None:
             data_provider=md_provider,
             telegram_bot=telegram,
             symbol_filter=symbol_filter,
+        ),
+        AnchorRUIScreener(
+            trade_repository=trade_repository,
+            data_provider=md_provider,
+            telegram_bot=telegram,
+            dependencies=AnchorRUIDependencies(
+                configuration=AnchorRUIConfiguration(
+                    market_filter_enabled=config.app.portfolio.anchor_rui.market_filter_enabled,
+                ),
+                holiday_checker=holiday_checker,
+                symbol_filter=symbol_filter,
+            ),
         ),
     ]
 

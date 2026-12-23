@@ -66,6 +66,9 @@ def _get_strategy_overview(
     count_ikarus = len(
         signals_repository.get_trade_candidates(Strategies.IkarusFade, limit=100)
     )
+    count_anchor_rui = len(
+        signals_repository.get_trade_candidates(Strategies.AnchorRUI, limit=100)
+    )
 
     return [
         {
@@ -139,6 +142,14 @@ def _get_strategy_overview(
             "icon": "trending-down",
             "count": count_ikarus,
             "is_active": count_ikarus > 0,
+        },
+        {
+            "id": "anchor-rui",
+            "name": "Anchor RUI",
+            "desc": "Monatliche Low-Volatility-Auswahl aus dem Russell 1000 (Top 15).",
+            "icon": "anchor",
+            "count": count_anchor_rui,
+            "is_active": count_anchor_rui > 0,
         },
     ]
 
@@ -288,3 +299,18 @@ def view_screener_ikarus_fade() -> str:
     service = _get_screener_view_service()
     results = service.get_candidates(Strategies.IkarusFade, limit=limit)
     return render_template("screener_ikarus_fade.html", results=results)
+
+
+@views_bp.route("/screener/anchor-rui", methods=["GET"])
+@views_bp.route("/screener/anchor_rui", methods=["GET"])
+@cache.cached(timeout=86400, make_cache_key=make_whitelisted_cache_key("limit"))
+def view_screener_anchor_rui() -> str:
+    """Displays the Anchor RUI screener with current low-volatility candidates.
+
+    Returns:
+        str: Rendered HTML template with Anchor RUI candidates list.
+    """
+    limit = parse_clamped_int_param("limit", 50)
+    service = _get_screener_view_service()
+    results = service.get_candidates(Strategies.AnchorRUI, limit=limit)
+    return render_template("screener_anchor_rui.html", results=results)

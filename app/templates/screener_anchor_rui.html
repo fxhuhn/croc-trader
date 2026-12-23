@@ -1,0 +1,58 @@
+{% extends "screener_base.html" %}
+
+{% block page_title %}Anchor RUI Screener{% endblock %}
+{% block header_title %}Anchor RUI{% endblock %}
+{% block page_key %}anchor-rui{% endblock %}
+
+{% block screener_card %}
+{% set res = row %}
+{% call cards.screener_card(res.symbol, "", "", "", false) %}
+<div class="grid grid-cols-2 gap-x-6 text-xs mb-2">
+    <!-- Left Column -->
+    <div class="flex flex-col">
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Datum</span>
+            <span class="font-bold text-slate-800 font-sans tabular-nums">{{ res.context.date or res.display_date }}</span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Rang</span>
+            <span class="font-bold text-cyan-700 font-sans tabular-nums">#{{ res.context.rank or '-' }}</span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100 items-center">
+            <span class="text-slate-500 font-medium whitespace-nowrap mr-2">Regime</span>
+            <span>
+                {% if res.context.market_regime == 'INVEST' %}
+                <span class="bg-emerald-50 text-emerald-700 border border-emerald-100 px-2 py-0.5 rounded text-xs font-bold">INVEST</span>
+                {% else %}
+                <span class="bg-rose-50 text-rose-700 border border-rose-100 px-2 py-0.5 rounded text-xs font-bold">CASH</span>
+                {% endif %}
+            </span>
+        </div>
+    </div>
+    <!-- Right Column -->
+    <div class="flex flex-col">
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Vola (Tag)</span>
+            <span class="font-bold text-slate-800 font-sans tabular-nums">
+                {{ ((res.context.daily_volatility or 0) * 100) | de_number(2) }}&nbsp;%
+            </span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">Vola (Jahr)</span>
+            <span class="font-bold text-slate-800 font-sans tabular-nums">
+                {{ ((res.context.annualized_volatility or 0) * 100) | de_number(2) }}&nbsp;%
+            </span>
+        </div>
+        <div class="flex justify-between py-1.5 border-b border-slate-100">
+            <span class="text-slate-500 font-medium">SPY / SMA200</span>
+            <span class="font-bold text-slate-700 font-sans tabular-nums">
+                {{ (res.context.spy_close or 0) | de_number(2) }} / {{ (res.context.spy_sma_200 or 0) | de_number(2) }}
+            </span>
+        </div>
+    </div>
+</div>
+
+<!-- Action Button (Chart) -->
+{{ cards.tradingview_btn(res.symbol) }}
+{% endcall %}
+{% endblock %}

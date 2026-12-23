@@ -50,6 +50,7 @@ def get_screener_candidates(
                 Strategies.HoldTarget,
                 Strategies.SplitTarget,
                 Strategies.WoundedBullSprint,
+                Strategies.AnchorRUI,
             ]
             candidates = []
             for strat in strategies_to_scan:

@@ -1,5 +1,6 @@
 import datetime
 import logging
+import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
@@ -31,6 +32,20 @@ if TYPE_CHECKING:
     from ....tools.market_holidays import MarketHolidayChecker
 
 logger = logging.getLogger(__name__)
+
+
+def extract_valid_open_price(candle: pd.Series) -> float | None:
+    """Extracts a finite, strictly positive open price from a candle, or None."""
+    raw_open = candle.get("open")
+    if raw_open is None or pd.isna(raw_open):
+        return None
+    try:
+        fill_price = float(raw_open)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fill_price) or fill_price <= 0:
+        return None
+    return fill_price
 
 
 def calculate_budget_position_quantity(
@@ -85,6 +100,7 @@ class BaseTradeStrategy(ABC):
     trade_direction: Literal["long", "short"] = "long"
     FRIDAY_INDEX: int = FRIDAY
     THURSDAY_INDEX: int = THURSDAY
+    MIN_HISTORY_FOR_MONTH_SWITCH: int = 2
 
     def _entry_order_action(self) -> OrderAction:
         """Returns the broker order action for opening a position in this strategy."""
@@ -114,6 +130,44 @@ class BaseTradeStrategy(ABC):
         return is_last_trading_day_of_week(
             current_date, holiday_checker=holiday_checker
         )
+
+    def _is_month_switch(self, dataframe_history: pd.DataFrame) -> bool:
+        """Checks whether the latest candle begins a new calendar month."""
+        if len(dataframe_history) < self.MIN_HISTORY_FOR_MONTH_SWITCH:
+            return False
+        current_date = pd.Timestamp(dataframe_history.iloc[-1]["date"])
+        previous_date = pd.Timestamp(dataframe_history.iloc[-2]["date"])
+        return bool(
+            current_date.month != previous_date.month
+            or current_date.year != previous_date.year
+        )
+
+    def _is_month_switch_order(
+        self, dataframe_history: pd.DataFrame, reference_date: str | None
+    ) -> bool:
+        """Checks for a month switch between the latest bar and target order date."""
+        if dataframe_history.empty:
+            return False
+        try:
+            last_date = pd.Timestamp(str(dataframe_history.iloc[-1]["date"]))
+        except (ValueError, TypeError):
+            return False
+
+        if reference_date:
+            try:
+                reference_timestamp = pd.Timestamp(reference_date)
+                return bool(
+                    reference_timestamp.month != last_date.month
+                    or reference_timestamp.year != last_date.year
+                )
+            except (ValueError, TypeError) as error:
+                logger.warning(
+                    "Failed to parse reference_date '%s' for month switch check: %s",
+                    reference_date,
+                    error,
+                )
+
+        return self._is_month_switch(dataframe_history)
 
     def _generate_time_stop_exit_order(
         self,

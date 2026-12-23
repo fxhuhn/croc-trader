@@ -1,5 +1,4 @@
 import logging
-import math
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import final, override
@@ -15,23 +14,10 @@ from .abstract import (
     BaseTradeStrategy,
     OrderOptions,
     calculate_budget_position_quantity,
+    extract_valid_open_price,
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _extract_valid_open_price(candle: pd.Series) -> float | None:
-    """Extracts a finite, strictly positive open price from a candle, or None."""
-    raw_open = candle.get("open")
-    if raw_open is None or pd.isna(raw_open):
-        return None
-    try:
-        fill_price = float(raw_open)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(fill_price) or fill_price <= 0:
-        return None
-    return fill_price
 
 
 def ndx_created_trade_sort_key(trade: dict[str, object]) -> tuple[float, str]:
@@ -124,71 +110,13 @@ class NDXMomentumTradeStrategy(BaseTradeStrategy):
         ):
             return guard
 
-        fill_price = _extract_valid_open_price(candle)
+        fill_price = extract_valid_open_price(candle)
         if fill_price is None:
             return None
 
         return self._execute_activation(
             trade, fill_price, "REBALANCE_ENTRY", date_string
         )
-
-    def _is_month_switch(self, dataframe_history: pd.DataFrame) -> bool:
-        """Determines if the current candle represents a month transition.
-
-        Args:
-            dataframe_history: Historical price data.
-
-        Returns:
-            bool: True if the current date is in a different month/year
-                than the previous date.
-        """
-        if len(dataframe_history) < self.MIN_HISTORY_FOR_MONTH_SWITCH:
-            return False
-
-        current_candle = dataframe_history.iloc[-1]
-        previous_candle = dataframe_history.iloc[-2]
-        current_date = pd.Timestamp(current_candle["date"])
-        previous_date = pd.Timestamp(previous_candle["date"])
-
-        return bool(
-            current_date.month != previous_date.month
-            or current_date.year != previous_date.year
-        )
-
-    def _is_month_switch_order(
-        self, dataframe_history: pd.DataFrame, reference_date: str | None
-    ) -> bool:
-        """Determines if there is a month switch between last historical date and target date.
-
-        Used in order generation to correctly identify a month switch before the new month's
-        first daily candle has been recorded in the database.
-        """
-        if dataframe_history.empty:
-            return False
-
-        last_candle_date_str = str(dataframe_history.iloc[-1]["date"])
-        try:
-            last_date = pd.Timestamp(last_candle_date_str)
-        except (ValueError, TypeError):
-            return False
-
-        if reference_date:
-            try:
-                reference_timestamp = pd.Timestamp(reference_date)
-                return bool(
-                    reference_timestamp.month != last_date.month
-                    or reference_timestamp.year != last_date.year
-                )
-
-            except (ValueError, TypeError) as error:
-                logger.warning(
-                    "Failed to parse reference_date '%s' for month switch check: %s",
-                    reference_date,
-                    error,
-                )
-
-        # Fallback to the standard candle-to-candle comparison
-        return self._is_month_switch(dataframe_history)
 
     @staticmethod
     def extract_latest_leaders(

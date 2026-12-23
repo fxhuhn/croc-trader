@@ -1,4 +1,5 @@
 from .abstract import BaseTradeStrategy
+from .anchor_rui import AnchorRUITradeStrategy
 from .bounce_bandit import BounceBanditTradeStrategy
 from .bridge_scout import BridgeScoutTradeStrategy
 from .dip_buyer import DipBuyerStrategy
@@ -16,6 +17,7 @@ TurnoverTimingTradeStrategy = TurnoverTimingStrategy
 TwoPercentTradeStrategy = TwoPercentStrategy
 
 __all__ = [
+    "AnchorRUITradeStrategy",
     "BaseTradeStrategy",
     "BounceBanditTradeStrategy",
     "BridgeScoutTradeStrategy",
