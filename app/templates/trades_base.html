@@ -33,7 +33,7 @@ render_mobile_table_header, render_pnl_cell, render_row_subline, render_history_
     <!-- Trade History -->
     {% block history %}
     {% set show_signal = (self.show_history_signal()|trim == 'true') %}
-    {{ render_history_table(history_groups, closed_summary, show_signal=show_signal) }}
+    {{ render_history_table(history_groups, history_summary | default(closed_summary), show_signal=show_signal) }}
     {% endblock %}
 
 </main>

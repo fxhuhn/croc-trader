@@ -2119,3 +2119,223 @@ def test_view_screener_and_trades_anchor_rui_smoke(test_client: FlaskClient) -> 
         trades_response = test_client.get("/trades/anchor-rui")
         assert trades_response.status_code == 200
         assert b"Anchor RUI" in trades_response.data
+
+
+def test_compute_strategy_item_sharpe_closed_win_rate_and_expectancy() -> None:
+    """Verifies Strategy Breakdown Sharpe uses actual frequency, closed-only Win Rate, and $ Expectancy."""
+    from app.routes.views.analytics import (
+        _compute_strategy_item,
+        _prepare_closed_trades_dataframe,
+    )
+    from app.tools import metrics
+    from app.tools.portfolio_analytics import (
+        calculate_active_months,
+        extract_roi_series,
+    )
+
+    closed_trades = [
+        {
+            "strategy": Strategies.BridgeScout,
+            "entry_date": "2026-01-28",
+            "exit_date": "2026-02-02",
+            "entry_price": 100.0,
+            "initial_size": 100.0,
+            "realized_pnl": 200.0,
+        },
+        {
+            "strategy": Strategies.BridgeScout,
+            "entry_date": "2026-07-28",
+            "exit_date": "2026-08-03",
+            "entry_price": 100.0,
+            "initial_size": 100.0,
+            "realized_pnl": 100.0,
+        },
+        {
+            "strategy": Strategies.BridgeScout,
+            "entry_date": "2026-09-28",
+            "exit_date": "2026-10-01",
+            "entry_price": 100.0,
+            "initial_size": 100.0,
+            "realized_pnl": -60.0,
+        },
+    ]
+    # Active losing trade must NOT affect closed_win_rate or expectancy_dollar
+    active_trades = [
+        {
+            "strategy": Strategies.BridgeScout,
+            "entry_date": "2026-10-10",
+            "entry_price": 100.0,
+            "initial_size": 100.0,
+            "unrealized_pnl": -500.0,
+        }
+    ]
+    dataframe = _prepare_closed_trades_dataframe(closed_trades)
+
+    item = _compute_strategy_item("Bridge Scout", dataframe, active_trades, 100_000.0)
+    strategy_metrics = item["metrics"]
+    assert isinstance(strategy_metrics, dict)
+
+    roi_series = extract_roi_series(dataframe)
+    active_months = calculate_active_months(dataframe)
+    expected_sharpe = metrics.calculate_sharpe_ratio_from_roi(
+        roi_series, trades_per_year=(len(roi_series) / active_months) * 12.0
+    )
+
+    assert strategy_metrics["sharpe"] == pytest.approx(expected_sharpe)
+    assert strategy_metrics["closed_win_rate"] == pytest.approx(2.0 / 3.0)
+    assert strategy_metrics["expectancy_dollar"] == pytest.approx(80.0)
+
+
+def test_build_strategies_dashboard_resolves_closed_strategy_aliases() -> None:
+    """Verifies closed trades with alias strategy names are grouped into canonical strategies."""
+    from app.routes.views.analytics import (
+        _build_strategies_dashboard,
+        _prepare_closed_trades_dataframe,
+    )
+
+    closed_trades = [
+        {
+            "strategy": "DipBuyer",
+            "entry_date": "2026-01-05",
+            "exit_date": "2026-01-10",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 150.0,
+        },
+        {
+            "strategy": "dip-buyer",
+            "entry_date": "2026-02-05",
+            "exit_date": "2026-02-10",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 50.0,
+        },
+    ]
+    dataframe = _prepare_closed_trades_dataframe(closed_trades)
+    mock_service = MagicMock()
+    mock_service.resolve_strategy.return_value = Strategies.DipBuyer.value
+
+    result = _build_strategies_dashboard(dataframe, [], mock_service, 100_000.0)
+
+    assert len(result) == 1
+    assert result[0]["name"] == "Dip Buyer"
+    assert result[0]["trades_count"] == 2
+    assert result[0]["pnl"] == pytest.approx(200.0)
+
+
+def test_view_analytics_renders_win_rate_and_expectancy_dollar(
+    test_client: FlaskClient,
+) -> None:
+    """Verifies Strategy Breakdown renders Win Rate and Expectancy ($) instead of Avg Risk."""
+    current_year = pd.Timestamp.now().year
+    mock_trades = [
+        {
+            "exit_date": f"{current_year}-01-10",
+            "entry_date": f"{current_year}-01-05",
+            "realized_pnl": 300.0,
+            "strategy": Strategies.DipBuyer,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "exit_date": f"{current_year}-02-15",
+            "entry_date": f"{current_year}-02-10",
+            "realized_pnl": -100.0,
+            "strategy": Strategies.DipBuyer,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+
+    with patch(
+        "app.routes.views.analytics._get_trade_view_service"
+    ) as mock_trade_service:
+        mock_service_instance = mock_trade_service.return_value
+        mock_service_instance.get_trades.side_effect = [mock_trades, []]
+        mock_service_instance.resolve_strategy.return_value = Strategies.DipBuyer.value
+
+        response = test_client.get("/analytics")
+
+        assert response.status_code == 200
+        assert b"Win Rate" in response.data
+        assert b"Expectancy ($)" in response.data
+        assert b"Avg Risk" not in response.data
+        assert b"50,0" in response.data
+        assert b"+100,00" in response.data
+
+
+def test_view_trades_turnover_aggregates_all_closed_while_limiting_history(
+    test_client: FlaskClient,
+) -> None:
+    """Verifies KPIs & breakdown use all closed trades while history footer sums displayed limit rows."""
+    closed_trades = [
+        {
+            "id": str(idx),
+            "symbol": f"SYM{idx}",
+            "strategy": Strategies.TurnOverTiming_05.value,
+            "entry_date": f"2026-01-{idx:02d}",
+            "exit_date": f"2026-02-{idx:02d}",
+            "display_entry": f"2026-01-{idx:02d}",
+            "display_exit": f"2026-02-{idx:02d}",
+            "days_held": 2,
+            "initial_size": 10,
+            "entry_price": 100.0,
+            "exit_price": 110.0,
+            "realized_pnl": 100.0 if idx <= 3 else 50.0,
+            "pnl_percentage": 10.0,
+            "exit_reason": "GREEN_SEQUENCE",
+            "context": {},
+        }
+        for idx in range(1, 6)
+    ]
+
+    with patch("app.routes.views.trades._get_trade_view_service") as mock_service_fn:
+        mock_service = mock_service_fn.return_value
+        mock_service.get_trades.side_effect = [[], list(closed_trades)]
+        mock_service.get_portfolio_summary.return_value = {
+            "invested": 0.0,
+            "open_pnl": 0.0,
+            "open_pnl_5d_change": 0.0,
+            "equity": 100_000.0,
+            "win_rate": 1.0,
+            "profit_factor": 999.0,
+            "sqn": 2.5,
+            "count": 0,
+            "last_updated": "2026-02-05",
+        }
+        mock_service.get_closed_summary.side_effect = lambda trades: {
+            "total_pnl": sum(float(t["realized_pnl"]) for t in trades),
+            "count": len(trades),
+            "average_pnl": (
+                sum(float(t["realized_pnl"]) for t in trades) / len(trades)
+                if trades
+                else 0.0
+            ),
+        }
+        mock_service.get_index_stats.return_value = {}
+        mock_service.group_trades_by_symbol.return_value = []
+        mock_service.group_trades_history.side_effect = lambda trades: [
+            {
+                "symbol": t["symbol"],
+                "entry_date": t["display_entry"],
+                "max_exit": t["exit_date"],
+                "display_index": "",
+                "trades": [t],
+            }
+            for t in trades
+        ]
+
+        response = test_client.get("/trades/turnover?limit=2")
+
+        assert response.status_code == 200
+        # Portfolio summary & index stats must receive all 5 closed trades
+        summary_call_closed = mock_service.get_portfolio_summary.call_args.kwargs[
+            "closed_trades"
+        ]
+        assert len(summary_call_closed) == 5
+        assert len(mock_service.get_index_stats.call_args.args[0]) == 5
+        # History grouping must receive only the 2 displayed trades
+        assert len(mock_service.group_trades_history.call_args.args[0]) == 2
+        # Overall (5 Trades = +400) vs History Footer (2 newest trades: idx 5 & 4 = +100)
+        assert b"5 Trades" in response.data
+        assert b"+100,00" in response.data

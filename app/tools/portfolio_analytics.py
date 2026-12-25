@@ -12,7 +12,6 @@ from .analytics.allocations import (
     calculate_kelly_metrics,
     calculate_mean_variance_allocations,
     calculate_mean_variance_dashboard_data,
-    calculate_strategy_risk_and_expectancy,
     calculate_win_loss_rois,
     extract_calendar_daily_returns,
 )
@@ -84,7 +83,6 @@ __all__ = [
     "calculate_monthly_matrix_data",
     "calculate_monthly_trend_data",
     "calculate_rolling_3m_metrics",
-    "calculate_strategy_risk_and_expectancy",
     "calculate_unweighted_monthly_pct",
     "calculate_win_loss_rois",
     "extract_calendar_daily_returns",

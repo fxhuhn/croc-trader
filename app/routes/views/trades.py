@@ -144,22 +144,28 @@ def _render_standard_strategy_trades(
     active = service.get_trades(strategies=strategy, status=TradeStatus.ACTIVE)
     active.sort(key=lambda x: x["entry_date"] or "", reverse=True)
 
-    closed = service.get_trades(strategies=strategy, status=TradeStatus.CLOSED)
-    closed.sort(key=lambda x: x["exit_date"] or "", reverse=True)
-    closed = closed[:limit]
+    closed_all = service.get_trades(
+        strategies=strategy,
+        status=TradeStatus.CLOSED,
+        exclude_exit_reasons=[ExitReason.EXPIRED, ExitReason.INVALIDATED],
+    )
+    closed_all.sort(key=lambda x: x["exit_date"] or "", reverse=True)
+    closed_display = closed_all[:limit]
 
-    summary_metrics = service.get_portfolio_summary(active, closed_trades=closed)
-    closed_summary = service.get_closed_summary(closed)
+    summary_metrics = service.get_portfolio_summary(active, closed_trades=closed_all)
+    closed_summary = service.get_closed_summary(closed_all)
+    history_summary = service.get_closed_summary(closed_display)
     active_groups = service.group_trades_by_symbol(active)
-    history_groups = service.group_trades_history(closed)
+    history_groups = service.group_trades_history(closed_display)
 
     context: dict[str, object] = {
         "active_trades": active,
         "active_groups": active_groups,
-        "closed_trades": closed,
+        "closed_trades": closed_display,
         "history_groups": history_groups,
         "summary": summary_metrics,
         "closed_summary": closed_summary,
+        "history_summary": history_summary,
     }
     if include_index_stats:
         context["index_stats"] = {}
@@ -261,27 +267,31 @@ def view_trades_dip_buyer() -> str:
     )
     active.sort(key=lambda x: x["entry_date"] or "", reverse=True)
 
-    closed = service.get_trades(
-        strategies=Strategies.DipBuyer, status=TradeStatus.CLOSED
+    closed_all = service.get_trades(
+        strategies=Strategies.DipBuyer,
+        status=TradeStatus.CLOSED,
+        exclude_exit_reasons=[ExitReason.EXPIRED, ExitReason.INVALIDATED],
     )
-    closed.sort(key=lambda x: x["exit_date"] or "", reverse=True)
-    closed = closed[:limit]
+    closed_all.sort(key=lambda x: x["exit_date"] or "", reverse=True)
+    closed_display = closed_all[:limit]
 
-    summary_metrics = service.get_portfolio_summary(active, closed_trades=closed)
-    closed_summary = service.get_closed_summary(closed)
-    index_stats = service.get_index_stats(closed)
-    weekday_stats = service.get_weekday_stats(closed)
+    summary_metrics = service.get_portfolio_summary(active, closed_trades=closed_all)
+    closed_summary = service.get_closed_summary(closed_all)
+    history_summary = service.get_closed_summary(closed_display)
+    index_stats = service.get_index_stats(closed_all)
+    weekday_stats = service.get_weekday_stats(closed_all)
     active_groups = service.group_trades_by_symbol(active)
-    history_groups = service.group_trades_history(closed)
+    history_groups = service.group_trades_history(closed_display)
 
     return render_template(
         "trades_dip_buyer.html",
         active_trades=active,
         active_groups=active_groups,
-        closed_trades=closed,
+        closed_trades=closed_display,
         history_groups=history_groups,
         summary=summary_metrics,
         closed_summary=closed_summary,
+        history_summary=history_summary,
         index_stats=index_stats,
         weekday_stats=weekday_stats,
     )
@@ -302,28 +312,30 @@ def view_trades_turnover() -> str:
         cnt_val = trade.get("context", {}).get("green_candle_count")
         trade["green_candle_count"] = int(str(cnt_val)) if cnt_val is not None else None
 
-    closed = service.get_trades(
+    closed_all = service.get_trades(
         strategies=TURNOVER_STRATEGIES,
         status=TradeStatus.CLOSED,
-        exclude_exit_reasons=[ExitReason.EXPIRED],
+        exclude_exit_reasons=[ExitReason.EXPIRED, ExitReason.INVALIDATED],
     )
-    closed.sort(key=lambda x: x["exit_date"] or "", reverse=True)
-    closed = closed[:limit]
+    closed_all.sort(key=lambda x: x["exit_date"] or "", reverse=True)
+    closed_display = closed_all[:limit]
 
-    summary_metrics = service.get_portfolio_summary(active, closed_trades=closed)
-    closed_summary = service.get_closed_summary(closed)
-    index_stats = service.get_index_stats(closed)
+    summary_metrics = service.get_portfolio_summary(active, closed_trades=closed_all)
+    closed_summary = service.get_closed_summary(closed_all)
+    history_summary = service.get_closed_summary(closed_display)
+    index_stats = service.get_index_stats(closed_all)
     active_groups = service.group_trades_by_symbol(active)
-    history_groups = service.group_trades_history(closed)
-    variant_stats = _aggregate_turnover_variants(closed, service)
+    history_groups = service.group_trades_history(closed_display)
+    variant_stats = _aggregate_turnover_variants(closed_all, service)
 
     return render_template(
         "trades_turnover.html",
         summary=summary_metrics,
         active_trades=active_groups,
         history_groups=history_groups,
-        closed_trades=closed,
+        closed_trades=closed_display,
         closed_summary=closed_summary,
+        history_summary=history_summary,
         performance_index=list(index_stats.values()),
         performance_variants=list(variant_stats.values()),
     )

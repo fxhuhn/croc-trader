@@ -545,39 +545,6 @@ def _build_strategy_allocation_rows(
     return sorted_rows, total_slots
 
 
-def calculate_strategy_risk_and_expectancy(
-    strategy_dataframe: pd.DataFrame, initial_capital: float
-) -> tuple[str, str]:
-    """Computes average percentage risk and expectancy in R-multiples for a strategy."""
-    if strategy_dataframe.empty or initial_capital <= 0.0:
-        return "N/A", "N/A"
-
-    entry_prices = pd.to_numeric(
-        strategy_dataframe["entry_price"], errors="coerce"
-    ).fillna(0.0)
-    stop_losses = pd.to_numeric(
-        strategy_dataframe["stop_loss"], errors="coerce"
-    ).fillna(0.0)
-    initial_sizes = pd.to_numeric(
-        strategy_dataframe["initial_size"], errors="coerce"
-    ).fillna(0.0)
-
-    valid_mask = (entry_prices > 0.0) & (stop_losses > 0.0) & (initial_sizes > 0.0)
-    risks = (entry_prices - stop_losses).abs() * initial_sizes
-    valid_risks = risks[valid_mask & (risks > 0.0)]
-
-    if valid_risks.empty:
-        return "N/A", "N/A"
-
-    average_risk_dollar = float(valid_risks.mean())
-    average_risk_percentage = (average_risk_dollar / initial_capital) * 100.0
-    expectancy = metrics.calculate_expectancy(strategy_dataframe["realized_pnl"])
-    expectancy_r = (
-        expectancy / average_risk_dollar if average_risk_dollar > 0.0 else 0.0
-    )
-    return f"{average_risk_percentage:.2f}%", f"{expectancy_r:.2f} R"
-
-
 def calculate_kelly_metrics(
     roi_series: pd.Series, strategy_active_trades: Sequence[TradeMapping]
 ) -> tuple[float, float, float]:

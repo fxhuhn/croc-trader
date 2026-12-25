@@ -427,8 +427,8 @@
                         <!-- Right Column -->
                         <div class="flex flex-col">
                             <div class="flex justify-between py-1.5 md:py-2 border-b border-slate-100">
-                                <span class="text-slate-500 font-medium">Avg Risk</span>
-                                <span class="font-bold text-slate-800">{{ strategy.metrics.avg_risk }}</span>
+                                <span class="text-slate-500 font-medium">Win Rate</span>
+                                <span class="font-sans font-bold tabular-nums text-slate-800">{{ ((strategy.metrics.closed_win_rate | default(0.0)) * 100) | de_number(1) }}&nbsp;%</span>
                             </div>
                             <div class="flex justify-between py-1.5 md:py-2 border-b border-slate-100">
                                 <span class="text-slate-500 font-medium">Avg W/L</span>
@@ -438,9 +438,13 @@
                                     <span class="text-rose-500">{{ strategy.metrics.avg_loss | de_number(2) }}&nbsp;%</span>
                                 </div>
                             </div>
+                            {% set exp_val = (strategy.metrics.expectancy_dollar | default(0.0)) | float %}
+                            {% set exp_is_pos = exp_val > 0.0001 %}
+                            {% set exp_is_neg = exp_val < -0.0001 %}
+                            {% set exp_color = 'text-emerald-600' if exp_is_pos else ('text-rose-600' if exp_is_neg else 'text-slate-500') %}
                             <div class="flex justify-between py-1.5 md:py-2 border-b border-slate-100">
-                                <span class="text-slate-500 font-medium">Expectancy</span>
-                                <span class="font-bold text-slate-800">{{ strategy.metrics.expectancy }}</span>
+                                <span class="text-slate-500 font-medium">Expectancy ($)</span>
+                                <span class="font-sans font-bold tabular-nums {{ exp_color }}">{{ exp_val | de_number(2, prefix_plus=(exp_is_pos or exp_is_neg)) }}&nbsp;$</span>
                             </div>
                             <div class="flex justify-between py-1.5 md:py-2 border-b border-slate-100">
                                 <span class="text-slate-500 font-medium">Sharpe</span>
@@ -481,12 +485,12 @@
                         <p class="leading-relaxed text-xs text-slate-500">Die Gesamtrendite der Strategie bezogen auf das Startkapital des Depots (100.000 $).</p>
                     </div>
                     <div>
-                        <p class="font-bold text-slate-700">Avg Risk</p>
-                        <p class="leading-relaxed text-xs text-slate-500">Das durchschnittliche Risiko pro Trade in % des Depotkapitals, berechnet aus dem Abstand zwischen Einstiegskurs und Stop-Loss multipliziert mit der Positionsgröße.</p>
+                        <p class="font-bold text-slate-700">Win Rate</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Der prozentuale Anteil profitabler Trades an allen abgeschlossenen Trades der Strategie.</p>
                     </div>
                     <div>
-                        <p class="font-bold text-slate-700">Expectancy</p>
-                        <p class="leading-relaxed text-xs text-slate-500">Der Erwartungswert ausgedrückt in R-Multiples (Vielfaches des eingegangenen Risikos). Ein Wert von 1.5 R bedeutet, dass im Durchschnitt das 1,5-fache des gesetzten Risikos gewonnen wird.</p>
+                        <p class="font-bold text-slate-700">Expectancy ($)</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Der durchschnittliche realisierte Gewinn oder Verlust pro abgeschlossenem Trade in US-Dollar.</p>
                     </div>
                     <div>
                         <p class="font-bold text-slate-700">Sharpe-Ratio</p>

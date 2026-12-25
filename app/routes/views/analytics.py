@@ -11,6 +11,7 @@ from ...const import (
     Strategies,
     get_strategy_groups,
     get_strategy_hex_colors,
+    resolve_strategy_enum,
 )
 from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
@@ -32,7 +33,6 @@ from ...tools.portfolio_analytics import (
     calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
     calculate_rolling_3m_metrics,
-    calculate_strategy_risk_and_expectancy,
     calculate_unweighted_monthly_pct,
     calculate_win_loss_rois,
     extract_roi_series,
@@ -292,10 +292,21 @@ def _build_strategies_dashboard(
 ) -> list[dict[str, object]]:
     """Builds per-strategy performance metrics and applies portfolio allocation weighting."""
     strategies_data: list[dict[str, object]] = []
+    resolved_strategies = (
+        dataframe["strategy"].apply(
+            lambda raw: (
+                resolved.value
+                if (resolved := resolve_strategy_enum(str(raw))) is not None
+                else str(raw).strip().lower()
+            )
+        )
+        if not dataframe.empty and "strategy" in dataframe.columns
+        else pd.Series(dtype=object)
+    )
 
     for name, filters in STRATEGY_GROUPS.items():
         strategy_dataframe = (
-            dataframe[dataframe["strategy"].isin(filters)]
+            dataframe[resolved_strategies.isin(filters)]
             if not dataframe.empty
             else pd.DataFrame()
         )
@@ -334,13 +345,26 @@ def _compute_strategy_item(
     active_months = calculate_active_months(strategy_dataframe)
 
     trades_per_month = len(strategy_dataframe) / active_months
+    trades_per_year = (
+        (len(roi_series) / active_months) * 12.0 if active_months > 0.0 else 0.0
+    )
     expected_value_per_month = trades_per_month * average_roi
     max_concurrent, percentile_95, percentile_90 = calculate_concurrent_exposure(
         strategy_dataframe, strategy_active_trades
     )
 
-    avg_risk_text, expectancy_text = calculate_strategy_risk_and_expectancy(
-        strategy_dataframe, initial_capital
+    closed_win_rate = (
+        metrics.calculate_win_rate(strategy_dataframe["realized_pnl"])
+        if not strategy_dataframe.empty
+        else 0.0
+    )
+    expectancy_dollar = (
+        metrics.calculate_expectancy(strategy_dataframe["realized_pnl"])
+        if not strategy_dataframe.empty
+        else 0.0
+    )
+    sharpe_ratio = metrics.calculate_sharpe_ratio_from_roi(
+        roi_series, trades_per_year=trades_per_year
     )
     win_rate, risk_reward_ratio, kelly_criterion = calculate_kelly_metrics(
         roi_series, strategy_active_trades
@@ -366,7 +390,7 @@ def _compute_strategy_item(
         "metrics": {
             "trades": len(strategy_dataframe),
             "active_positions": len(strategy_active_trades),
-            "avg_risk": avg_risk_text,
+            "closed_win_rate": closed_win_rate,
             "win_count": len(strategy_dataframe[strategy_dataframe["realized_pnl"] > 0])
             if not strategy_dataframe.empty
             else 0,
@@ -382,17 +406,13 @@ def _compute_strategy_item(
             )
             if not strategy_dataframe.empty
             else 0.0,
-            "expectancy": expectancy_text,
+            "expectancy_dollar": expectancy_dollar,
             "ror": f"{rate_of_return:.2f}%",
             "max_concurrent": max_concurrent,
             "percentile_95": percentile_95,
             "percentile_90": percentile_90,
             "avg_roi": f"{average_roi * 100.0:.2f}%",
-            "sharpe": metrics.calculate_sharpe_ratio(
-                strategy_dataframe["realized_pnl"], initial_capital
-            )
-            if not strategy_dataframe.empty
-            else 0.0,
+            "sharpe": sharpe_ratio,
             "win_rate": win_rate,
             "risk_reward_ratio": risk_reward_ratio,
             "kelly_criterion": kelly_criterion,

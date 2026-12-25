@@ -21,7 +21,6 @@ from app.tools.portfolio_analytics import (
     calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
     calculate_rolling_3m_metrics,
-    calculate_strategy_risk_and_expectancy,
     calculate_unweighted_monthly_pct,
     calculate_win_loss_rois,
     extract_calendar_daily_returns,
@@ -455,26 +454,6 @@ def test_calculate_allocation_recommendation_with_active_trades(
     dip_row = next(r for r in payload["rows"] if r["name"] == "Dip Buyer")
     assert dip_row["slots"] >= 1
     assert dip_row["budget_per_trade_dollar"] > 0.0
-
-
-def test_calculate_strategy_risk_and_expectancy(
-    sample_trade_dataframe: pd.DataFrame,
-) -> None:
-    """Verifies strategy risk percentage and expectancy calculation."""
-    avg_risk_text, expectancy_text = calculate_strategy_risk_and_expectancy(
-        pd.DataFrame(), initial_capital=100_000.0
-    )
-    assert avg_risk_text == "N/A"
-    assert expectancy_text == "N/A"
-
-    croc_trades = sample_trade_dataframe[
-        sample_trade_dataframe["strategy"] == "croc_setup"
-    ]
-    risk_pct, exp_r = calculate_strategy_risk_and_expectancy(
-        croc_trades, initial_capital=100_000.0
-    )
-    assert "%" in risk_pct
-    assert "R" in exp_r
 
 
 def test_calculate_kelly_metrics_and_win_loss_rois(
