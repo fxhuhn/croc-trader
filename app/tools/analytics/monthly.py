@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from ...const import STRATEGY_ALIASES
+from ...const import resolve_strategy_enum
 from .. import metrics
 from ..trading_calendar import get_current_us_trading_timestamp
 from .allocations import (
@@ -22,6 +22,41 @@ from .models import (
 )
 
 
+def _resolve_strategy_series(series: pd.Series) -> pd.Series:
+    """Normalizes raw strategy strings/aliases to canonical Strategies enum values."""
+    return series.apply(
+        lambda raw: (
+            resolved.value
+            if (resolved := resolve_strategy_enum(str(raw))) is not None
+            else str(raw).strip().lower()
+        )
+    )
+
+
+def _compound_monthly_pcts(monthly_pcts: list[float]) -> float:
+    """Compounds a sequence of monthly percentage returns."""
+    factor = 1.0
+    for pct in monthly_pcts:
+        factor *= 1.0 + pct / 100.0
+    return (factor - 1.0) * 100.0
+
+
+def _filter_active_strategy_groups(
+    dataframe: pd.DataFrame,
+    resolved_strategies: pd.Series,
+    strategy_groups: StrategyGroups,
+) -> StrategyGroups:
+    """Returns only strategy groups with at least one trade, falling back if none."""
+    if dataframe.empty or resolved_strategies.empty:
+        return strategy_groups
+    active_groups = {
+        name: filters
+        for name, filters in strategy_groups.items()
+        if resolved_strategies.isin(filters).any()
+    }
+    return active_groups if active_groups else strategy_groups
+
+
 def calculate_monthly_matrix_data(
     dataframe: pd.DataFrame,
     selected_year: int,
@@ -34,17 +69,26 @@ def calculate_monthly_matrix_data(
         else pd.DataFrame()
     )
     resolved_strategies = (
-        year_df["strategy"].apply(lambda s: STRATEGY_ALIASES.get(str(s).lower(), s))
+        _resolve_strategy_series(year_df["strategy"])
         if not year_df.empty
         else pd.Series(dtype=object)
     )
-
-    matrix_rows = _build_strategy_matrix_rows(
+    effective_groups = _filter_active_strategy_groups(
         year_df, resolved_strategies, strategy_groups
     )
-    portfolio_row = _build_portfolio_matrix_row(matrix_rows)
+
+    matrix_rows, raw_strategy_months = _build_strategy_matrix_rows(
+        year_df, resolved_strategies, effective_groups
+    )
+    portfolio_row, raw_portfolio_months = _build_portfolio_matrix_row(
+        raw_strategy_months
+    )
     portfolio_models_rows = _build_portfolio_models_matrix_rows(
-        dataframe, selected_year, strategy_groups, matrix_rows, portfolio_row["months"]
+        dataframe,
+        selected_year,
+        effective_groups,
+        raw_strategy_months,
+        raw_portfolio_months,
     )
     return matrix_rows, portfolio_row, portfolio_models_rows
 
@@ -53,66 +97,67 @@ def _build_strategy_matrix_rows(
     year_df: pd.DataFrame,
     resolved_strategies: pd.Series,
     strategy_groups: StrategyGroups,
-) -> list[MonthlyMatrixRow]:
-    """Builds monthly matrix rows for individual strategies."""
+) -> tuple[list[MonthlyMatrixRow], dict[str, list[float]]]:
+    """Builds monthly matrix rows and unrounded monthly series for individual strategies."""
     matrix_rows: list[MonthlyMatrixRow] = []
+    raw_strategy_months: dict[str, list[float]] = {}
     for name, filters in strategy_groups.items():
         strat_df = (
             year_df[resolved_strategies.isin(filters)].copy()
             if not year_df.empty
             else pd.DataFrame()
         )
-        monthly_pcts: list[float] = []
+        raw_monthly_pcts: list[float] = []
         for month in range(1, 13):
             month_df = (
                 strat_df[strat_df["exit_date_dt"].dt.month == month]
                 if not strat_df.empty
                 else pd.DataFrame()
             )
-            monthly_pcts.append(round(calculate_unweighted_monthly_pct(month_df), 1))
+            raw_monthly_pcts.append(calculate_unweighted_monthly_pct(month_df))
 
-        factor = 1.0
-        for val in monthly_pcts:
-            factor *= 1.0 + val / 100.0
-        gesamt_pct = (factor - 1.0) * 100.0
+        raw_strategy_months[name] = raw_monthly_pcts
+        gesamt_pct = _compound_monthly_pcts(raw_monthly_pcts)
         matrix_rows.append(
-            {"name": name, "months": monthly_pcts, "gesamt": round(gesamt_pct, 1)}
+            {
+                "name": name,
+                "months": [round(val, 1) for val in raw_monthly_pcts],
+                "gesamt": round(gesamt_pct, 1),
+            }
         )
-    return matrix_rows
+    return matrix_rows, raw_strategy_months
 
 
 def _build_portfolio_matrix_row(
-    matrix_rows: list[MonthlyMatrixRow],
-) -> MonthlyMatrixRow:
-    """Builds equal-weighted aggregate portfolio row."""
-    num_strats = len(matrix_rows)
-    portfolio_monthly_pcts: list[float] = []
+    raw_strategy_months: dict[str, list[float]],
+) -> tuple[MonthlyMatrixRow, list[float]]:
+    """Builds equal-weighted aggregate portfolio row from unrounded strategy series."""
+    num_strats = len(raw_strategy_months)
+    raw_portfolio_months: list[float] = []
     for month_idx in range(12):
         month_sum = (
-            sum(row["months"][month_idx] for row in matrix_rows)
+            sum(series[month_idx] for series in raw_strategy_months.values())
             if num_strats > 0
             else 0.0
         )
-        portfolio_monthly_pcts.append(
-            round(month_sum / num_strats if num_strats > 0 else 0.0, 1)
-        )
+        raw_portfolio_months.append(month_sum / num_strats if num_strats > 0 else 0.0)
 
-    factor = 1.0
-    for val in portfolio_monthly_pcts:
-        factor *= 1.0 + val / 100.0
-    return {
-        "name": "Portfolio",
-        "months": portfolio_monthly_pcts,
-        "gesamt": round((factor - 1.0) * 100.0, 1),
-    }
+    return (
+        {
+            "name": "Portfolio",
+            "months": [round(val, 1) for val in raw_portfolio_months],
+            "gesamt": round(_compound_monthly_pcts(raw_portfolio_months), 1),
+        },
+        raw_portfolio_months,
+    )
 
 
 def _build_portfolio_models_matrix_rows(
     dataframe: pd.DataFrame,
     selected_year: int,
     strategy_groups: StrategyGroups,
-    matrix_rows: list[MonthlyMatrixRow],
-    standard_monthly: list[float],
+    raw_strategy_months: dict[str, list[float]],
+    raw_standard_monthly: list[float],
 ) -> list[PortfolioModelMatrixRow]:
     """Builds model comparison rows (Standard, EV/M, Max-Sharpe, Risk Parity)."""
     evm_pcts: list[float] = []
@@ -121,9 +166,9 @@ def _build_portfolio_models_matrix_rows(
 
     for month_idx in range(12):
         if month_idx == 0:
-            evm_pcts.append(standard_monthly[0])
-            ms_pcts.append(standard_monthly[0])
-            rp_pcts.append(standard_monthly[0])
+            evm_pcts.append(raw_standard_monthly[0])
+            ms_pcts.append(raw_standard_monthly[0])
+            rp_pcts.append(raw_standard_monthly[0])
             continue
 
         prior_month_end = pd.Timestamp(
@@ -144,24 +189,23 @@ def _build_portfolio_models_matrix_rows(
         )
 
         evm_pcts.append(
-            sum(ev_w[row["name"]] * row["months"][month_idx] for row in matrix_rows)
+            sum(
+                ev_w[name] * series[month_idx]
+                for name, series in raw_strategy_months.items()
+            )
         )
         ms_pcts.append(
-            sum(ms_w[row["name"]] * row["months"][month_idx] for row in matrix_rows)
+            sum(
+                ms_w[name] * series[month_idx]
+                for name, series in raw_strategy_months.items()
+            )
         )
         rp_pcts.append(
-            sum(rp_w[row["name"]] * row["months"][month_idx] for row in matrix_rows)
+            sum(
+                rp_w[name] * series[month_idx]
+                for name, series in raw_strategy_months.items()
+            )
         )
-
-    def compound(pcts: list[float]) -> float:
-        factor = 1.0
-        for pct in pcts:
-            factor *= 1.0 + pct / 100.0
-        return (factor - 1.0) * 100.0
-
-    evm_rounded = [round(pct, 1) for pct in evm_pcts]
-    ms_rounded = [round(pct, 1) for pct in ms_pcts]
-    rp_rounded = [round(pct, 1) for pct in rp_pcts]
 
     equal_weights = (
         {name: 1.0 / len(strategy_groups) for name in strategy_groups}
@@ -180,29 +224,29 @@ def _build_portfolio_models_matrix_rows(
         {
             "key": "standard",
             "name": "Standard (Equal Weight)",
-            "months": standard_monthly,
-            "gesamt": round(compound(standard_monthly), 1),
+            "months": [round(pct, 1) for pct in raw_standard_monthly],
+            "gesamt": round(_compound_monthly_pcts(raw_standard_monthly), 1),
             "weights": equal_weights,
         },
         {
             "key": "evm",
             "name": "Frequenz-Modell (EV/M)",
-            "months": evm_rounded,
-            "gesamt": round(compound(evm_rounded), 1),
+            "months": [round(pct, 1) for pct in evm_pcts],
+            "gesamt": round(_compound_monthly_pcts(evm_pcts), 1),
             "weights": current_evm_weights,
         },
         {
             "key": "max_sharpe",
             "name": "Risikoadjustiert (Max-Sharpe)",
-            "months": ms_rounded,
-            "gesamt": round(compound(ms_rounded), 1),
+            "months": [round(pct, 1) for pct in ms_pcts],
+            "gesamt": round(_compound_monthly_pcts(ms_pcts), 1),
             "weights": current_ms_weights,
         },
         {
             "key": "risk_parity",
             "name": "Risikoadjustiert (Risk Parity)",
-            "months": rp_rounded,
-            "gesamt": round(compound(rp_rounded), 1),
+            "months": [round(pct, 1) for pct in rp_pcts],
+            "gesamt": round(_compound_monthly_pcts(rp_pcts), 1),
             "weights": current_rp_weights,
         },
     ]
@@ -213,20 +257,36 @@ def calculate_benchmark_monthly_returns(
     label: str,
     selected_year: int,
 ) -> MonthlyMatrixRow:
-    """Calculates monthly percentage returns and total annual return for a benchmark index."""
+    """Calculates close-to-close monthly percentage returns and annual return for a benchmark."""
     if benchmark_dataframe.empty or "date" not in benchmark_dataframe.columns:
         return {"name": label, "months": [0.0] * 12, "gesamt": 0.0}
 
-    working_dataframe = benchmark_dataframe.copy()
-    working_dataframe["date_datetime"] = pd.to_datetime(
-        working_dataframe["date"], errors="coerce"
+    all_dataframe = benchmark_dataframe.copy()
+    all_dataframe["date_datetime"] = pd.to_datetime(
+        all_dataframe["date"], errors="coerce"
     )
-    working_dataframe = working_dataframe[
-        working_dataframe["date_datetime"].dt.year == selected_year
-    ].sort_values("date_datetime")
+    all_dataframe = all_dataframe.dropna(subset=["date_datetime"]).sort_values(
+        "date_datetime"
+    )
 
+    working_dataframe = all_dataframe[
+        all_dataframe["date_datetime"].dt.year == selected_year
+    ]
     if working_dataframe.empty:
         return {"name": label, "months": [0.0] * 12, "gesamt": 0.0}
+
+    prior_year_dataframe = all_dataframe[
+        all_dataframe["date_datetime"].dt.year < selected_year
+    ]
+    first_year_price = float(
+        working_dataframe.iloc[0]["open"] or working_dataframe.iloc[0]["close"]
+    )
+    prev_close = (
+        float(prior_year_dataframe.iloc[-1]["close"])
+        if not prior_year_dataframe.empty
+        else first_year_price
+    )
+    year_base_price = prev_close
 
     monthly_returns: list[float] = []
     for month in range(1, 13):
@@ -234,25 +294,29 @@ def calculate_benchmark_monthly_returns(
             working_dataframe["date_datetime"].dt.month == month
         ]
         if not month_dataframe.empty:
-            open_price = float(
-                month_dataframe.iloc[0]["open"] or month_dataframe.iloc[0]["close"]
+            month_close = float(month_dataframe.iloc[-1]["close"])
+            base_price = (
+                prev_close
+                if prev_close > 0.0
+                else float(
+                    month_dataframe.iloc[0]["open"] or month_dataframe.iloc[0]["close"]
+                )
             )
-            close_price = float(month_dataframe.iloc[-1]["close"])
             percentage_return = (
-                ((close_price - open_price) / open_price * 100.0)
-                if open_price > 0.0
+                ((month_close - base_price) / base_price * 100.0)
+                if base_price > 0.0
                 else 0.0
             )
+            prev_close = month_close
         else:
             percentage_return = 0.0
         monthly_returns.append(round(percentage_return, 1))
 
-    year_open = float(
-        working_dataframe.iloc[0]["open"] or working_dataframe.iloc[0]["close"]
-    )
     year_close = float(working_dataframe.iloc[-1]["close"])
     total_annual_return = (
-        ((year_close - year_open) / year_open * 100.0) if year_open > 0.0 else 0.0
+        ((year_close - year_base_price) / year_base_price * 100.0)
+        if year_base_price > 0.0
+        else 0.0
     )
     return {
         "name": label,
@@ -357,9 +421,7 @@ def calculate_monthly_trend_data(
             "strategies": {name: [0.0] * len(date_range) for name in strategy_groups},
         }
 
-    resolved_strategies = chart_dataframe["strategy"].apply(
-        lambda s: STRATEGY_ALIASES.get(str(s).lower(), s)
-    )
+    resolved_strategies = _resolve_strategy_series(chart_dataframe["strategy"])
 
     aggregate_series: list[float] = []
     strategies_series: dict[str, list[float]] = {name: [] for name in strategy_groups}
@@ -459,6 +521,13 @@ def _calculate_rolling_compounded_return(
     ]
     monthly_pcts: list[float] = []
 
+    effective_groups: StrategyGroups | None = None
+    if strategy_groups and not dataframe.empty and "strategy" in dataframe.columns:
+        resolved_all = _resolve_strategy_series(dataframe["strategy"])
+        effective_groups = _filter_active_strategy_groups(
+            dataframe, resolved_all, strategy_groups
+        )
+
     for month_dt in target_months:
         year = month_dt.year
         month = month_dt.month
@@ -476,26 +545,19 @@ def _calculate_rolling_compounded_return(
             monthly_pcts.append(0.0)
             continue
 
-        if strategy_groups and "strategy" in month_df.columns:
-            resolved = month_df["strategy"].apply(
-                lambda s: STRATEGY_ALIASES.get(str(s).lower(), s)
-            )
-            strat_pcts: list[float] = []
-            for _name, filters in strategy_groups.items():
-                strat_df = month_df[resolved.isin(filters)]
-                strat_pcts.append(round(calculate_unweighted_monthly_pct(strat_df), 1))
-            month_pct = (
-                round(sum(strat_pcts) / len(strat_pcts), 1) if strat_pcts else 0.0
-            )
+        if effective_groups and "strategy" in month_df.columns:
+            resolved = _resolve_strategy_series(month_df["strategy"])
+            strat_pcts = [
+                calculate_unweighted_monthly_pct(month_df[resolved.isin(filters)])
+                for filters in effective_groups.values()
+            ]
+            month_pct = sum(strat_pcts) / len(strat_pcts) if strat_pcts else 0.0
         else:
-            month_pct = round(calculate_unweighted_monthly_pct(month_df), 1)
+            month_pct = calculate_unweighted_monthly_pct(month_df)
 
         monthly_pcts.append(month_pct)
 
-    factor = 1.0
-    for val in monthly_pcts:
-        factor *= 1.0 + val / 100.0
-    return round((factor - 1.0) * 100.0, 2)
+    return round(_compound_monthly_pcts(monthly_pcts), 2)
 
 
 def calculate_rolling_3m_metrics(

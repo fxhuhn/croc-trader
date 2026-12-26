@@ -825,3 +825,104 @@ def test_calculate_allocation_recommendation_total_global_pool() -> None:
     assert payload["total_global_slots"] >= 1
     assert payload["total_global_slots_p90"] >= 1
     assert payload["total_efficiency_gain_pct"] >= 0.0
+
+
+def test_monthly_matrix_excludes_empty_strategies_and_zero_trade_risk_parity() -> None:
+    """Empty strategies (0 trades) must not dilute Portfolio or receive Risk Parity weight."""
+    trade_df = pd.DataFrame(
+        [
+            {
+                "strategy": "dip_buyer",
+                "entry_date": "2026-01-05",
+                "exit_date": "2026-01-15",
+                "exit_date_dt": pd.Timestamp("2026-01-15"),
+                "realized_pnl": 100.0,
+                "entry_price": 100.0,
+                "initial_size": 10.0,
+            },
+            {
+                "strategy": "dip_buyer",
+                "entry_date": "2026-02-05",
+                "exit_date": "2026-02-15",
+                "exit_date_dt": pd.Timestamp("2026-02-15"),
+                "realized_pnl": 50.0,
+                "entry_price": 100.0,
+                "initial_size": 10.0,
+            },
+            {
+                "strategy": "turnover_timing_0.5",
+                "entry_date": "2026-01-06",
+                "exit_date": "2026-01-16",
+                "exit_date_dt": pd.Timestamp("2026-01-16"),
+                "realized_pnl": 60.0,
+                "entry_price": 100.0,
+                "initial_size": 10.0,
+            },
+        ]
+    )
+    groups = {
+        "Dip Buyer": ["dip_buyer"],
+        "Turnover": ["turnover_timing_0.5"],
+        "Anchor RUI": ["anchor_rui"],
+    }
+
+    matrix_rows, portfolio_row, _model_rows = calculate_monthly_matrix_data(
+        trade_df, selected_year=2026, strategy_groups=groups
+    )
+
+    assert [row["name"] for row in matrix_rows] == ["Dip Buyer", "Turnover"]
+    # Month 1: Dip Buyer +10.0%, Turnover +6.0% -> Portfolio average = +8.0% (not diluted by Anchor RUI)
+    assert portfolio_row["months"][0] == pytest.approx(8.0)
+
+    rp_weights = calculate_mean_variance_allocations(
+        trade_df, groups, model_type="risk_parity"
+    )
+    assert rp_weights["Anchor RUI"] == 0.0
+    assert sum(rp_weights.values()) == pytest.approx(1.0)
+
+
+def test_benchmark_monthly_returns_close_to_close_preserves_overnight_gaps() -> None:
+    """Close-to-close monthly benchmark returns must include overnight gaps and match gesamt."""
+    prices_df = pd.DataFrame(
+        [
+            {"date": "2025-12-31", "open": 99.0, "close": 100.0},
+            {"date": "2026-01-02", "open": 105.0, "close": 106.0},
+            {"date": "2026-01-30", "open": 108.0, "close": 110.0},
+            # Overnight gap between Jan close (110) and Feb open (115)
+            {"date": "2026-02-02", "open": 115.0, "close": 116.0},
+            {"date": "2026-02-27", "open": 118.0, "close": 121.0},
+        ]
+    )
+
+    res = calculate_benchmark_monthly_returns(prices_df, "SPY (S&P 500)", 2026)
+
+    # Jan: (110 - 100) / 100 = +10.0%; Feb: (121 - 110) / 110 = +10.0%; Gesamt: (121 - 100) / 100 = +21.0%
+    assert res["months"][0] == pytest.approx(10.0)
+    assert res["months"][1] == pytest.approx(10.0)
+    assert res["gesamt"] == pytest.approx(21.0)
+
+
+def test_monthly_matrix_compounds_unrounded_monthly_returns() -> None:
+    """Verifies gesamt compounds unrounded monthly returns without 0.1% rounding drift."""
+    # Each of 10 months has +0.04% (rounds to 0.0% for display, but unrounded compounds to +0.4%)
+    rows = [
+        {
+            "strategy": "dip_buyer",
+            "entry_date": f"2026-{month:02d}-05",
+            "exit_date": f"2026-{month:02d}-10",
+            "exit_date_dt": pd.Timestamp(f"2026-{month:02d}-10"),
+            "realized_pnl": 0.4,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        }
+        for month in range(1, 11)
+    ]
+    trade_df = pd.DataFrame(rows)
+    groups = {"Dip Buyer": ["dip_buyer"]}
+
+    matrix_rows, _portfolio_row, _model_rows = calculate_monthly_matrix_data(
+        trade_df, selected_year=2026, strategy_groups=groups
+    )
+
+    assert all(val == 0.0 for val in matrix_rows[0]["months"][:10])
+    assert matrix_rows[0]["gesamt"] == pytest.approx(0.4)

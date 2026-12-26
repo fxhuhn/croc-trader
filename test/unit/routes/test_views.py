@@ -1470,12 +1470,11 @@ def test_view_analytics_monthly_matrix_excludes_croc_trades(
         assert b"hold_target" not in response.data
         assert b"split_target" not in response.data
 
-        # Dip Buyer must appear with +10,0%
+        # Dip Buyer must appear with +10,0% and Portfolio must not be diluted to +1,0% or skewed by Croc (+50,0%)
         assert b"Dip Buyer" in response.data
         assert b"+10,0%" in response.data
-
-        # Portfolio Month 1 average is 10.0% / 10 = 1.0%, not skewed by Croc trades (+50.0%)
-        assert b"+1,0%" in response.data
+        assert b"+50,0%" not in response.data
+        assert b"+1,0%" not in response.data
 
 
 def test_view_analytics_monthly_matrix_compounded_return(
@@ -1524,8 +1523,8 @@ def test_view_analytics_monthly_matrix_compounded_return(
         assert b"+20,0%" in response.data
         # Dip Buyer Compounded Gesamt shows +8,0%
         assert b"+8,0%" in response.data
-        # Portfolio Month 1 average across 10 strategies (+20.0% / 10) shows +2,0%
-        assert b"+2,0%" in response.data
+        # Empty strategies must NOT dilute Portfolio Month 1 (+20,0%, not +2,0%)
+        assert b"+2,0%" not in response.data
 
 
 def test_view_analytics_monthly_matrix_badge_styles(
@@ -1758,7 +1757,7 @@ def test_calculate_mean_variance_helpers_empty_and_invalid_inputs() -> None:
     allocs_single = _calculate_mean_variance_allocations(
         single_trade_df, strategy_groups
     )
-    assert allocs_single == {"Dip Buyer": 0.5, "Croc": 0.5}
+    assert allocs_single == {"Dip Buyer": 1.0, "Croc": 0.0}
 
 
 def test_view_analytics_dashboard_kelly_scaling_and_active_trades(

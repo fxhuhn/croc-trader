@@ -649,6 +649,13 @@ def view_analytics_monthly_matrix() -> str:
         }
     )
 
+    active_matrix_names = {row["name"] for row in matrix_rows}
+    allocation_groups = {
+        name: filters
+        for name, filters in STRATEGY_GROUPS.items()
+        if name in active_matrix_names
+    } or STRATEGY_GROUPS
+
     recommendation_context = AllocationRecommendationContext(
         model_key=str(best_model.get("key", "standard")),
         model_name=str(best_model.get("name", "Standard (Equal Weight)")),
@@ -659,7 +666,7 @@ def view_analytics_monthly_matrix() -> str:
         context=recommendation_context,
         dataframe=dataframe,
         active_trades=cast(list[dict[str, Any]], active_trades),
-        strategy_groups=STRATEGY_GROUPS,
+        strategy_groups=allocation_groups,
     )
 
     return render_template(
@@ -694,7 +701,7 @@ def _fetch_single_benchmark(
     """Fetches and calculates monthly returns for a single benchmark index."""
     try:
         benchmark_dataframe = market_repository.get_symbol_history_raw(
-            symbol, start_date=f"{selected_year}-01-01"
+            symbol, start_date=f"{selected_year - 1}-12-20"
         )
     except Exception as fetch_error:
         logger.warning(

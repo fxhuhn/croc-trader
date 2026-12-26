@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ...const import STRATEGY_ALIASES
+from ...const import resolve_strategy_enum
 from .. import metrics
 from ..portfolio_optimization import (
     build_covariance_matrix,
@@ -61,6 +61,17 @@ def _coerce_float(value: object, default: float = 0.0) -> float:
         return default
 
 
+def _resolve_strategy_name(raw_value: object) -> str:
+    """Normalizes a raw strategy string/alias to its canonical enum value."""
+    resolved = resolve_strategy_enum(str(raw_value))
+    return resolved.value if resolved is not None else str(raw_value).strip().lower()
+
+
+def _resolve_strategy_series(series: pd.Series) -> pd.Series:
+    """Normalizes a pandas Series of strategy strings/aliases."""
+    return series.apply(_resolve_strategy_name)
+
+
 def calculate_evm_allocations(
     slice_df: pd.DataFrame,
     strategy_groups: StrategyGroups,
@@ -72,9 +83,7 @@ def calculate_evm_allocations(
     if slice_df.empty or "strategy" not in slice_df.columns:
         return dict.fromkeys(strategy_groups, default_weight)
 
-    resolved_strategies = slice_df["strategy"].apply(
-        lambda s: STRATEGY_ALIASES.get(str(s).lower(), s)
-    )
+    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
 
     strategy_evs: dict[str, float] = {}
     for name, filters in strategy_groups.items():
@@ -115,9 +124,7 @@ def extract_calendar_daily_returns(
     if not calendar_dates:
         return pd.DataFrame(columns=strat_names)
 
-    resolved_strategies = slice_df["strategy"].apply(
-        lambda s: STRATEGY_ALIASES.get(str(s).lower(), s)
-    )
+    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
 
     slice_copy = slice_df.copy()
     slice_copy["_exit_date_norm"] = normalized_dates
@@ -165,24 +172,44 @@ def calculate_mean_variance_allocations(
         return dict.fromkeys(strategy_groups, default_weight)
 
     strat_names = list(strategy_groups.keys())
-    daily_returns_df = extract_calendar_daily_returns(slice_df, strategy_groups)
+    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
+    populated_groups: dict[str, Sequence[object]] = {
+        name: filters
+        for name, filters in strategy_groups.items()
+        if resolved_strategies.isin(filters).any()
+    }
+    if not populated_groups:
+        return dict.fromkeys(strategy_groups, default_weight)
+
+    populated_names = list(populated_groups.keys())
+    if len(populated_names) == 1:
+        return {
+            name: (1.0 if name == populated_names[0] else 0.0) for name in strat_names
+        }
+
+    daily_returns_df = extract_calendar_daily_returns(slice_df, populated_groups)
 
     if daily_returns_df.empty or len(daily_returns_df) < MIN_SERIES_LEN:
-        return dict.fromkeys(strategy_groups, default_weight)
+        fallback_weight = 1.0 / len(populated_names)
+        return {
+            name: (fallback_weight if name in populated_groups else 0.0)
+            for name in strat_names
+        }
 
     cov_matrix = build_covariance_matrix(daily_returns_df)
 
     if model_type == "risk_parity":
         opt_weights = optimize_risk_parity_weights(cov_matrix)
     else:
-        mus = [float(daily_returns_df[col].mean()) for col in strat_names]
+        mus = [float(daily_returns_df[col].mean()) for col in populated_names]
         mu_vector = np.array(mus, dtype=float)
         opt_weights = optimize_max_sharpe_weights(mu_vector, cov_matrix)
 
-    return {
+    weight_map = {
         name: float(weight)
-        for name, weight in zip(strat_names, opt_weights, strict=True)
+        for name, weight in zip(populated_names, opt_weights, strict=True)
     }
+    return {name: weight_map.get(name, 0.0) for name in strat_names}
 
 
 def calculate_mean_variance_dashboard_data(
@@ -194,9 +221,7 @@ def calculate_mean_variance_dashboard_data(
     if slice_df.empty or "strategy" not in slice_df.columns:
         return _build_empty_mv_dashboard_data(strat_names)
 
-    resolved_strategies = slice_df["strategy"].apply(
-        lambda s: STRATEGY_ALIASES.get(str(s).lower(), s)
-    )
+    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
 
     stat_data = _compute_mv_strategy_statistics(
         slice_df, resolved_strategies, strat_names, strategy_groups
@@ -344,10 +369,7 @@ def _calculate_satellite_concurrency(
     satellite_active = [
         trade
         for trade in active_trades
-        if STRATEGY_ALIASES.get(
-            str(trade.get("strategy", "")).lower(), trade.get("strategy")
-        )
-        in satellite_filters
+        if _resolve_strategy_name(trade.get("strategy", "")) in satellite_filters
         or trade.get("strategy") in satellite_filters
     ]
     max_concurrent, percentile_95, percentile_90 = calculate_concurrent_exposure(
@@ -394,7 +416,7 @@ def calculate_allocation_recommendation(
     )
 
     resolved_strategies = (
-        dataframe["strategy"].apply(lambda s: STRATEGY_ALIASES.get(str(s).lower(), s))
+        _resolve_strategy_series(dataframe["strategy"])
         if not dataframe.empty and "strategy" in dataframe.columns
         else pd.Series(dtype=object)
     )
@@ -474,7 +496,7 @@ def _build_strategy_allocation_rows(
 ) -> tuple[list[StrategyAllocationRow], int]:
     """Builds individual strategy allocation rows applying the Core-Satellite split."""
     resolved_strategies = (
-        dataframe["strategy"].apply(lambda s: STRATEGY_ALIASES.get(str(s).lower(), s))
+        _resolve_strategy_series(dataframe["strategy"])
         if not dataframe.empty and "strategy" in dataframe.columns
         else pd.Series(dtype=object)
     )
@@ -499,10 +521,7 @@ def _build_strategy_allocation_rows(
         strat_active = [
             trade
             for trade in active_trades
-            if STRATEGY_ALIASES.get(
-                str(trade.get("strategy", "")).lower(), trade.get("strategy")
-            )
-            in filters
+            if _resolve_strategy_name(trade.get("strategy", "")) in filters
             or trade.get("strategy") in filters
         ]
 
