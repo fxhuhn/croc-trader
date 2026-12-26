@@ -1,0 +1,207 @@
+"""Unit and boundary tests for the 1/Active-Vol portfolio sizing module."""
+
+import pandas as pd
+import pytest
+
+from app.const import Strategies
+from app.tools.analytics.active_vol_sizing import (
+    MAX_CORE_BASE_WEIGHT,
+    PROBATION_BASE_WEIGHT,
+    calculate_active_vol_sizing_dashboard,
+)
+
+
+def _make_trade(
+    strategy: Strategies,
+    symbol: str,
+    entry_date: str,
+    exit_date: str,
+    *,
+    entry_price: float = 100.0,
+    exit_price: float = 102.0,
+    initial_size: float = 10.0,
+) -> dict[str, object]:
+    return {
+        "strategy": strategy.value,
+        "symbol": symbol,
+        "entry_date": entry_date,
+        "exit_date": exit_date,
+        "entry_price": entry_price,
+        "exit_price": exit_price,
+        "initial_size": initial_size,
+        "realized_pnl": (exit_price - entry_price) * initial_size,
+    }
+
+
+def _make_series_of_trades(
+    strategy: Strategies,
+    symbol: str,
+    count: int,
+    *,
+    pnl_steps: list[float],
+) -> list[dict[str, object]]:
+    start = pd.Timestamp("2026-01-05")
+    trades: list[dict[str, object]] = []
+    for idx in range(count):
+        ent = start + pd.offsets.BDay(idx * 2)
+        ext = ent + pd.offsets.BDay(1)
+        delta = pnl_steps[idx % len(pnl_steps)]
+        trades.append(
+            _make_trade(
+                strategy,
+                symbol,
+                ent.strftime("%Y-%m-%d"),
+                ext.strftime("%Y-%m-%d"),
+                entry_price=100.0,
+                exit_price=100.0 + delta,
+                initial_size=10.0,
+            )
+        )
+    return trades
+
+
+def test_empty_dataframe_returns_empty_payload() -> None:
+    result = calculate_active_vol_sizing_dashboard(pd.DataFrame())
+    assert result["has_data"] is False
+    assert result["is_mtm"] is False
+    assert result["strategies"] == []
+    assert result["scenario_15"]["p90_within_limit"] is True
+
+
+def test_only_excluded_strategies_returns_empty_eligible_with_reasons() -> None:
+    trades = [
+        _make_trade(Strategies.TurnOverTiming_05, "AAPL", "2026-01-05", "2026-01-06"),
+        _make_trade(Strategies.HoldTarget, "MSFT", "2026-01-05", "2026-01-06"),
+        _make_trade(Strategies.SplitTarget, "NVDA", "2026-01-05", "2026-01-06"),
+    ]
+    result = calculate_active_vol_sizing_dashboard(pd.DataFrame(trades))
+    assert result["has_data"] is False
+    excluded_names = {row["display_name"] for row in result["excluded"]}
+    assert "Turnover 0.5" in excluded_names
+
+
+def test_probation_cap_core_cap_and_ndx_five_slots() -> None:
+    trades: list[dict[str, object]] = []
+    # Core strategies (N >= 15)
+    trades.extend(
+        _make_series_of_trades(
+            Strategies.TwoPercent, "QQQ", 16, pnl_steps=[1.0, 1.5, -0.5]
+        )
+    )
+    trades.extend(
+        _make_series_of_trades(
+            Strategies.BounceBandit, "QQQ", 16, pnl_steps=[1.2, -0.8, 1.4]
+        )
+    )
+    trades.extend(
+        _make_series_of_trades(
+            Strategies.DipBuyer, "AAPL", 20, pnl_steps=[3.0, -2.0, 2.5]
+        )
+    )
+    trades.extend(
+        _make_series_of_trades(
+            Strategies.TurnOverTiming_10, "MSFT", 16, pnl_steps=[4.0, -3.5, 5.0]
+        )
+    )
+    # Probation strategies (N < 15)
+    trades.extend(
+        _make_series_of_trades(Strategies.NDXMomentum, "NVDA", 6, pnl_steps=[8.0, -6.0])
+    )
+    trades.extend(
+        _make_series_of_trades(Strategies.TGIM, "QQQ", 5, pnl_steps=[0.8, 0.9])
+    )
+    # Excluded strategy present in DB
+    trades.extend(
+        _make_series_of_trades(
+            Strategies.TurnOverTiming_05, "AMD", 18, pnl_steps=[2.0, -2.5]
+        )
+    )
+
+    result = calculate_active_vol_sizing_dashboard(
+        pd.DataFrame(trades), initial_capital=100_000.0
+    )
+
+    assert result["has_data"] is True
+    assert result["is_mtm"] is False
+
+    by_key = {row["strategy_key"]: row for row in result["strategies"]}
+    assert Strategies.TurnOverTiming_05.value not in by_key
+
+    # Weights sum to 100%
+    total_weight = sum(row["base_weight_pct"] for row in result["strategies"])
+    assert total_weight == pytest.approx(100.0, abs=1e-6)
+
+    # Probation strategies get exact 5% base weight and status "Bewährung"
+    ndx_row = by_key[Strategies.NDXMomentum.value]
+    assert ndx_row["is_probation"] is True
+    assert ndx_row["base_weight_pct"] == pytest.approx(PROBATION_BASE_WEIGHT * 100.0)
+    assert ndx_row["max_slots"] == 5
+    assert ndx_row["budget_pct_15"] == pytest.approx(7.5)
+    assert ndx_row["slot_budget_pct_15"] == pytest.approx(1.5)
+    assert ndx_row["slot_budget_usd_15"] == pytest.approx(1500.0)
+
+    # Core strategies respect 35% cap
+    for key in (
+        Strategies.TwoPercent.value,
+        Strategies.BounceBandit.value,
+        Strategies.DipBuyer.value,
+        Strategies.TurnOverTiming_10.value,
+    ):
+        assert by_key[key]["is_probation"] is False
+        assert by_key[key]["base_weight_pct"] <= MAX_CORE_BASE_WEIGHT * 100.0 + 1e-6
+
+
+def test_zero_volatility_boundary_does_not_raise() -> None:
+    trades = [
+        _make_trade(
+            Strategies.BridgeScout,
+            "QQQ",
+            "2026-01-05",
+            "2026-01-06",
+            entry_price=100.0,
+            exit_price=100.0,
+        )
+    ]
+    result = calculate_active_vol_sizing_dashboard(pd.DataFrame(trades))
+    assert result["has_data"] is True
+    assert len(result["strategies"]) == 1
+    assert result["strategies"][0]["base_weight_pct"] == pytest.approx(100.0)
+
+
+def test_mtm_reconstruction_captures_intratrade_drawdown() -> None:
+    # Trade enters at 100 on Mon, drops to 85 on Tue/Wed, recovers to 102 on Thu exit.
+    trades = [
+        _make_trade(
+            Strategies.BounceBandit,
+            "QQQ",
+            "2026-01-05",
+            "2026-01-08",
+            entry_price=100.0,
+            exit_price=102.0,
+            initial_size=10.0,
+        )
+    ]
+    price_history = pd.DataFrame(
+        [
+            {"symbol": "QQQ", "date": "2026-01-05", "close": 95.0},
+            {"symbol": "QQQ", "date": "2026-01-06", "close": 85.0},
+            {"symbol": "QQQ", "date": "2026-01-07", "close": 90.0},
+            {"symbol": "QQQ", "date": "2026-01-08", "close": 102.0},
+        ]
+    )
+
+    closed_only = calculate_active_vol_sizing_dashboard(pd.DataFrame(trades))
+    with_mtm = calculate_active_vol_sizing_dashboard(
+        pd.DataFrame(trades), price_history=price_history
+    )
+
+    assert closed_only["is_mtm"] is False
+    assert with_mtm["is_mtm"] is True
+    assert closed_only["scenario_15"]["mtm_max_drawdown_pct"] == pytest.approx(0.0)
+    # Intratrade -15% drop scaled by 1.5x should produce a deep negative MTM drawdown
+    assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] < -15.0
+    # 1.8x factor has strictly tighter Reg-T buffer than 1.5x factor
+    assert (
+        with_mtm["scenario_18"]["gap_buffer_reg_t_pct"]
+        < with_mtm["scenario_15"]["gap_buffer_reg_t_pct"]
+    )

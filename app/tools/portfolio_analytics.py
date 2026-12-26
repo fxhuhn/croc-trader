@@ -5,6 +5,13 @@ Preserves backwards compatibility for all callers importing from
 strictly typed submodules under ``app.tools.analytics``.
 """
 
+from .analytics.active_vol_sizing import (
+    ActiveVolScenarioKpis,
+    ActiveVolSizingDashboardData,
+    ActiveVolStrategyRow,
+    ExcludedStrategyRow,
+    calculate_active_vol_sizing_dashboard,
+)
 from .analytics.allocations import (
     apply_depot_and_ev_allocations,
     calculate_allocation_recommendation,
@@ -57,8 +64,12 @@ __all__ = [
     "LOW_DATA_THRESHOLD",
     "MIN_SERIES_LEN",
     "SATURDAY_DAY_OF_WEEK",
+    "ActiveVolScenarioKpis",
+    "ActiveVolSizingDashboardData",
+    "ActiveVolStrategyRow",
     "AllocationRecommendationContext",
     "AllocationRecommendationPayload",
+    "ExcludedStrategyRow",
     "MeanVarianceDashboardData",
     "MeanVarianceStrategyRow",
     "MonthlyDrawdownData",
@@ -72,6 +83,7 @@ __all__ = [
     "_collect_trade_events",
     "apply_depot_and_ev_allocations",
     "calculate_active_months",
+    "calculate_active_vol_sizing_dashboard",
     "calculate_allocation_recommendation",
     "calculate_benchmark_monthly_returns",
     "calculate_concurrent_exposure",

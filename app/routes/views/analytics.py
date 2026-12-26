@@ -18,10 +18,12 @@ from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
+    ActiveVolSizingDashboardData,
     AllocationRecommendationContext,
     MonthlyMatrixRow,
     apply_depot_and_ev_allocations,
     calculate_active_months,
+    calculate_active_vol_sizing_dashboard,
     calculate_allocation_recommendation,
     calculate_benchmark_monthly_returns,
     calculate_concurrent_exposure,
@@ -108,6 +110,9 @@ def view_analytics_dashboard() -> str:
     mean_variance_data = calculate_mean_variance_dashboard_data(
         dataframe, STRATEGY_GROUPS
     )
+    active_vol_sizing = _build_active_vol_sizing_data(
+        dataframe, service.market_repository, initial_capital
+    )
     _, weekly_pnl = _build_weekly_trend_data(dataframe, today, lookback_months=3)
 
     return render_template(
@@ -121,6 +126,7 @@ def view_analytics_dashboard() -> str:
         monthly_evm=monthly_evm,
         monthly_mv=monthly_mv,
         mean_variance_data=mean_variance_data,
+        active_vol_sizing=active_vol_sizing,
         current_month_name=current_month_name,
         active_page="analytics",
     )
@@ -180,6 +186,9 @@ def _render_empty_dashboard(current_month_name: str) -> str:
         monthly_evm={"months": [], "allocations": {}},
         monthly_mv={"months": [], "max_sharpe": {}, "risk_parity": {}},
         mean_variance_data={"strategies": [], "has_low_data": True},
+        active_vol_sizing=calculate_active_vol_sizing_dashboard(
+            pd.DataFrame(), initial_capital=DEFAULT_INITIAL_CAPITAL
+        ),
         current_month_name=current_month_name,
         active_page="analytics",
     )
@@ -714,4 +723,41 @@ def _fetch_single_benchmark(
 
     return calculate_benchmark_monthly_returns(
         benchmark_dataframe, label, selected_year
+    )
+
+
+def _build_active_vol_sizing_data(
+    dataframe: pd.DataFrame,
+    market_repository: MarketRepository,
+    initial_capital: float,
+) -> ActiveVolSizingDashboardData:
+    """Loads daily market prices for MTM reconstruction and delegates sizing logic."""
+    if dataframe.empty or "symbol" not in dataframe.columns:
+        return calculate_active_vol_sizing_dashboard(
+            dataframe, price_history=None, initial_capital=initial_capital
+        )
+
+    symbols = sorted(
+        {str(symbol) for symbol in dataframe["symbol"].dropna().unique() if symbol}
+    )
+    price_history = pd.DataFrame()
+    if symbols:
+        entry_dates = pd.to_datetime(dataframe["entry_date"], errors="coerce").dropna()
+        start_str = (
+            (entry_dates.min() - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+            if not entry_dates.empty
+            else "2020-01-01"
+        )
+        try:
+            price_history = market_repository.get_batch_history_raw(
+                symbols=symbols, start_date=start_str
+            )
+        except Exception as fetch_error:
+            logger.warning(
+                "Failed to load market history for Active-Vol sizing MTM: %s",
+                fetch_error,
+            )
+
+    return calculate_active_vol_sizing_dashboard(
+        dataframe, price_history=price_history, initial_capital=initial_capital
     )

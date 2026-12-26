@@ -656,6 +656,193 @@
         </div>
     </section>
 
+    <!-- Section 7: Portfolio-Sizing & Budget-Empfehlung (1/Active-Vol) -->
+    {% if active_vol_sizing and active_vol_sizing.has_data %}
+    {% set s15 = active_vol_sizing.scenario_15 %}
+    <section class="mb-8 md:mb-12">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            {{ render_section_header("Portfolio-Sizing & Budget-Empfehlung (1/Active-Vol)", icon="shield") }}
+            <!-- Budget Multiplier Toggle -->
+            <div class="inline-flex p-1 bg-slate-200/80 rounded-xl self-start sm:self-auto text-xs font-medium">
+                <button type="button" id="toggle-sizing-15" onclick="switchSizingFactor('1.5')"
+                    class="px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold">
+                    1,5&times; Defensiv
+                </button>
+                <button type="button" id="toggle-sizing-18" onclick="switchSizingFactor('1.8')"
+                    class="px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900">
+                    1,8&times; Wachstum
+                </button>
+            </div>
+        </div>
+
+        <div class="bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 p-4 md:p-6">
+            <!-- 4 MTM Risk & Exposure KPI Tiles -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 mb-6">
+                <article class="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
+                    <div class="text-xs uppercase font-medium tracking-wider text-slate-500 mb-1">
+                        {{ 'MTM Max Drawdown' if active_vol_sizing.is_mtm else 'Closed Max Drawdown' }}
+                    </div>
+                    <div id="sizing-kpi-dd" class="text-xl font-bold font-sans tabular-nums {{ 'text-rose-600' if s15.mtm_max_drawdown_pct < 0 else 'text-slate-500' }}">
+                        {{ s15.mtm_max_drawdown_pct | de_number(2) }}&nbsp;%
+                    </div>
+                </article>
+
+                <article class="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
+                    <div class="text-xs uppercase font-medium tracking-wider text-slate-500 mb-1">
+                        Exposure P90 (Ziel &le; 100&nbsp;%)
+                    </div>
+                    <div id="sizing-kpi-p90" class="text-xl font-bold font-sans tabular-nums {{ 'text-emerald-600' if s15.p90_within_limit else 'text-rose-600' }}">
+                        {{ s15.exposure_p90_pct | de_number(1) }}&nbsp;%
+                    </div>
+                </article>
+
+                <article class="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
+                    <div class="text-xs uppercase font-medium tracking-wider text-slate-500 mb-1">
+                        Exposure Peak (100.&nbsp;Pzt.)
+                    </div>
+                    <div id="sizing-kpi-peak" class="text-xl font-bold font-sans tabular-nums text-slate-900">
+                        {{ s15.exposure_peak_pct | de_number(1) }}&nbsp;%
+                    </div>
+                </article>
+
+                <article class="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5">
+                    <div class="text-xs uppercase font-medium tracking-wider text-slate-500 mb-1">
+                        Gap-Puffer (Reg-T, &rho;=1)
+                    </div>
+                    <div id="sizing-kpi-buffer" class="text-xl font-bold font-sans tabular-nums {{ 'text-emerald-600' if s15.gap_buffer_reg_t_pct > 0 else 'text-rose-600' }}">
+                        {{ s15.gap_buffer_reg_t_pct | de_number(1, prefix_plus=True) }}&nbsp;%
+                    </div>
+                </article>
+            </div>
+
+            <!-- Stacked 100% Base Weight Allocation Bar -->
+            <div class="mb-6">
+                <div class="flex justify-between items-center mb-2">
+                    <span class="text-xs font-medium text-slate-500 uppercase tracking-wider">Basisgewichte (100&nbsp;%)</span>
+                    <span class="text-xs font-medium text-slate-500 font-sans tabular-nums">
+                        Referenzkonto: {{ active_vol_sizing.initial_capital | de_number(0) }}&nbsp;$
+                    </span>
+                </div>
+                <div class="w-full h-3.5 rounded-full overflow-hidden flex bg-slate-100">
+                    {% for strat in active_vol_sizing.strategies %}
+                    <div class="{{ strat.bg_color_class }} h-full transition-all duration-200"
+                        style="width: {{ strat.base_weight_pct }}%"
+                        title="{{ strat.display_name }}: {{ strat.base_weight_pct | de_number(1) }} %"></div>
+                    {% endfor %}
+                </div>
+                <div class="flex flex-wrap gap-x-4 gap-y-1.5 mt-2.5">
+                    {% for strat in active_vol_sizing.strategies %}
+                    <div class="flex items-center gap-1.5 text-xs text-slate-600">
+                        <span class="w-2.5 h-2.5 rounded-sm {{ strat.bg_color_class }} shrink-0"></span>
+                        <span class="font-medium">{{ strat.display_name }}</span>
+                        <span class="font-sans font-bold tabular-nums text-slate-800">{{ strat.base_weight_pct | de_number(1) }}&nbsp;%</span>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+
+            <!-- Desktop Table -->
+            <div class="hidden md:block overflow-x-auto border-t border-slate-100 pt-4">
+                <table class="w-full text-left border-collapse">
+                    <thead class="sticky top-0 bg-slate-50/95 backdrop-blur z-10 border-b border-slate-200">
+                        <tr class="text-slate-500 text-xs uppercase font-medium tracking-wider">
+                            <th class="py-2 px-2.5 text-left">Strategie</th>
+                            <th class="py-2 px-2.5 text-left">Status</th>
+                            <th class="py-2 px-2.5 text-right">Trades (N)</th>
+                            <th class="py-2 px-2.5 text-right">&sigma;<sub>Active</sub> (p.a.)</th>
+                            <th class="py-2 px-2.5 text-right">Basisgewicht</th>
+                            <th class="py-2 px-2.5 text-right">Ziel-Budget</th>
+                            <th class="py-2 px-2.5 text-right">Max. Slots</th>
+                            <th class="py-2 px-2.5 text-right">Budget / Slot</th>
+                            <th class="py-2 px-2.5 text-right">Slot ($)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="active-vol-sizing-body" class="divide-y divide-slate-100 text-xs">
+                        {% for strat in active_vol_sizing.strategies %}
+                        <tr class="hover:bg-slate-100/60 transition-colors">
+                            <td class="py-2 px-2.5 text-left">
+                                <div class="flex items-center gap-2">
+                                    <span class="w-2.5 h-2.5 rounded-full shrink-0 {{ strat.bg_color_class }}"></span>
+                                    <span class="font-bold text-slate-900">{{ strat.display_name }}</span>
+                                </div>
+                            </td>
+                            <td class="py-2 px-2.5 text-left">
+                                {% if strat.is_probation %}
+                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200/80">
+                                    Bewährung (N&lt;15)
+                                </span>
+                                {% else %}
+                                <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                                    Aktiv
+                                </span>
+                                {% endif %}
+                            </td>
+                            <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-700">{{ strat.trade_count }}</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-normal tabular-nums text-slate-600">{{ strat.active_vol_pct | de_number(2) }}&nbsp;%</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900">{{ strat.base_weight_pct | de_number(1) }}&nbsp;%</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-indigo-600 val-sizing-budget">{{ strat.budget_pct_15 | de_number(1) }}&nbsp;%</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-700">{{ strat.max_slots }}</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-pct">{{ strat.slot_budget_pct_15 | de_number(2) }}&nbsp;%</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-700 val-sizing-slot-usd">{{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Mobile Cards -->
+            <div id="active-vol-sizing-mobile" class="md:hidden divide-y divide-slate-100 border-t border-slate-100 pt-2">
+                {% for strat in active_vol_sizing.strategies %}
+                <div class="py-3 flex items-center justify-between gap-2">
+                    <div class="flex flex-col gap-1">
+                        <div class="flex items-center gap-2">
+                            <span class="w-2.5 h-2.5 rounded-full shrink-0 {{ strat.bg_color_class }}"></span>
+                            <span class="text-sm font-bold text-slate-900">{{ strat.display_name }}</span>
+                        </div>
+                        <div class="text-xs text-slate-500">
+                            {{ strat.status }} &middot; N={{ strat.trade_count }} &middot; {{ strat.max_slots }}&nbsp;Slots &middot; Basis {{ strat.base_weight_pct | de_number(1) }}&nbsp;%
+                        </div>
+                    </div>
+                    <div class="text-right">
+                        <div class="text-sm font-bold font-sans tabular-nums text-indigo-600 val-mobile-slot-pct">
+                            {{ strat.slot_budget_pct_15 | de_number(2) }}&nbsp;% / Slot
+                        </div>
+                        <div class="text-xs font-medium font-sans tabular-nums text-slate-600 val-mobile-slot-usd">
+                            {{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$
+                        </div>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+
+            <!-- Excluded Strategies (Collapsible) -->
+            {% if active_vol_sizing.excluded %}
+            <details class="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-600">
+                <summary class="cursor-pointer font-medium text-slate-700 hover:text-slate-900 select-none">
+                    Ausgeschlossen (0&nbsp;%): {{ active_vol_sizing.excluded | length }} Strategien
+                </summary>
+                <ul class="mt-2 space-y-1 pl-4 list-disc text-slate-500">
+                    {% for excl in active_vol_sizing.excluded %}
+                    <li>
+                        <span class="font-medium text-slate-700">{{ excl.display_name }}</span>
+                        (N={{ excl.trade_count }}): {{ excl.reason }}
+                    </li>
+                    {% endfor %}
+                </ul>
+            </details>
+            {% endif %}
+
+            <!-- Formula Info Footer -->
+            <div class="mt-4 pt-4 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
+                <i data-lucide="info" class="w-4 h-4 text-slate-400 shrink-0 mt-0.5"></i>
+                <span>
+                    <strong>Formel (Quartal, t&minus;2):</strong> Score = 1 / &sigma;<sub>Active</sub> (nur Tage mit offener Position, Netto nach 4&nbsp;$ + 5&nbsp;bps). Strategien mit N&nbsp;&lt;&nbsp;15 erhalten 5&nbsp;% Bewährungs-Cap, Core-Strategien max. 35&nbsp;%. Budget/Slot = Konto &times; Basisgewicht &times; Faktor &divide; Max.&nbsp;Slots. Exogener Gap-Test: &minus;10&nbsp;% Index / &minus;15&nbsp;% Einzelaktien bei &rho;&nbsp;=&nbsp;1,0.
+                </span>
+            </div>
+        </div>
+    </section>
+    {% endif %}
+
 </main>
 
 <!-- Bottom-Navigation -->
@@ -1261,6 +1448,75 @@
 
     // Initial render for Mean-Variance chart
     renderMeanVarianceChart('max_sharpe');
+
+    // Section 7: 1/Active-Vol Sizing Factor Toggle (1.5x vs 1.8x)
+    const activeVolSizingData = {{ active_vol_sizing | default({'has_data': false}) | tojson | safe }};
+
+    function formatDeNum(val, decimals) {
+        return Number(val).toLocaleString('de-DE', {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals
+        });
+    }
+
+    window.switchSizingFactor = function(factorKey) {
+        if (!activeVolSizingData || !activeVolSizingData.has_data) return;
+        const is15 = factorKey === '1.5';
+        const btn15 = document.getElementById('toggle-sizing-15');
+        const btn18 = document.getElementById('toggle-sizing-18');
+        const activeCls = 'px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold';
+        const inactiveCls = 'px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900';
+        if (btn15) btn15.className = is15 ? activeCls : inactiveCls;
+        if (btn18) btn18.className = is15 ? inactiveCls : activeCls;
+
+        const sc = is15 ? activeVolSizingData.scenario_15 : activeVolSizingData.scenario_18;
+        const ddEl = document.getElementById('sizing-kpi-dd');
+        const p90El = document.getElementById('sizing-kpi-p90');
+        const peakEl = document.getElementById('sizing-kpi-peak');
+        const bufEl = document.getElementById('sizing-kpi-buffer');
+
+        if (ddEl) {
+            ddEl.innerHTML = formatDeNum(sc.mtm_max_drawdown_pct, 2) + '&nbsp;%';
+            ddEl.className = 'text-xl font-bold font-sans tabular-nums ' + (sc.mtm_max_drawdown_pct < 0 ? 'text-rose-600' : 'text-slate-500');
+        }
+        if (p90El) {
+            p90El.innerHTML = formatDeNum(sc.exposure_p90_pct, 1) + '&nbsp;%';
+            p90El.className = 'text-xl font-bold font-sans tabular-nums ' + (sc.p90_within_limit ? 'text-emerald-600' : 'text-rose-600');
+        }
+        if (peakEl) {
+            peakEl.innerHTML = formatDeNum(sc.exposure_peak_pct, 1) + '&nbsp;%';
+        }
+        if (bufEl) {
+            const sign = sc.gap_buffer_reg_t_pct > 0 ? '+' : '';
+            bufEl.innerHTML = sign + formatDeNum(sc.gap_buffer_reg_t_pct, 1) + '&nbsp;%';
+            bufEl.className = 'text-xl font-bold font-sans tabular-nums ' + (sc.gap_buffer_reg_t_pct > 0 ? 'text-emerald-600' : 'text-rose-600');
+        }
+
+        const desktopRows = document.querySelectorAll('#active-vol-sizing-body tr');
+        const mobileCards = document.querySelectorAll('#active-vol-sizing-mobile > div');
+        activeVolSizingData.strategies.forEach((strat, idx) => {
+            const budgetPct = is15 ? strat.budget_pct_15 : strat.budget_pct_18;
+            const slotPct = is15 ? strat.slot_budget_pct_15 : strat.slot_budget_pct_18;
+            const slotUsd = is15 ? strat.slot_budget_usd_15 : strat.slot_budget_usd_18;
+
+            const row = desktopRows[idx];
+            if (row) {
+                const bEl = row.querySelector('.val-sizing-budget');
+                const spEl = row.querySelector('.val-sizing-slot-pct');
+                const suEl = row.querySelector('.val-sizing-slot-usd');
+                if (bEl) bEl.innerHTML = formatDeNum(budgetPct, 1) + '&nbsp;%';
+                if (spEl) spEl.innerHTML = formatDeNum(slotPct, 2) + '&nbsp;%';
+                if (suEl) suEl.innerHTML = formatDeNum(slotUsd, 0) + '&nbsp;$';
+            }
+            const card = mobileCards[idx];
+            if (card) {
+                const mpEl = card.querySelector('.val-mobile-slot-pct');
+                const muEl = card.querySelector('.val-mobile-slot-usd');
+                if (mpEl) mpEl.innerHTML = formatDeNum(slotPct, 2) + '&nbsp;% / Slot';
+                if (muEl) muEl.innerHTML = formatDeNum(slotUsd, 0) + '&nbsp;$';
+            }
+        });
+    };
 
     // Ensure Lucide icons are updated after JS changes if any
     if (typeof lucide !== 'undefined') {

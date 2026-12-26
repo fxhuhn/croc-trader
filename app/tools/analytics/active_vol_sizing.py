@@ -1,0 +1,668 @@
+"""Pure functional-core calculations for 1/Active-Vol portfolio sizing.
+
+Implements the simple, formula-based portfolio allocation model using
+mark-to-market active-day volatility, probation capping for small samples,
+single-strategy concentration limits, and exogenous overnight-gap stress tests.
+"""
+
+from dataclasses import dataclass
+from typing import TypedDict
+
+import numpy as np
+import pandas as pd
+
+from ...const import STRATEGY_REGISTRY, Strategies, resolve_strategy_enum
+
+ANNUALIZATION_FACTOR: float = float(np.sqrt(252.0))
+MIN_ACTIVE_TRADES_FOR_CORE: int = 15
+MIN_STD_SAMPLE_SIZE: int = 2
+MAX_P90_EXPOSURE_LIMIT_PCT: float = 100.0
+PROBATION_BASE_WEIGHT: float = 0.05
+MAX_CORE_BASE_WEIGHT: float = 0.35
+MIN_ACTIVE_VOL_FLOOR: float = 0.003
+DEFAULT_COMMISSION_ROUND_TRIP_USD: float = 4.00
+DEFAULT_SLIPPAGE_ROUND_TRIP_BPS: float = 5.0
+INDEX_GAP_SHOCK: float = 0.10
+STOCK_GAP_SHOCK: float = 0.15
+REG_T_MAINTENANCE_RATIO: float = 0.25
+
+STRATEGY_MAX_SLOTS: dict[Strategies, int] = {
+    Strategies.BounceBandit: 1,
+    Strategies.BridgeScout: 1,
+    Strategies.DipBuyer: 8,
+    Strategies.NDXMomentum: 5,
+    Strategies.TGIM: 1,
+    Strategies.TurnOverTiming_10: 4,
+    Strategies.TwoPercent: 2,
+}
+
+INDEX_CLUSTER_STRATEGIES: frozenset[Strategies] = frozenset(
+    {
+        Strategies.BounceBandit,
+        Strategies.BridgeScout,
+        Strategies.TGIM,
+        Strategies.TwoPercent,
+    }
+)
+
+EXCLUDED_STRATEGY_REASONS: dict[Strategies, str] = {
+    Strategies.TurnOverTiming_05: (
+        "Hohe Stress-Korrelation (0,79) zu Turnover 1.0 bei tieferem MTM-Drawdown"
+    ),
+    Strategies.HoldTarget: "Deprecated / negativer Netto-Erwartungswert",
+    Strategies.SplitTarget: "Deprecated / negativer Netto-Erwartungswert",
+    Strategies.CrocSetup: "Deprecated",
+}
+
+
+@dataclass(frozen=True)
+class _MtmAccumulationContext:
+    """Immutable lookup context for booking trade MTM returns into a matrix."""
+
+    calendar_positions: dict[pd.Timestamp, int]
+    price_pivot: pd.DataFrame
+    available_symbols: frozenset[str]
+    daily_returns: pd.DataFrame
+
+
+@dataclass(frozen=True)
+class _StrategySizingMetrics:
+    """Aggregated per-strategy sizing statistics passed to row serialization."""
+
+    base_weights: dict[Strategies, float]
+    active_vols: dict[Strategies, float]
+    active_days_map: dict[Strategies, int]
+    trade_counts: dict[Strategies, int]
+
+
+class ActiveVolStrategyRow(TypedDict):
+    """Serialized sizing recommendation row for a single eligible strategy."""
+
+    strategy_key: str
+    display_name: str
+    bg_color_class: str
+    status: str
+    is_probation: bool
+    trade_count: int
+    active_days: int
+    active_vol_pct: float
+    base_weight_pct: float
+    max_slots: int
+    budget_pct_15: float
+    slot_budget_pct_15: float
+    slot_budget_usd_15: float
+    budget_pct_18: float
+    slot_budget_pct_18: float
+    slot_budget_usd_18: float
+
+
+class ActiveVolScenarioKpis(TypedDict):
+    """Portfolio-level MTM risk and exposure KPIs for one budget multiplier."""
+
+    factor: float
+    mtm_max_drawdown_pct: float
+    exposure_p90_pct: float
+    exposure_peak_pct: float
+    gap_drawdown_pct: float
+    gap_buffer_reg_t_pct: float
+    p90_within_limit: bool
+
+
+class ExcludedStrategyRow(TypedDict):
+    """Summary entry for an excluded strategy shown in the collapsible footer."""
+
+    display_name: str
+    trade_count: int
+    reason: str
+
+
+class ActiveVolSizingDashboardData(TypedDict):
+    """Complete payload for Section 7 of the Analytics Overview dashboard."""
+
+    has_data: bool
+    is_mtm: bool
+    initial_capital: float
+    strategies: list[ActiveVolStrategyRow]
+    excluded: list[ExcludedStrategyRow]
+    scenario_15: ActiveVolScenarioKpis
+    scenario_18: ActiveVolScenarioKpis
+
+
+def calculate_active_vol_sizing_dashboard(
+    closed_trades_dataframe: pd.DataFrame,
+    price_history: pd.DataFrame | None = None,
+    initial_capital: float = 100_000.0,
+) -> ActiveVolSizingDashboardData:
+    """Computes the formula-based 1/Active-Vol sizing recommendation and MTM KPIs.
+
+    Args:
+        closed_trades_dataframe: DataFrame of closed trades with strategy, symbol,
+            entry/exit dates, entry/exit prices, initial_size, and realized_pnl.
+        price_history: Optional daily close price DataFrame with columns
+            ``symbol``, ``date``, and ``close`` for mark-to-market reconstruction.
+        initial_capital: Reference account equity in USD for slot dollar budgets.
+
+    Returns:
+        Structured dictionary ready for Jinja template rendering.
+    """
+    if closed_trades_dataframe.empty:
+        return _build_empty_dashboard(initial_capital)
+
+    prepared = _prepare_trade_records(closed_trades_dataframe)
+    if prepared.empty:
+        return _build_empty_dashboard(initial_capital)
+
+    excluded_rows = _collect_excluded_strategies(prepared)
+    eligible = prepared[prepared["strategy_enum"].isin(STRATEGY_MAX_SLOTS)].copy()
+    if eligible.empty:
+        empty_payload = _build_empty_dashboard(initial_capital)
+        empty_payload["excluded"] = excluded_rows
+        return empty_payload
+
+    calendar = _build_trading_calendar(eligible)
+    price_pivot = _build_price_pivot(price_history, calendar)
+    is_mtm = not price_pivot.empty
+
+    strategies_present = sorted(
+        eligible["strategy_enum"].unique().tolist(), key=lambda item: item.value
+    )
+    daily_returns, overnight_exposure = _build_daily_mtm_and_exposure(
+        eligible, strategies_present, calendar, price_pivot
+    )
+    sizing_metrics = _compute_active_vol_weights(
+        eligible, strategies_present, daily_returns, overnight_exposure
+    )
+
+    strategy_rows = _build_strategy_rows(
+        strategies_present, sizing_metrics, initial_capital=initial_capital
+    )
+    scenario_15 = _evaluate_scenario_kpis(
+        strategies_present,
+        daily_returns,
+        overnight_exposure,
+        sizing_metrics.base_weights,
+        factor=1.5,
+    )
+    scenario_18 = _evaluate_scenario_kpis(
+        strategies_present,
+        daily_returns,
+        overnight_exposure,
+        sizing_metrics.base_weights,
+        factor=1.8,
+    )
+
+    return {
+        "has_data": True,
+        "is_mtm": is_mtm,
+        "initial_capital": initial_capital,
+        "strategies": strategy_rows,
+        "excluded": excluded_rows,
+        "scenario_15": scenario_15,
+        "scenario_18": scenario_18,
+    }
+
+
+def _build_empty_dashboard(initial_capital: float) -> ActiveVolSizingDashboardData:
+    """Returns an empty fallback payload when no eligible trades exist."""
+    empty_kpi_15 = _empty_scenario_kpis(1.5)
+    empty_kpi_18 = _empty_scenario_kpis(1.8)
+    return {
+        "has_data": False,
+        "is_mtm": False,
+        "initial_capital": initial_capital,
+        "strategies": [],
+        "excluded": [],
+        "scenario_15": empty_kpi_15,
+        "scenario_18": empty_kpi_18,
+    }
+
+
+def _empty_scenario_kpis(factor: float) -> ActiveVolScenarioKpis:
+    """Returns zeroed KPI metrics for a given budget multiplier."""
+    return {
+        "factor": factor,
+        "mtm_max_drawdown_pct": 0.0,
+        "exposure_p90_pct": 0.0,
+        "exposure_peak_pct": 0.0,
+        "gap_drawdown_pct": 0.0,
+        "gap_buffer_reg_t_pct": 100.0,
+        "p90_within_limit": True,
+    }
+
+
+def _prepare_trade_records(dataframe: pd.DataFrame) -> pd.DataFrame:
+    """Normalizes trade columns, dates, notionals, and net trade returns."""
+    required_cols = (
+        "strategy",
+        "symbol",
+        "entry_date",
+        "exit_date",
+        "entry_price",
+        "initial_size",
+        "realized_pnl",
+    )
+    if any(col not in dataframe.columns for col in required_cols):
+        return pd.DataFrame()
+
+    records = dataframe.copy()
+    records["strategy_enum"] = records["strategy"].map(
+        lambda raw: resolve_strategy_enum(str(raw)) if pd.notna(raw) else None
+    )
+    records = records[records["strategy_enum"].notna()].copy()
+    if records.empty:
+        return pd.DataFrame()
+
+    records["entry_dt"] = _to_naive_date(records["entry_date"])
+    records["exit_dt"] = _to_naive_date(records["exit_date"])
+    records["entry_price_num"] = pd.to_numeric(records["entry_price"], errors="coerce")
+    records["exit_price_num"] = pd.to_numeric(
+        records.get("exit_price", pd.Series(np.nan, index=records.index)),
+        errors="coerce",
+    )
+    records["initial_size_num"] = pd.to_numeric(
+        records["initial_size"], errors="coerce"
+    )
+    records["realized_pnl_num"] = pd.to_numeric(
+        records["realized_pnl"], errors="coerce"
+    ).fillna(0.0)
+
+    valid_mask = (
+        records["entry_dt"].notna()
+        & records["exit_dt"].notna()
+        & (records["entry_price_num"] > 0.0)
+        & (records["initial_size_num"] > 0.0)
+    )
+    records = records[valid_mask].copy()
+    if records.empty:
+        return pd.DataFrame()
+
+    records["notional"] = records["entry_price_num"] * records["initial_size_num"]
+    records["cost_usd"] = (
+        DEFAULT_COMMISSION_ROUND_TRIP_USD
+        + (DEFAULT_SLIPPAGE_ROUND_TRIP_BPS / 10_000.0) * records["notional"]
+    )
+    records["net_return"] = (
+        records["realized_pnl_num"] - records["cost_usd"]
+    ) / records["notional"]
+    records["cost_return"] = records["cost_usd"] / records["notional"]
+    records["exit_price_resolved"] = records["exit_price_num"].fillna(
+        records["entry_price_num"]
+        + (records["realized_pnl_num"] / records["initial_size_num"])
+    )
+    return records
+
+
+def _to_naive_date(series: pd.Series) -> pd.Series:
+    """Parses date/timestamp series to timezone-naive midnight Timestamps."""
+    parsed = pd.to_datetime(series, errors="coerce")
+    if hasattr(parsed.dt, "tz") and parsed.dt.tz is not None:
+        parsed = parsed.dt.tz_localize(None)
+    return parsed.dt.normalize()
+
+
+def _collect_excluded_strategies(prepared: pd.DataFrame) -> list[ExcludedStrategyRow]:
+    """Lists excluded strategies observed in trades plus 0-trade active strategies."""
+    excluded_rows: list[ExcludedStrategyRow] = []
+    counts_by_enum = prepared["strategy_enum"].value_counts().to_dict()
+
+    for strategy_enum, reason in EXCLUDED_STRATEGY_REASONS.items():
+        trade_count = int(counts_by_enum.get(strategy_enum, 0))
+        if trade_count > 0:
+            excluded_rows.append(
+                {
+                    "display_name": _format_strategy_label(strategy_enum),
+                    "trade_count": trade_count,
+                    "reason": reason,
+                }
+            )
+
+    for strategy_enum, metadata in STRATEGY_REGISTRY.items():
+        if not metadata.is_active_group:
+            continue
+        if strategy_enum in (
+            Strategies.TurnOverTiming,
+            Strategies.TurnOverTiming_05,
+        ):
+            continue
+        if int(counts_by_enum.get(strategy_enum, 0)) == 0:
+            excluded_rows.append(
+                {
+                    "display_name": _format_strategy_label(strategy_enum),
+                    "trade_count": 0,
+                    "reason": "Keine abgeschlossenen Trades (N = 0)",
+                }
+            )
+
+    return excluded_rows
+
+
+def _build_trading_calendar(eligible: pd.DataFrame) -> pd.DatetimeIndex:
+    """Builds a synchronous business-day calendar covering all eligible trades."""
+    start_date = eligible["entry_dt"].min()
+    end_date = eligible["exit_dt"].max()
+    business_days = pd.bdate_range(start_date, end_date)
+    trade_dates = pd.DatetimeIndex(
+        sorted(set(eligible["entry_dt"]).union(set(eligible["exit_dt"])))
+    )
+    return business_days.union(trade_dates.difference(business_days)).sort_values()
+
+
+def _build_price_pivot(
+    price_history: pd.DataFrame | None, calendar: pd.DatetimeIndex
+) -> pd.DataFrame:
+    """Pivots daily close prices onto the trading calendar with forward-fill."""
+    if price_history is None or price_history.empty:
+        return pd.DataFrame()
+    required = {"symbol", "date", "close"}
+    if not required.issubset(price_history.columns):
+        return pd.DataFrame()
+
+    frame = price_history[["symbol", "date", "close"]].copy()
+    frame["date"] = _to_naive_date(frame["date"])
+    frame["close"] = pd.to_numeric(frame["close"], errors="coerce")
+    frame = frame.dropna(subset=["symbol", "date", "close"])
+    if frame.empty:
+        return pd.DataFrame()
+
+    pivoted = frame.pivot_table(
+        index="date", columns="symbol", values="close", aggfunc="last"
+    ).sort_index()
+    return pivoted.ffill().reindex(calendar).ffill()
+
+
+def _build_daily_mtm_and_exposure(
+    eligible: pd.DataFrame,
+    strategies: list[Strategies],
+    calendar: pd.DatetimeIndex,
+    price_pivot: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Computes synchronized daily MTM returns and overnight exposure matrices."""
+    columns = [item.value for item in strategies]
+    daily_returns = pd.DataFrame(0.0, index=calendar, columns=columns)
+    overnight_exposure = pd.DataFrame(0.0, index=calendar, columns=columns)
+    context = _MtmAccumulationContext(
+        calendar_positions={day: idx for idx, day in enumerate(calendar)},
+        price_pivot=price_pivot,
+        available_symbols=(
+            frozenset(price_pivot.columns) if not price_pivot.empty else frozenset()
+        ),
+        daily_returns=daily_returns,
+    )
+    calendar_values = calendar.values[:, None]
+
+    for strategy_enum in strategies:
+        col_name = strategy_enum.value
+        group = eligible[eligible["strategy_enum"] == strategy_enum]
+        slot_cap = float(STRATEGY_MAX_SLOTS.get(strategy_enum, 1))
+
+        active_overnight = (group["entry_dt"].values <= calendar_values) & (
+            group["exit_dt"].values > calendar_values
+        )
+        overnight_exposure[col_name] = active_overnight.sum(axis=1) / slot_cap
+
+        col_index = int(daily_returns.columns.get_loc(col_name))
+        trade_records = group[
+            [
+                "entry_dt",
+                "exit_dt",
+                "symbol",
+                "entry_price_num",
+                "exit_price_resolved",
+                "cost_return",
+                "net_return",
+            ]
+        ].to_dict(orient="records")
+        for trade_record in trade_records:
+            _accumulate_trade_daily_returns(trade_record, col_index, slot_cap, context)
+
+    return daily_returns, overnight_exposure
+
+
+def _accumulate_trade_daily_returns(
+    trade_record: dict[object, object],
+    col_index: int,
+    slot_cap: float,
+    context: _MtmAccumulationContext,
+) -> None:
+    """Books a single trade's daily MTM path (or closed-trade fallback) into the matrix."""
+    entry_idx = context.calendar_positions[pd.Timestamp(str(trade_record["entry_dt"]))]
+    exit_idx = context.calendar_positions[pd.Timestamp(str(trade_record["exit_dt"]))]
+    symbol = str(trade_record["symbol"])
+    entry_price = float(str(trade_record["entry_price_num"]))
+    exit_price = float(str(trade_record["exit_price_resolved"]))
+    cost_return = float(str(trade_record["cost_return"]))
+    net_return = float(str(trade_record["net_return"]))
+
+    if entry_idx == exit_idx or symbol not in context.available_symbols:
+        context.daily_returns.iat[exit_idx, col_index] += net_return / slot_cap
+        return
+
+    symbol_col = int(context.price_pivot.columns.get_loc(symbol))
+    previous_price = entry_price
+    for day_idx in range(entry_idx, exit_idx):
+        close_price = float(context.price_pivot.iat[day_idx, symbol_col])
+        if np.isfinite(close_price) and close_price > 0.0:
+            context.daily_returns.iat[day_idx, col_index] += (
+                (close_price - previous_price) / entry_price
+            ) / slot_cap
+            previous_price = close_price
+
+    context.daily_returns.iat[exit_idx, col_index] += (
+        ((exit_price - previous_price) / entry_price) - cost_return
+    ) / slot_cap
+
+
+def _compute_active_vol_weights(
+    eligible: pd.DataFrame,
+    strategies: list[Strategies],
+    daily_returns: pd.DataFrame,
+    overnight_exposure: pd.DataFrame,
+) -> _StrategySizingMetrics:
+    """Calculates 1/Active-Vol weights with probation and single-strategy caps."""
+    trade_counts: dict[Strategies, int] = {}
+    active_days_map: dict[Strategies, int] = {}
+    active_vols: dict[Strategies, float] = {}
+    raw_scores: dict[Strategies, float] = {}
+
+    for strategy_enum in strategies:
+        col_name = strategy_enum.value
+        count = int((eligible["strategy_enum"] == strategy_enum).sum())
+        trade_counts[strategy_enum] = count
+
+        returns_array = daily_returns[col_name].values
+        exposure_array = overnight_exposure[col_name].values
+        active_mask = (exposure_array > 0.0) | (returns_array != 0.0)
+        active_count = int(active_mask.sum())
+        active_days_map[strategy_enum] = active_count
+
+        sample = (
+            returns_array[active_mask]
+            if active_count >= MIN_STD_SAMPLE_SIZE
+            else returns_array
+        )
+        daily_vol = (
+            float(np.std(sample, ddof=1)) if len(sample) >= MIN_STD_SAMPLE_SIZE else 0.0
+        )
+        active_vols[strategy_enum] = daily_vol * ANNUALIZATION_FACTOR
+        raw_scores[strategy_enum] = 1.0 / max(daily_vol, MIN_ACTIVE_VOL_FLOOR)
+
+    weights = _allocate_with_probation_and_caps(strategies, trade_counts, raw_scores)
+    return _StrategySizingMetrics(
+        base_weights=weights,
+        active_vols=active_vols,
+        active_days_map=active_days_map,
+        trade_counts=trade_counts,
+    )
+
+
+def _allocate_with_probation_and_caps(
+    strategies: list[Strategies],
+    trade_counts: dict[Strategies, int],
+    raw_scores: dict[Strategies, float],
+) -> dict[Strategies, float]:
+    """Assigns fixed probation weights (N < 15) and capped inverse-vol core weights."""
+    probation = [
+        item for item in strategies if trade_counts[item] < MIN_ACTIVE_TRADES_FOR_CORE
+    ]
+    core = [
+        item for item in strategies if trade_counts[item] >= MIN_ACTIVE_TRADES_FOR_CORE
+    ]
+
+    weights: dict[Strategies, float] = dict.fromkeys(strategies, 0.0)
+    if not core:
+        total_score = sum(raw_scores[item] for item in strategies) or 1.0
+        for item in strategies:
+            weights[item] = raw_scores[item] / total_score
+        return weights
+
+    max_prob_total = min(0.50, PROBATION_BASE_WEIGHT * len(probation))
+    prob_each = (max_prob_total / len(probation)) if probation else 0.0
+    for item in probation:
+        weights[item] = prob_each
+
+    remaining = max(1.0 - sum(weights.values()), 0.0)
+    core_scores = np.array([raw_scores[item] for item in core], dtype=float)
+    core_weights = core_scores / max(float(core_scores.sum()), 1e-12) * remaining
+    core_weights = _apply_upper_cap(core_weights, MAX_CORE_BASE_WEIGHT)
+
+    for item, weight_val in zip(core, core_weights, strict=True):
+        weights[item] = float(weight_val)
+
+    total_weight = sum(weights.values())
+    if total_weight > 0.0:
+        return {item: val / total_weight for item, val in weights.items()}
+    return weights
+
+
+def _apply_upper_cap(weights: np.ndarray, upper_cap: float) -> np.ndarray:
+    """Redistributes weight exceeding upper_cap proportionally to uncapped entries."""
+    capped = weights.copy()
+    if len(capped) * upper_cap < float(capped.sum()):
+        return capped
+    for _ in range(10):
+        over = capped > upper_cap
+        if not np.any(over):
+            break
+        excess = float((capped[over] - upper_cap).sum())
+        capped[over] = upper_cap
+        under = ~over
+        under_sum = float(capped[under].sum())
+        if np.any(under) and under_sum > 0.0:
+            capped[under] += excess * (capped[under] / under_sum)
+    return capped
+
+
+def _build_strategy_rows(
+    strategies: list[Strategies],
+    sizing_metrics: _StrategySizingMetrics,
+    *,
+    initial_capital: float,
+) -> list[ActiveVolStrategyRow]:
+    """Formats sorted strategy sizing rows for UI rendering."""
+    ordered = sorted(
+        strategies,
+        key=lambda item: (
+            sizing_metrics.trade_counts[item] < MIN_ACTIVE_TRADES_FOR_CORE,
+            -sizing_metrics.base_weights[item],
+            item.value,
+        ),
+    )
+    rows: list[ActiveVolStrategyRow] = []
+    for strategy_enum in ordered:
+        base_weight = sizing_metrics.base_weights[strategy_enum]
+        slots = STRATEGY_MAX_SLOTS.get(strategy_enum, 1)
+        is_probation = (
+            sizing_metrics.trade_counts[strategy_enum] < MIN_ACTIVE_TRADES_FOR_CORE
+        )
+        metadata = STRATEGY_REGISTRY.get(strategy_enum)
+        bg_color = metadata.bg_color_class if metadata is not None else "bg-slate-500"
+
+        budget_15 = base_weight * 1.5
+        budget_18 = base_weight * 1.8
+        slot_pct_15 = budget_15 / slots
+        slot_pct_18 = budget_18 / slots
+
+        rows.append(
+            {
+                "strategy_key": strategy_enum.value,
+                "display_name": _format_strategy_label(strategy_enum),
+                "bg_color_class": bg_color,
+                "status": "Bewährung" if is_probation else "Aktiv",
+                "is_probation": is_probation,
+                "trade_count": sizing_metrics.trade_counts[strategy_enum],
+                "active_days": sizing_metrics.active_days_map[strategy_enum],
+                "active_vol_pct": sizing_metrics.active_vols[strategy_enum] * 100.0,
+                "base_weight_pct": base_weight * 100.0,
+                "max_slots": slots,
+                "budget_pct_15": budget_15 * 100.0,
+                "slot_budget_pct_15": slot_pct_15 * 100.0,
+                "slot_budget_usd_15": initial_capital * slot_pct_15,
+                "budget_pct_18": budget_18 * 100.0,
+                "slot_budget_pct_18": slot_pct_18 * 100.0,
+                "slot_budget_usd_18": initial_capital * slot_pct_18,
+            }
+        )
+    return rows
+
+
+def _evaluate_scenario_kpis(
+    strategies: list[Strategies],
+    daily_returns: pd.DataFrame,
+    overnight_exposure: pd.DataFrame,
+    base_weights: dict[Strategies, float],
+    *,
+    factor: float,
+) -> ActiveVolScenarioKpis:
+    """Calculates portfolio MTM Max DD, exposure percentiles, and Reg-T gap buffer."""
+    columns = [item.value for item in strategies]
+    weight_vector = np.array([base_weights[item] * factor for item in strategies])
+
+    portfolio_returns = daily_returns[columns].values @ weight_vector
+    equity_curve = np.cumprod(1.0 + portfolio_returns)
+    running_peak = np.maximum.accumulate(equity_curve)
+    drawdowns = np.where(running_peak > 0.0, (equity_curve / running_peak) - 1.0, 0.0)
+    max_drawdown_pct = float(np.min(drawdowns)) * 100.0 if len(drawdowns) > 0 else 0.0
+
+    exposure_matrix = overnight_exposure[columns].values * weight_vector[None, :]
+    total_exposure = exposure_matrix.sum(axis=1)
+    p90_exposure = (
+        float(np.quantile(total_exposure, 0.90)) if len(total_exposure) else 0.0
+    )
+    peak_idx = int(np.argmax(total_exposure)) if len(total_exposure) else 0
+    peak_exposure = float(total_exposure[peak_idx]) if len(total_exposure) else 0.0
+
+    shock_vector = np.array(
+        [
+            INDEX_GAP_SHOCK if item in INDEX_CLUSTER_STRATEGIES else STOCK_GAP_SHOCK
+            for item in strategies
+        ]
+    )
+    peak_vector = (
+        exposure_matrix[peak_idx] if len(total_exposure) else np.zeros(len(strategies))
+    )
+    gap_loss = float(np.dot(peak_vector, shock_vector))
+    equity_after_gap = 1.0 - gap_loss
+    market_value_after_gap = max(peak_exposure - gap_loss, 0.0)
+    reg_t_buffer = equity_after_gap - REG_T_MAINTENANCE_RATIO * market_value_after_gap
+
+    return {
+        "factor": factor,
+        "mtm_max_drawdown_pct": max_drawdown_pct,
+        "exposure_p90_pct": p90_exposure * 100.0,
+        "exposure_peak_pct": peak_exposure * 100.0,
+        "gap_drawdown_pct": -gap_loss * 100.0,
+        "gap_buffer_reg_t_pct": reg_t_buffer * 100.0,
+        "p90_within_limit": (p90_exposure * 100.0) <= MAX_P90_EXPOSURE_LIMIT_PCT,
+    }
+
+
+def _format_strategy_label(strategy_enum: Strategies) -> str:
+    """Returns a distinct user-facing label, disambiguating Turnover variants."""
+    if strategy_enum == Strategies.TurnOverTiming_10:
+        return "Turnover 1.0"
+    if strategy_enum == Strategies.TurnOverTiming_05:
+        return "Turnover 0.5"
+    metadata = STRATEGY_REGISTRY.get(strategy_enum)
+    if metadata is not None:
+        return metadata.display_name
+    return strategy_enum.value
