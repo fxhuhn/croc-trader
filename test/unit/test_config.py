@@ -1,6 +1,7 @@
 """Unit tests for app/config.py configuration dataclasses and ConfigManager."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
@@ -241,3 +242,67 @@ def test_config_manager_helper_paths(tmp_path: Path) -> None:
         cm = ConfigManager()
         assert "croc-trader.log" in cm.get_log_path()
         assert cm.get_strategy_path().name == "croc-strategie.yaml"
+
+
+def test_portfolio_config_turnover_timing_variant_budgets() -> None:
+    """Verifies separate budgets for turnover_timing_0.5 and 1.0 with fallback."""
+    parsed = _parse_portfolio_config(
+        {
+            "strategies": {
+                "turnover_timing": {"budget": 3000.0},
+                "turnover_timing_1.0": {"budget": 3000.0},
+                "turnover_timing_0.5": {"budget": 1500.0},
+            }
+        }
+    )
+
+    assert parsed.get_budget("turnover_timing") == Decimal("3000.0")
+    assert parsed.get_budget("turnover_timing_1.0") == Decimal("3000.0")
+    assert parsed.get_budget("turnover_timing_1_0") == Decimal("3000.0")
+    assert parsed.get_budget("TurnoverTiming_1.0") == Decimal("3000.0")
+    assert parsed.get_budget("turnover 1.0") == Decimal("3000.0")
+    assert parsed.get_budget("turnover_timing_0.5") == Decimal("1500.0")
+    assert parsed.get_budget("turnover_timing_0_5") == Decimal("1500.0")
+    assert parsed.get_budget("TurnoverTiming_0.5") == Decimal("1500.0")
+    assert parsed.get_budget("turnover 0.5") == Decimal("1500.0")
+    assert parsed.get_budget("turnover_timing.1d") == Decimal("3000.0")
+
+
+def test_portfolio_config_turnover_timing_partial_override_and_zero_budget() -> None:
+    """Verifies partial variant override falls back and explicit budget 0 does not."""
+    partial = _parse_portfolio_config(
+        {
+            "strategies": {
+                "turnover_timing": {"budget": 3000.0},
+                "turnover_timing_0.5": {"budget": 1500.0},
+            }
+        }
+    )
+    assert partial.get_budget("turnover_timing_0.5") == Decimal("1500.0")
+    assert partial.get_budget("turnover_timing_1.0") == Decimal("3000.0")
+
+    zero_variant = _parse_portfolio_config(
+        {
+            "strategies": {
+                "turnover_timing": {"budget": 3000.0},
+                "turnover_timing_0.5": {"budget": 0.0},
+            }
+        }
+    )
+    assert zero_variant.get_budget("turnover_timing_0.5") == Decimal("0.0")
+    assert zero_variant.get_budget("turnover_timing_1.0") == Decimal("3000.0")
+
+
+def test_default_yaml_omits_unset_turnover_variant_fields(tmp_path: Path) -> None:
+    """Ensures generated default settings.yaml does not serialize None variant fields."""
+    config_file = tmp_path / "settings.yaml"
+    with (
+        patch("app.config.CONFIG_FILE", config_file),
+        patch("app.config.BASE_DIR", tmp_path),
+    ):
+        ConfigManager()
+
+    raw_yaml = yaml.safe_load(config_file.read_text())
+    portfolio_section = raw_yaml["portfolio"]
+    assert "turnover_timing_0_5" not in portfolio_section
+    assert "turnover_timing_1_0" not in portfolio_section

@@ -339,3 +339,75 @@ def test_manage_active_trade_idempotency_normalizes_date_formats(
     assert _normalize_iso_date(pd.NaT) is None
     assert _normalize_iso_date(float("nan")) is None
     assert _normalize_iso_date("NaT") is None
+
+
+def test_turnover_variants_use_separate_budgets_on_activation_and_allocation() -> None:
+    """Verifies turnover_timing_0.5 and 1.0 size independently at activation and allocation."""
+    from decimal import Decimal
+
+    from app.config import PortfolioConfig, PortfolioStrategyConfig
+    from app.services.portfolio.allocator import PortfolioAllocator
+
+    portfolio_config = PortfolioConfig(
+        turnover_timing=PortfolioStrategyConfig(budget=Decimal("3000")),
+        turnover_timing_0_5=PortfolioStrategyConfig(budget=Decimal("1500")),
+        turnover_timing_1_0=PortfolioStrategyConfig(budget=Decimal("3000")),
+    )
+
+    allocator = PortfolioAllocator(portfolio_config=portfolio_config)
+    alloc_05 = allocator.allocate(
+        {"symbol": "AAPL", "strategy": "turnover_timing_0.5", "entry_price": 100.0}
+    )
+    alloc_10 = allocator.allocate(
+        {"symbol": "AAPL", "strategy": "turnover_timing_1.0", "entry_price": 100.0}
+    )
+    assert alloc_05.size == 15
+    assert alloc_10.size == 30
+
+    history = pd.DataFrame(
+        [
+            {
+                "date": pd.Timestamp("2026-02-13"),
+                "open": 102.0,
+                "high": 103.0,
+                "low": 101.0,
+                "close": 102.0,
+            },
+            {
+                "date": pd.Timestamp("2026-02-17"),
+                "open": 101.0,
+                "high": 102.0,
+                "low": 99.0,
+                "close": 101.5,
+            },
+        ]
+    )
+    candle = history.iloc[-1]
+    base_trade = {
+        "id": 101,
+        "symbol": "AAPL",
+        "status": "CREATED",
+        "entry_price": 100.0,
+        "initial_size": 0,
+        "current_size": 0,
+        "signal_context": json.dumps(
+            {"setup_date": "2026-02-13", "setup_candle_green": False}
+        ),
+    }
+
+    direct_strategy = TurnoverTimingStrategy()
+    with patch(
+        "app.services.trade_manager.strategies.abstract.settings"
+    ) as mock_settings:
+        mock_settings.app.portfolio = portfolio_config
+        transition_05 = direct_strategy.check_entry(
+            {**base_trade, "strategy": "turnover_timing_0.5"}, candle, history
+        )
+        transition_10 = direct_strategy.check_entry(
+            {**base_trade, "strategy": "turnover_timing_1.0"}, candle, history
+        )
+
+    assert transition_05 is not None
+    assert transition_10 is not None
+    assert transition_05.updates["initial_size"] == 15
+    assert transition_10.updates["initial_size"] == 30

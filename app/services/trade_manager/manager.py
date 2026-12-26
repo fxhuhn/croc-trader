@@ -186,8 +186,12 @@ class TradeManager:
         self.strategies: dict[Strategies, BaseTradeStrategy] = {
             Strategies.DipBuyer: DipBuyerStrategy(),
             Strategies.TurnOverTiming: TurnoverTimingStrategy(),
-            Strategies.TurnOverTiming_10: TurnoverTimingStrategy(),
-            Strategies.TurnOverTiming_05: TurnoverTimingStrategy(),
+            Strategies.TurnOverTiming_10: TurnoverTimingStrategy(
+                strategy_name=str(Strategies.TurnOverTiming_10)
+            ),
+            Strategies.TurnOverTiming_05: TurnoverTimingStrategy(
+                strategy_name=str(Strategies.TurnOverTiming_05)
+            ),
             Strategies.HoldTarget: HoldTargetStrategy(),
             Strategies.SplitTarget: HoldTargetStrategy(),  # Fallback for old trades
             Strategies.TwoPercent: TwoPercentStrategy(),

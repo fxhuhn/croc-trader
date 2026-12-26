@@ -367,9 +367,12 @@ class BaseTradeStrategy(ABC):
         name_value = getattr(self, "name", "")
         return str(getattr(name_value, "value", name_value))
 
-    def _resolve_portfolio_fallbacks(self) -> tuple[Decimal, Decimal]:
+    def _resolve_portfolio_fallbacks(
+        self, trade: TradeData | None = None
+    ) -> tuple[Decimal, Decimal]:
         """Resolves fallback (budget, risk_amount) from application portfolio settings."""
-        strategy_key = self._get_strategy_key()
+        trade_strategy = str(trade.get("strategy") or "").strip() if trade else ""
+        strategy_key = trade_strategy or self._get_strategy_key()
         return (
             settings.app.portfolio.get_budget(strategy_key),
             settings.app.portfolio.get_risk_amount(strategy_key),
@@ -734,7 +737,7 @@ class BaseTradeStrategy(ABC):
         extra_updates: dict[str, object] | None = None,
     ) -> TradeTransition:
         """Moves a trade from CREATED to ACTIVE status."""
-        fallback_budget, fallback_risk = self._resolve_portfolio_fallbacks()
+        fallback_budget, fallback_risk = self._resolve_portfolio_fallbacks(trade)
 
         stop_loss = float(trade.get("current_stop_loss") or 0.0)
         size = self._resolve_position_size(
@@ -789,7 +792,7 @@ class BaseTradeStrategy(ABC):
         date_string: str,
     ) -> TradeTransition:
         """Handles Day 1 turnarounds: entry and stop hit on same day."""
-        fallback_budget, fallback_risk = self._resolve_portfolio_fallbacks()
+        fallback_budget, fallback_risk = self._resolve_portfolio_fallbacks(trade)
 
         size = self._resolve_position_size(
             trade,
@@ -943,7 +946,7 @@ class BaseTradeStrategy(ABC):
         self, trade: TradeData, override_budget: Decimal | float = Decimal("0")
     ) -> Decimal:
         """Centralized DRY helper to resolve budget for the strategy as Decimal."""
-        config_budget, _ = self._resolve_portfolio_fallbacks()
+        config_budget, _ = self._resolve_portfolio_fallbacks(trade)
         raw_budget = trade.get("budget") or override_budget or config_budget
         return (
             raw_budget if isinstance(raw_budget, Decimal) else Decimal(str(raw_budget))

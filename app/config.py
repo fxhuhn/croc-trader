@@ -10,7 +10,7 @@ from typing import Any, TypedDict
 import yaml
 from dotenv import load_dotenv
 
-from .const import STRATEGY_ALIASES
+from .const import STRATEGY_ALIASES, Strategies, resolve_strategy_enum
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 CONFIG_FILE = BASE_DIR / "settings.yaml"
@@ -146,6 +146,8 @@ class PortfolioConfig:
     turnover_timing: PortfolioStrategyConfig = field(
         default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("2500"))
     )
+    turnover_timing_0_5: PortfolioStrategyConfig | None = None
+    turnover_timing_1_0: PortfolioStrategyConfig | None = None
     two_percent: PortfolioStrategyConfig = field(
         default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("2000"))
     )
@@ -180,11 +182,41 @@ class PortfolioConfig:
         default_factory=lambda: PortfolioStrategyConfig(budget=Decimal("6666.67"))
     )
 
+    def _resolve_turnover_config(
+        self, strategy_key: str, normalized_key: str
+    ) -> PortfolioStrategyConfig | None:
+        """Resolves Turnover Timing variant configs with fallback to base turnover_timing."""
+        resolved = resolve_strategy_enum(strategy_key)
+        if (
+            resolved == Strategies.TurnOverTiming_05
+            or normalized_key == "turnover_timing_0_5"
+        ):
+            return (
+                self.turnover_timing_0_5
+                if self.turnover_timing_0_5 is not None
+                else self.turnover_timing
+            )
+        if (
+            resolved == Strategies.TurnOverTiming_10
+            or normalized_key == "turnover_timing_1_0"
+        ):
+            return (
+                self.turnover_timing_1_0
+                if self.turnover_timing_1_0 is not None
+                else self.turnover_timing
+            )
+        if resolved == Strategies.TurnOverTiming or normalized_key.startswith(
+            "turnover_timing"
+        ):
+            return self.turnover_timing
+        return None
+
     def get_budget(self, strategy_key: str) -> Decimal:
         """Returns the budget for a strategy. Decimal('0') if not budget-based."""
         normalized_key = strategy_key.replace(".", "_").lower()
-        if normalized_key.startswith("turnover_timing"):
-            normalized_key = "turnover_timing"
+        turnover_config = self._resolve_turnover_config(strategy_key, normalized_key)
+        if turnover_config is not None:
+            return turnover_config.budget
 
         canonical = STRATEGY_ALIASES.get(normalized_key)
         target_name = canonical.value if canonical is not None else normalized_key
@@ -295,10 +327,22 @@ def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
             return strat_configs[name]
         return PortfolioStrategyConfig(budget=default_budget, risk_amount=default_risk)
 
+    def get_optional_strat_config(*names: str) -> PortfolioStrategyConfig | None:
+        for name in names:
+            if name in strat_configs:
+                return strat_configs[name]
+        return None
+
     return PortfolioConfig(
         dip_buyer=get_strat_config("dip_buyer", default_budget=Decimal("2500")),
         turnover_timing=get_strat_config(
             "turnover_timing", default_budget=Decimal("2500")
+        ),
+        turnover_timing_0_5=get_optional_strat_config(
+            str(Strategies.TurnOverTiming_05), "turnover_timing_0_5"
+        ),
+        turnover_timing_1_0=get_optional_strat_config(
+            str(Strategies.TurnOverTiming_10), "turnover_timing_1_0"
         ),
         two_percent=get_strat_config("two_percent", default_budget=Decimal("2000")),
         ndx_momentum=get_strat_config("ndx_momentum", default_budget=Decimal("10000")),
@@ -493,6 +537,7 @@ class ConfigManager:
                     return {
                         k: dataclass_to_dict(v)
                         for k, v in getattr(obj, "__dict__", {}).items()
+                        if v is not None
                     }
                 if isinstance(obj, list | tuple):
                     return [dataclass_to_dict(v) for v in obj]
