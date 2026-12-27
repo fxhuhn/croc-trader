@@ -289,3 +289,7 @@ def test_dynamic_core_cap_tightens_automatically_with_more_core_strategies() -> 
     assert result["effective_core_cap_pct"] == pytest.approx(25.0)
     for row in result["strategies"]:
         assert row["base_weight_pct"] <= 25.0 + 1e-6
+        for key in ("slot_budget_usd_15", "slot_budget_usd_18", "slot_budget_usd_20"):
+            val = float(row[key])
+            assert val > 0.0
+            assert val % 100.0 == 0.0

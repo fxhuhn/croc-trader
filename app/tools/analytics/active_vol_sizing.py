@@ -5,6 +5,7 @@ mark-to-market active-day volatility, probation capping for small samples,
 single-strategy concentration limits, and exogenous overnight-gap stress tests.
 """
 
+import math
 from dataclasses import dataclass
 from typing import TypedDict
 
@@ -35,6 +36,7 @@ DEFAULT_SLIPPAGE_ROUND_TRIP_BPS: float = 5.0
 INDEX_GAP_SHOCK: float = 0.10
 STOCK_GAP_SHOCK: float = 0.15
 REG_T_MAINTENANCE_RATIO: float = 0.25
+SLOT_USD_ROUNDING_STEP: float = 100.0
 SCENARIO_FACTOR_15: float = 1.5
 SCENARIO_FACTOR_18: float = 1.8
 SCENARIO_FACTOR_20: float = 2.0
@@ -704,7 +706,17 @@ def _compute_budget_triple(
     """Calculates (budget_pct, slot_budget_pct, slot_budget_usd) for a scenario factor."""
     budget = base_weight * factor
     slot_fraction = budget / slots
-    return budget * 100.0, slot_fraction * 100.0, initial_capital * slot_fraction
+    slot_usd = _round_up_to_100(initial_capital * slot_fraction)
+    return budget * 100.0, slot_fraction * 100.0, slot_usd
+
+
+def _round_up_to_100(amount: float) -> float:
+    """Rounds a positive dollar slot budget up to the next multiple of 100 USD."""
+    if amount <= 0.0:
+        return 0.0
+    return float(
+        math.ceil((amount - 1e-9) / SLOT_USD_ROUNDING_STEP) * SLOT_USD_ROUNDING_STEP
+    )
 
 
 def _build_strategy_rows(
