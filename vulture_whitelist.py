@@ -101,13 +101,8 @@ id
 last_status
 last_update
 profit_factor
-net_profit
 sharpe_ratio
 kelly_criterion
-expectancy
-strategy_return
-kelly_safe
-diversification_score
 signal
 kerze
 deluxe
@@ -136,7 +131,6 @@ version
 holidays
 logconfig_dict
 server
-final_allocation
 matrices
 cache_key
 

@@ -189,6 +189,6 @@ exclude = [".venv", "test", "data", "app/templates"]
 min_confidence = 80
 
 [tool.bandit]
-exclude_dirs = [".venv", "test"]
-skips = []
+exclude_dirs = [".venv", "test", "tests", "mutants", ".agents"]
+skips = ["B101"]
 

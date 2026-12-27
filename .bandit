@@ -1,3 +1,0 @@
-[bandit]
-exclude = ./.venv, ./.venv/*, test, */test/*, tests, */tests/*
-skips = B101
