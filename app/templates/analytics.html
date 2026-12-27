@@ -505,157 +505,6 @@
         </div>
     </section>
 
-    <!-- Section 5: Frequenz-Modell (EV/M) -->
-    <section class="mb-8 md:mb-12">
-        {{ render_section_header("Frequenz-Modell (EV/M)", icon="activity") }}
-        <div class="bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 p-4 md:p-6">
-            <!-- Stacked Bar Chart -->
-            <div class="mb-8">
-                <div class="flex justify-between items-center mb-3">
-                    <h3 class="text-sm font-bold text-slate-700">Monatliche EV/M Allokation</h3>
-                </div>
-                <div id="frequency-bar-chart" class="h-[300px] w-full"></div>
-            </div>
-            
-            <!-- Details Table -->
-            <div class="border-t border-slate-100 pt-6">
-                <div class="flex justify-between items-center mb-3">
-                    <h3 class="text-sm font-bold text-slate-700">Details der Berechnung (Aktueller Monat: {{ current_month_name }})</h3>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left border-collapse">
-                        <thead>
-                            <tr class="border-b border-slate-100 text-slate-400 text-xs uppercase font-medium tracking-wider">
-                                <th class="py-3 px-2">Strategy</th>
-                                <th class="py-3 px-2 text-right">Trades / Monat</th>
-                                <th class="py-3 px-2 text-right">EV / Trade (ROI)</th>
-                                <th class="py-3 px-2 text-right">EV / Monat</th>
-                                <th class="py-3 px-2 text-right">Allocation (%)</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-100 text-xs md:text-sm">
-                            {% for strategy in strategies %}
-                            <tr class="text-slate-700 font-medium hover:bg-slate-50/50 transition-colors">
-                                <td class="py-3 px-2 flex items-center gap-2">
-                                    <div class="w-2.5 h-2.5 rounded-full shrink-0 {{ strategy_colors.get(strategy.name, 'bg-slate-500') }}"></div>
-                                    <span class="font-bold text-slate-900">{{ strategy.name }}</span>
-                                </td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums">{{ strategy.metrics.trades_per_month | de_number(1) }}</td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums">{{ (strategy.metrics.ev_per_trade_roi * 100) | de_number(2) }}&nbsp;%</td>
-                                <td class="py-3 px-2 text-right font-medium text-slate-800 font-sans tabular-nums">{{ (strategy.metrics.ev_per_month * 100) | de_number(2) }}&nbsp;%</td>
-                                <td class="py-3 px-2 text-right font-bold text-indigo-600 font-sans tabular-nums">
-                                    {{ (strategy.metrics.ev_allocation * 100) | de_number(1) }}&nbsp;%
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-                <div class="mt-4 pt-4 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
-                    <i data-lucide="info" class="w-4 h-4 text-slate-400 shrink-0 mt-0.5"></i>
-                    <span>Das Frequenz-Modell gewichtet Strategien anhand ihres monatlichen Erwartungswertes (Trades pro Monat &times; Durchschnittlicher ROI pro Trade) im aktuellen Monat.</span>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Section 6: Risikoadjustiertes Optimierungs-Modell (Mean-Variance / Risk Parity) -->
-    <section class="mb-8 md:mb-12">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-            {{ render_section_header("Risikoadjustiertes Modell (Mean-Variance / Risk Parity)", icon="sliders") }}
-            <!-- Interactive Toggle Switch -->
-            <div class="inline-flex p-1 bg-slate-200/80 rounded-xl self-start sm:self-auto text-xs font-medium">
-                <button type="button" id="toggle-max-sharpe" onclick="switchOptModel('max_sharpe')"
-                    class="px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold">
-                    Max-Sharpe
-                </button>
-                <button type="button" id="toggle-risk-parity" onclick="switchOptModel('risk_parity')"
-                    class="px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900">
-                    Risk Parity
-                </button>
-            </div>
-        </div>
-
-        <div class="bg-white rounded-2xl md:rounded-3xl shadow-sm border border-slate-200 p-4 md:p-6">
-            {% if mean_variance_data and mean_variance_data.has_low_data %}
-            <div class="mb-6 p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3 text-xs text-amber-800">
-                <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
-                <div>
-                    <span class="font-bold">Eingeschränkte Datenbasis:</span> Mindestens eine Strategie weist weniger als 5 Trades auf. Die Gewichtungen verwenden eine regularisierte Kovarianzmatrix (Shrinkage), um numerische Instabilitäten zu vermeiden.
-                </div>
-            </div>
-            {% endif %}
-
-            <!-- Stacked Bar Chart -->
-            <div class="mb-8">
-                <div class="flex justify-between items-center mb-3">
-                    <h3 class="text-sm font-bold text-slate-700" id="mv-chart-title">Monatliche Allokation (Max-Sharpe)</h3>
-                </div>
-                <div id="mean-variance-bar-chart" class="h-[300px] w-full"></div>
-            </div>
-            
-            <!-- Details Table -->
-            <div class="border-t border-slate-100 pt-6">
-                <div class="flex justify-between items-center mb-3">
-                    <h3 class="text-sm font-bold text-slate-700">Details der risikoadjustierten Optimierung (Aktueller Monat: {{ current_month_name }})</h3>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left border-collapse">
-                        <thead>
-                            <tr class="border-b border-slate-100 text-slate-400 text-xs uppercase font-medium tracking-wider">
-                                <th class="py-3 px-2">Strategy</th>
-                                <th class="py-3 px-2 text-right">Trades / M</th>
-                                <th class="py-3 px-2 text-right">μ (Ertrag)</th>
-                                <th class="py-3 px-2 text-right">σ (Vola)</th>
-                                <th class="py-3 px-2 text-right">σ<sub>D</sub> (Downside)</th>
-                                <th class="py-3 px-2 text-right">Sharpe</th>
-                                <th class="py-3 px-2 text-right">Sortino</th>
-                                <th class="py-3 px-2 text-right">Gewicht (w*)</th>
-                                <th class="py-3 px-2 text-right">MCR</th>
-                                <th class="py-3 px-2 text-right">TRC</th>
-                                <th class="py-3 px-2 text-right">PRC (%)</th>
-                            </tr>
-                        </thead>
-                        <tbody id="mean-variance-table-body" class="divide-y divide-slate-100 text-xs md:text-sm">
-                            {% for strat in mean_variance_data.strategies %}
-                            <tr class="text-slate-700 font-medium hover:bg-slate-50/50 transition-colors">
-                                <td class="py-3 px-2 flex items-center gap-2">
-                                    <div class="w-2.5 h-2.5 rounded-full shrink-0 {{ strategy_colors.get(strat.name, 'bg-slate-500') }}"></div>
-                                    <span class="font-bold text-slate-900">{{ strat.name }}</span>
-                                </td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums">{{ strat.trades_per_month | de_number(1) }}</td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums">{{ strat.mu | de_number(2) }}&nbsp;%</td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums">{{ strat.sigma | de_number(2) }}&nbsp;%</td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums">{{ strat.sigma_d | de_number(2) }}&nbsp;%</td>
-                                <td class="py-3 px-2 text-right font-medium text-slate-800 font-sans tabular-nums">{{ strat.sharpe | de_number(2) }}</td>
-                                <td class="py-3 px-2 text-right font-medium text-slate-800 font-sans tabular-nums">{{ strat.sortino | de_number(2) }}</td>
-                                <td class="py-3 px-2 text-right font-bold text-indigo-600 font-sans tabular-nums val-weight">
-                                    {{ strat.weight_max_sharpe | de_number(1) }}&nbsp;%
-                                </td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums val-mcr">
-                                    {{ strat.mcr_max_sharpe | de_number(2) }}&nbsp;%
-                                </td>
-                                <td class="py-3 px-2 text-right text-slate-600 font-sans font-normal tabular-nums val-trc">
-                                    {{ strat.trc_max_sharpe | de_number(2) }}&nbsp;%
-                                </td>
-                                <td class="py-3 px-2 text-right font-medium text-slate-800 font-sans tabular-nums val-prc">
-                                    {{ strat.prc_max_sharpe | de_number(1) }}&nbsp;%
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-                <div class="mt-4 pt-4 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
-                    <i data-lucide="info" class="w-4 h-4 text-slate-400 shrink-0 mt-0.5"></i>
-                    <span id="mv-info-text">
-                        Das <strong>Max-Sharpe-Modell</strong> optimiert das Verhältnis von erwarteter Überrendite (&mu;) zur Portfoliovolatilität (&sigma;). MCR (Marginal Risk Contribution) misst die Sensitivität des Risikos, TRC (Total Risk Contribution) den absoluten Risikobeitrag und PRC den prozentualen Anteil am Gesamtrisiko.
-                    </span>
-                </div>
-            </div>
-        </div>
-    </section>
-
     <!-- Section 7: Portfolio-Sizing & Budget-Empfehlung (1/Active-Vol) -->
     {% if active_vol_sizing and active_vol_sizing.has_data %}
     {% set s15 = active_vol_sizing.scenario_15 %}
@@ -836,12 +685,38 @@
             </details>
             {% endif %}
 
-            <!-- Formula Info Footer -->
-            <div class="mt-4 pt-4 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
-                <i data-lucide="info" class="w-4 h-4 text-slate-400 shrink-0 mt-0.5"></i>
-                <span>
-                    <strong>Formel (Quartal, t&minus;2):</strong> Score = 1 / EWMA-&sigma;<sub>Active</sub> (Halbwertszeit 30 aktive Tage, Netto nach 4&nbsp;$ + 5&nbsp;bps). Strategien mit N&nbsp;&lt;&nbsp;15 erhalten 5&nbsp;% Bewährungs-Cap, Core-Strategien dynamisches Einzel-Cap (aktuell {{ active_vol_sizing.effective_core_cap_pct | de_number(0) }}&nbsp;%, Bereich 20&ndash;35&nbsp;%). Budget/Slot = Konto &times; Basisgewicht &times; Faktor &divide; Max.&nbsp;Slots. Exogener Gap-Test: &minus;10&nbsp;% Index / &minus;15&nbsp;% Einzelaktien bei &rho;&nbsp;=&nbsp;1,0.
-                </span>
+            <!-- Formula & Definitions Glossary (analog zu Strategie-Kennzahlen & Definitionen) -->
+            <div class="mt-4 pt-4 border-t border-slate-100 text-xs text-slate-500 flex flex-col gap-4">
+                <div class="flex items-start gap-2">
+                    <i data-lucide="info" class="w-4 h-4 text-indigo-500 shrink-0 mt-0.5"></i>
+                    <p class="font-bold text-slate-700">Portfolio-Sizing-Kennzahlen &amp; Definitionen</p>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-slate-50 pl-6">
+                    <div>
+                        <p class="font-bold text-slate-700">EWMA-&sigma;<sub>Active</sub> (Aktive Schwankung)</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Tägliche Mark-to-Market-Schwankung nur an Tagen mit offener Position (leere Cash-Tage werden ignoriert). Neuere aktive Tage erhalten per EWMA (Halbwertszeit 30 aktive Tage) höheres Gewicht; Basisgewicht ist proportional zu 1 / EWMA-&sigma;<sub>Active</sub> (Netto nach 4&nbsp;$ + 5&nbsp;bps).</p>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-700">MTM Max Drawdown (Mark-to-Market)</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Größter echter Spitzen-zu-Tal-Rückgang inklusive offener Tages-Buchverluste (rekonstruiert aus täglichen Schlusskursen in stocks.db), nicht nur realisierter Verluste am Exit-Tag.</p>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-700">Exposure P90 &amp; Peak (100. Perzentil)</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Kumuliertes Overnight-Exposure aller gleichzeitig offenen Positionen in % des Kontos. P90 wird an 90&nbsp;% aller Handelstage nicht überschritten (Zielkorridor 90&ndash;100&nbsp;%); Peak zeigt die historische Spitzenauslastung.</p>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-700">Gap-Puffer (Reg-T, &rho;&nbsp;=&nbsp;1)</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Verbleibender Sicherheitsabstand zum Margin Call nach einem synchronen Overnight-Schock (&minus;10&nbsp;% Index-Strategien / &minus;15&nbsp;% Einzelaktien gleichzeitig bei Korrelation &rho;&nbsp;=&nbsp;1,0) am Peak-Tag. <strong>Reg-T</strong> (Regulation&nbsp;T) ist die strenge US-Standard-Margin-Regel (25&nbsp;% Maintenance Margin; bei Portfolio Margin mit 15&nbsp;% ist der reale Puffer noch größer).</p>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-700">Bewährungs- &amp; Dynamisches Core-Cap</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Strategien mit N&nbsp;&lt;&nbsp;15 Trades erhalten pauschal 5&nbsp;% Basisgewicht (Bewährung). Core-Strategien (N&nbsp;&ge;&nbsp;15) werden automatisch nach clip(1,5 / M<sub>core</sub>, 20&nbsp;%, 35&nbsp;%) gedeckelt (aktuell {{ active_vol_sizing.effective_core_cap_pct | de_number(0) }}&nbsp;%), um Klumpenrisiken zu verhindern.</p>
+                    </div>
+                    <div>
+                        <p class="font-bold text-slate-700">Budget-Faktor &amp; Budget / Slot</p>
+                        <p class="leading-relaxed text-xs text-slate-500">Da nie alle Strategien gleichzeitig voll investiert sind, skaliert der Faktor (1,5&times; / 1,8&times; / 2,0&times;) die nominellen Budgets. Jeder Einzel-Trade erhält: Konto &times; Basisgewicht &times; Faktor &divide; Max.&nbsp;Slots.</p>
+                    </div>
+                </div>
             </div>
         </div>
     </section>
@@ -1063,7 +938,6 @@
         const weeklyPnLData = {{ weekly_pnl | tojson | safe }};
         const strategiesMetadata = {{ strategies | tojson | safe }};
         const strategyHexColors = {{ strategy_hex_colors | tojson | safe }};
-        const monthlyEVData = {{ monthly_evm | tojson | safe }};
 
     const baseLineLayout = {
         margin: { l: 45, r: 10, t: 5, b: 20 },
@@ -1275,185 +1149,7 @@
         });
     }
 
-    // Frequency Model Stacked Bar Chart (100% scale) Generation
-    if (monthlyEVData && monthlyEVData.months) {
-        const freqTraces = [];
-        
-        // Loop through all strategy names to build traces
-        for (const strategyName in monthlyEVData.allocations) {
-            const color = strategyHexColors[strategyName] || '#94a3b8';
-            freqTraces.push({
-                x: monthlyEVData.months,
-                y: monthlyEVData.allocations[strategyName],
-                name: strategyName,
-                type: 'bar',
-                marker: {
-                    color: color
-                },
-                hoverinfo: 'name+y',
-                yhoverformat: '.1%'
-            });
-        }
-
-        const layoutFreq = {
-            margin: { l: 45, r: 10, t: 15, b: 35 },
-            showlegend: false, // Custom styled legend exists in the details table
-            barmode: 'stack',
-            hoverlabel: {
-                bgcolor: '#ffffff',
-                bordercolor: '#cbd5e1',
-                font: {
-                    color: '#1e293b',
-                    size: 12
-                }
-            },
-            paper_bgcolor: 'rgba(0,0,0,0)',
-            plot_bgcolor: 'rgba(0,0,0,0)',
-            xaxis: {
-                showgrid: false,
-                zeroline: false,
-                showticklabels: true,
-                tickfont: {
-                    size: 11,
-                    color: '#475569',
-                    weight: 'bold'
-                },
-                fixedrange: true
-            },
-            yaxis: {
-                showgrid: true,
-                gridcolor: '#f1f5f9',
-                zeroline: true,
-                zerolinecolor: '#cbd5e1',
-                zerolinewidth: 1.5,
-                showticklabels: true,
-                tickfont: {
-                    size: 12,
-                    color: '#94a3b8',
-                    family: 'Inter, sans-serif'
-                },
-                tickformat: '.0%',
-                fixedrange: true
-            }
-        };
-
-        const freqConfig = {
-            displayModeBar: false,
-            responsive: true
-        };
-
-        Plotly.newPlot('frequency-bar-chart', freqTraces, layoutFreq, freqConfig);
-    }
-
-    // Mean-Variance / Risk Parity Stacked Bar Chart & Toggle Logic
-    const monthlyMVData = {{ monthly_mv | tojson | safe }};
-    const meanVarianceDetails = {{ mean_variance_data | tojson | safe }};
-
-    function renderMeanVarianceChart(model) {
-        if (!monthlyMVData || !monthlyMVData.months) return;
-        const allocations = monthlyMVData[model] || {};
-        const mvTraces = [];
-
-        for (const strategyName in allocations) {
-            const color = strategyHexColors[strategyName] || '#94a3b8';
-            mvTraces.push({
-                x: monthlyMVData.months,
-                y: allocations[strategyName],
-                name: strategyName,
-                type: 'bar',
-                marker: { color: color },
-                hoverinfo: 'name+y',
-                yhoverformat: '.1%'
-            });
-        }
-
-        const layoutMV = {
-            margin: { l: 45, r: 10, t: 15, b: 35 },
-            showlegend: false,
-            barmode: 'stack',
-            hoverlabel: {
-                bgcolor: '#ffffff',
-                bordercolor: '#cbd5e1',
-                font: { color: '#1e293b', size: 12 }
-            },
-            paper_bgcolor: 'rgba(0,0,0,0)',
-            plot_bgcolor: 'rgba(0,0,0,0)',
-            xaxis: {
-                showgrid: false,
-                zeroline: false,
-                showticklabels: true,
-                tickfont: { size: 11, color: '#475569', weight: 'bold' },
-                fixedrange: true
-            },
-            yaxis: {
-                showgrid: true,
-                gridcolor: '#f1f5f9',
-                zeroline: true,
-                zerolinecolor: '#cbd5e1',
-                zerolinewidth: 1.5,
-                showticklabels: true,
-                tickfont: { size: 12, color: '#94a3b8', family: 'Inter, sans-serif' },
-                tickformat: '.0%',
-                fixedrange: true
-            }
-        };
-
-        const mvConfig = { displayModeBar: false, responsive: true };
-        Plotly.newPlot('mean-variance-bar-chart', mvTraces, layoutMV, mvConfig);
-    }
-
-    window.switchOptModel = function(model) {
-        const btnMax = document.getElementById('toggle-max-sharpe');
-        const btnRisk = document.getElementById('toggle-risk-parity');
-        const chartTitle = document.getElementById('mv-chart-title');
-        const infoText = document.getElementById('mv-info-text');
-
-        if (model === 'max_sharpe') {
-            if (btnMax) btnMax.className = 'px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold';
-            if (btnRisk) btnRisk.className = 'px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900';
-            if (chartTitle) chartTitle.textContent = 'Monatliche Allokation (Max-Sharpe)';
-            if (infoText) {
-                infoText.innerHTML = 'Das <strong>Max-Sharpe-Modell</strong> optimiert das Verhältnis von erwarteter Überrendite (&mu;) zur Portfoliovolatilität (&sigma;). MCR (Marginal Risk Contribution) misst die Sensitivität des Risikos, TRC (Total Risk Contribution) den absoluten Risikobeitrag und PRC den prozentualen Anteil am Gesamtrisiko.';
-            }
-        } else {
-            if (btnRisk) btnRisk.className = 'px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold';
-            if (btnMax) btnMax.className = 'px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900';
-            if (chartTitle) chartTitle.textContent = 'Monatliche Allokation (Risk Parity / ERC)';
-            if (infoText) {
-                infoText.innerHTML = 'Das <strong>Risk Parity Modell (Equal Risk Contribution)</strong> gleicht die Risikobeiträge (TRC) aller Systeme an. Niedrigvolatile Systeme erhalten eine höhere Kapitalgewichtung, um ein ausbalanciertes Gesamtrisiko zu erzielen.';
-            }
-        }
-
-        renderMeanVarianceChart(model);
-
-        if (meanVarianceDetails && meanVarianceDetails.strategies) {
-            const rows = document.querySelectorAll('#mean-variance-table-body tr');
-            meanVarianceDetails.strategies.forEach((strat, idx) => {
-                const row = rows[idx];
-                if (!row) return;
-
-                const weightCell = row.querySelector('.val-weight');
-                const mcrCell = row.querySelector('.val-mcr');
-                const trcCell = row.querySelector('.val-trc');
-                const prcCell = row.querySelector('.val-prc');
-
-                const wVal = model === 'max_sharpe' ? strat.weight_max_sharpe : strat.weight_risk_parity;
-                const mcrVal = model === 'max_sharpe' ? strat.mcr_max_sharpe : strat.mcr_risk_parity;
-                const trcVal = model === 'max_sharpe' ? strat.trc_max_sharpe : strat.trc_risk_parity;
-                const prcVal = model === 'max_sharpe' ? strat.prc_max_sharpe : strat.prc_risk_parity;
-
-                if (weightCell) weightCell.innerHTML = wVal.toFixed(1).replace('.', ',') + '&nbsp;%';
-                if (mcrCell) mcrCell.innerHTML = mcrVal.toFixed(2).replace('.', ',') + '&nbsp;%';
-                if (trcCell) trcCell.innerHTML = trcVal.toFixed(2).replace('.', ',') + '&nbsp;%';
-                if (prcCell) prcCell.innerHTML = prcVal.toFixed(1).replace('.', ',') + '&nbsp;%';
-            });
-        }
-    };
-
-    // Initial render for Mean-Variance chart
-    renderMeanVarianceChart('max_sharpe');
-
-    // Section 7: 1/Active-Vol Sizing Factor Toggle (1.5x vs 1.8x)
+    // Section 7: 1/Active-Vol Sizing Factor Toggle (1.5x / 1.8x / 2.0x)
     const activeVolSizingData = {{ active_vol_sizing | default({'has_data': false}) | tojson | safe }};
 
     function formatDeNum(val, decimals) {
@@ -1546,14 +1242,6 @@
         const pnlChart = document.getElementById('weekly-pnl-chart');
         if (pnlChart && pnlChart.classList.contains('js-plotly-plot')) {
             Plotly.Plots.resize('weekly-pnl-chart');
-        }
-        const freqChart = document.getElementById('frequency-bar-chart');
-        if (freqChart && freqChart.classList.contains('js-plotly-plot')) {
-            Plotly.Plots.resize('frequency-bar-chart');
-        }
-        const mvChart = document.getElementById('mean-variance-bar-chart');
-        if (mvChart && mvChart.classList.contains('js-plotly-plot')) {
-            Plotly.Plots.resize('mean-variance-bar-chart');
         }
     });
 </script>

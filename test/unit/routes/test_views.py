@@ -2510,17 +2510,12 @@ def test_view_analytics_renders_turnover_05_and_10_in_strategies_section(
         html = response.data.decode("utf-8")
         strategies_section = html.split(
             "<!-- Section 3: Strategy Breakdown (Accordion) -->", 1
-        )[1].split("<!-- Section 5: Frequenz-Modell (EV/M) -->", 1)[0]
-        evm_section = html.split("<!-- Section 5: Frequenz-Modell (EV/M) -->", 1)[
-            1
-        ].split("<!-- Section 6:", 1)[0]
+        )[1].split("<!-- Section 7:", 1)[0]
 
         assert "Turnover 0.5" in strategies_section
         assert "Turnover 1.0" in strategies_section
         assert "+125,00" in strategies_section
         assert "+410,00" in strategies_section
         assert ">Turnover<" not in strategies_section
-
-        assert ">Turnover<" in evm_section
-        assert "Turnover 0.5" not in evm_section
-        assert "Turnover 1.0" not in evm_section
+        assert "Frequenz-Modell (EV/M)" not in html
+        assert "Risikoadjustiertes Modell (Mean-Variance / Risk Parity)" not in html

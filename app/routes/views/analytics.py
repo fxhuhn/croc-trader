@@ -27,10 +27,7 @@ from ...tools.portfolio_analytics import (
     calculate_allocation_recommendation,
     calculate_benchmark_monthly_returns,
     calculate_concurrent_exposure,
-    calculate_evm_allocations,
     calculate_kelly_metrics,
-    calculate_mean_variance_allocations,
-    calculate_mean_variance_dashboard_data,
     calculate_monthly_drawdown_max_intramonth,
     calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
@@ -145,11 +142,6 @@ def view_analytics_dashboard() -> str:
     monthly_drawdown = calculate_monthly_drawdown_max_intramonth(
         dataframe, initial_capital, today
     )
-    monthly_evm = _calculate_monthly_evm(dataframe, today)
-    monthly_mv = _calculate_monthly_mv(dataframe, today)
-    mean_variance_data = calculate_mean_variance_dashboard_data(
-        dataframe, STRATEGY_GROUPS
-    )
     active_vol_sizing = _build_active_vol_sizing_data(
         dataframe, service.market_repository, initial_capital
     )
@@ -164,9 +156,6 @@ def view_analytics_dashboard() -> str:
         monthly_trend=monthly_trend,
         monthly_drawdown=monthly_drawdown,
         weekly_pnl=weekly_pnl,
-        monthly_evm=monthly_evm,
-        monthly_mv=monthly_mv,
-        mean_variance_data=mean_variance_data,
         active_vol_sizing=active_vol_sizing,
         current_month_name=current_month_name,
         active_page="analytics",
@@ -225,9 +214,6 @@ def _render_empty_dashboard(current_month_name: str) -> str:
         monthly_trend=empty_monthly_trend,
         monthly_drawdown=empty_monthly_drawdown,
         weekly_pnl={},
-        monthly_evm={"months": [], "allocations": {}},
-        monthly_mv={"months": [], "max_sharpe": {}, "risk_parity": {}},
-        mean_variance_data={"strategies": [], "has_low_data": True},
         active_vol_sizing=calculate_active_vol_sizing_dashboard(
             pd.DataFrame(), initial_capital=DEFAULT_INITIAL_CAPITAL
         ),
@@ -502,77 +488,6 @@ def _compute_strategy_item(
             "ev_per_trade_roi": average_roi,
             "ev_per_month": expected_value_per_month,
         },
-    }
-
-
-def _calculate_monthly_evm(
-    dataframe: pd.DataFrame, today: pd.Timestamp
-) -> dict[str, object]:
-    """Generates monthly cumulative EV/M allocation time series."""
-    start_date = pd.Timestamp(year=today.year, month=1, day=1)
-    date_range = pd.date_range(start=start_date, end=today, freq="MS")
-    labels = [f"{GERMAN_MONTH_NAMES[m.month]} {m.year}" for m in date_range]
-    allocations: dict[str, list[float]] = {name: [] for name in STRATEGY_GROUPS}
-
-    for month_start in date_range:
-        month_end = month_start + pd.offsets.MonthEnd(0)
-        slice_end = (
-            today
-            if month_start.year == today.year and month_start.month == today.month
-            else month_end
-        )
-        slice_dataframe = (
-            dataframe[dataframe["exit_date_dt"] <= slice_end]
-            if not dataframe.empty
-            else pd.DataFrame()
-        )
-        month_allocations = calculate_evm_allocations(slice_dataframe, STRATEGY_GROUPS)
-        for name in STRATEGY_GROUPS:
-            allocations[name].append(month_allocations[name])
-
-    return {"months": labels, "allocations": allocations}
-
-
-def _calculate_monthly_mv(
-    dataframe: pd.DataFrame, today: pd.Timestamp
-) -> dict[str, object]:
-    """Generates monthly cumulative Max-Sharpe and Risk-Parity allocation time series."""
-    start_date = pd.Timestamp(year=today.year, month=1, day=1)
-    date_range = pd.date_range(start=start_date, end=today, freq="MS")
-    labels = [f"{GERMAN_MONTH_NAMES[m.month]} {m.year}" for m in date_range]
-    max_sharpe_allocations: dict[str, list[float]] = {
-        name: [] for name in STRATEGY_GROUPS
-    }
-    risk_parity_allocations: dict[str, list[float]] = {
-        name: [] for name in STRATEGY_GROUPS
-    }
-
-    for month_start in date_range:
-        month_end = month_start + pd.offsets.MonthEnd(0)
-        slice_end = (
-            today
-            if month_start.year == today.year and month_start.month == today.month
-            else month_end
-        )
-        slice_dataframe = (
-            dataframe[dataframe["exit_date_dt"] <= slice_end]
-            if not dataframe.empty
-            else pd.DataFrame()
-        )
-        max_sharpe = calculate_mean_variance_allocations(
-            slice_dataframe, STRATEGY_GROUPS, model_type="max_sharpe"
-        )
-        risk_parity = calculate_mean_variance_allocations(
-            slice_dataframe, STRATEGY_GROUPS, model_type="risk_parity"
-        )
-        for name in STRATEGY_GROUPS:
-            max_sharpe_allocations[name].append(max_sharpe[name])
-            risk_parity_allocations[name].append(risk_parity[name])
-
-    return {
-        "months": labels,
-        "max_sharpe": max_sharpe_allocations,
-        "risk_parity": risk_parity_allocations,
     }
 
 
