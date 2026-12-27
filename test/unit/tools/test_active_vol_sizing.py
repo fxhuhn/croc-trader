@@ -245,3 +245,24 @@ def test_active_vol_group_allocations_sums_to_one_and_handles_empty() -> None:
     assert weights["Dip Buyer"] > 0.0
     assert weights["Turnover"] > 0.0
     assert weights["TGIM"] == 0.0
+
+
+def test_ewma_active_vol_penalizes_recent_volatility_more_than_old_volatility() -> None:
+    # Strategy A had large swings early and became calm recently.
+    early_wild = [8.0, -7.0, 9.0, -8.0] * 3 + [0.5, -0.4, 0.5, -0.4] * 3
+    # Strategy B was calm early and had large swings recently (exact reverse).
+    recent_wild = list(reversed(early_wild))
+
+    trades = _make_series_of_trades(
+        Strategies.BounceBandit, "QQQ", len(early_wild), pnl_steps=early_wild
+    ) + _make_series_of_trades(
+        Strategies.BridgeScout, "QQQ", len(recent_wild), pnl_steps=recent_wild
+    )
+    result = calculate_active_vol_sizing_dashboard(pd.DataFrame(trades))
+    by_key = {row["strategy_key"]: row for row in result["strategies"]}
+
+    # Both have max_slots=1; recent-wild strategy must have strictly higher EWMA vol
+    assert (
+        by_key[Strategies.BridgeScout.value]["active_vol_pct"]
+        > by_key[Strategies.BounceBandit.value]["active_vol_pct"]
+    )

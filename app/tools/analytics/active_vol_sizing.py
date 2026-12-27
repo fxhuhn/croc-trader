@@ -22,6 +22,8 @@ from .models import StrategyGroups
 ANNUALIZATION_FACTOR: float = float(np.sqrt(252.0))
 MIN_ACTIVE_TRADES_FOR_CORE: int = 15
 MIN_STD_SAMPLE_SIZE: int = 2
+MIN_EWMA_SAMPLE_SIZE: int = 5
+EWMA_ACTIVE_VOL_HALFLIFE: int = 30
 MAX_P90_EXPOSURE_LIMIT_PCT: float = 100.0
 PROBATION_BASE_WEIGHT: float = 0.05
 MAX_CORE_BASE_WEIGHT: float = 0.35
@@ -579,9 +581,7 @@ def _compute_active_vol_weights(
             if active_count >= MIN_STD_SAMPLE_SIZE
             else returns_array
         )
-        daily_vol = (
-            float(np.std(sample, ddof=1)) if len(sample) >= MIN_STD_SAMPLE_SIZE else 0.0
-        )
+        daily_vol = _estimate_active_daily_vol(sample)
         active_vols[strategy_enum] = daily_vol * ANNUALIZATION_FACTOR
         raw_scores[strategy_enum] = 1.0 / max(daily_vol, MIN_ACTIVE_VOL_FLOOR)
 
@@ -592,6 +592,22 @@ def _compute_active_vol_weights(
         active_days_map=active_days_map,
         trade_counts=trade_counts,
     )
+
+
+def _estimate_active_daily_vol(sample: np.ndarray) -> float:
+    """Estimates daily volatility with EWMA recency weighting (HL=30 active days)."""
+    if len(sample) < MIN_STD_SAMPLE_SIZE:
+        return 0.0
+    if len(sample) >= MIN_EWMA_SAMPLE_SIZE:
+        ewma_std = float(
+            pd.Series(sample)
+            .ewm(halflife=EWMA_ACTIVE_VOL_HALFLIFE, min_periods=MIN_STD_SAMPLE_SIZE)
+            .std()
+            .iloc[-1]
+        )
+        if np.isfinite(ewma_std):
+            return ewma_std
+    return float(np.std(sample, ddof=1))
 
 
 def _allocate_with_probation_and_caps(
