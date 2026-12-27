@@ -119,6 +119,21 @@ def _check_locale_violations(line: str, line_number: int) -> list[LintViolation]
     return violations
 
 
+def _check_dark_mode_violations(line: str, line_number: int) -> list[LintViolation]:
+    """Detects forbidden Tailwind dark: utility classes (UI is light-only)."""
+    matches = re.findall(r"\bdark:[a-zA-Z0-9_/:.-]+", line)
+    if matches:
+        return [
+            LintViolation(
+                "FORBIDDEN_DARK_MODE_CLASS",
+                line_number,
+                f"Forbidden dark-mode class '{match}' in: {line.strip()}",
+            )
+            for match in matches
+        ]
+    return []
+
+
 def _check_font_weight_violations(line: str, line_number: int) -> list[LintViolation]:
     """Detects forbidden font weight utility classes (strictly enforces 3-tier system)."""
     pattern = r"\b(font-thin|font-extralight|font-light|font-semibold|font-extrabold|font-black)\b"
@@ -215,6 +230,7 @@ def scan_template_content(
 
     for line_index, line in enumerate(lines, start=1):
         violations.extend(_check_locale_violations(line, line_index))
+        violations.extend(_check_dark_mode_violations(line, line_index))
         violations.extend(_check_font_weight_violations(line, line_index))
         violations.extend(_check_adhoc_size_violations(line, line_index))
         violations.extend(_check_font_mono_violations(line, line_index))
@@ -242,6 +258,17 @@ def test_lint_detects_jinja_syntax_errors() -> None:
     violations = scan_template_content(invalid_snippet)
     assert len(violations) == 1
     assert violations[0].rule_name == "JINJA_SYNTAX_ERROR"
+
+
+def test_lint_detects_forbidden_dark_mode_classes() -> None:
+    """Verifies detection of forbidden Tailwind dark: utility classes."""
+    valid_snippet = '<tr class="bg-slate-50/95 hover:bg-slate-100/60">Valid</tr>'
+    invalid_snippet = '<tr class="bg-slate-50/95 dark:bg-slate-900/95 dark:hover:bg-slate-800/40">Invalid</tr>'
+
+    assert scan_template_content(valid_snippet) == []
+    violations = scan_template_content(invalid_snippet)
+    assert len(violations) == 2
+    assert all(v.rule_name == "FORBIDDEN_DARK_MODE_CLASS" for v in violations)
 
 
 def test_lint_detects_forbidden_font_weights() -> None:

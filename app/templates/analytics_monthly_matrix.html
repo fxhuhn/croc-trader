@@ -56,7 +56,7 @@
             <table class="w-full text-left border-collapse min-w-[850px]">
                 <!-- Table Header (Consistent bg-slate-50) -->
                 <thead>
-                    <tr class="sticky top-0 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur z-20 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-medium uppercase text-xs tracking-wider">
+                    <tr class="sticky top-0 bg-slate-50/95 backdrop-blur z-20 border-b border-slate-200 text-slate-500 font-medium uppercase text-xs tracking-wider">
                         <th class="py-2 px-4 w-48 sticky left-0 bg-slate-50 z-30">
                             Strategie
                         </th>
@@ -74,7 +74,7 @@
                 <!-- Strategy Rows -->
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for row in matrix_rows %}
-                    <tr class="hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition-colors">
+                    <tr class="hover:bg-slate-100/60 transition-colors">
                         <!-- Strategy Name with Indicator Dot -->
                         <td class="py-2 px-4 font-bold text-slate-900 sticky left-0 bg-white z-10 truncate max-w-[190px]" title="{{ row.name }}">
                             <div class="flex items-center gap-2">
@@ -94,11 +94,11 @@
                         <td class="p-1 text-center">
                             <div class="py-1 px-1 text-xs tabular-nums font-sans font-bold text-center flex items-center justify-center
                                 {% if row.gesamt > 0.0001 %}
-                                    text-emerald-600 dark:text-emerald-400
+                                    text-emerald-600
                                 {% elif row.gesamt < -0.0001 %}
-                                    text-rose-600 dark:text-rose-400
+                                    text-rose-600
                                 {% else %}
-                                    text-slate-400 dark:text-slate-500
+                                    text-slate-400
                                 {% endif %}">
                                 {% if row.gesamt > 0.0001 %}+{{ row.gesamt | de_number(1) }}%{% elif row.gesamt < -0.0001 %}{{ row.gesamt | de_number(1) }}%{% else %}{% endif %}
                             </div>
@@ -118,11 +118,11 @@
                         <td class="p-1 text-center">
                             <div class="py-1 px-1 text-xs tabular-nums font-sans text-center font-bold flex items-center justify-center
                                 {% if val > 0.0001 %}
-                                    text-emerald-600 dark:text-emerald-400
+                                    text-emerald-600
                                 {% elif val < -0.0001 %}
-                                    text-rose-600 dark:text-rose-400
+                                    text-rose-600
                                 {% else %}
-                                    text-slate-400 dark:text-slate-500
+                                    text-slate-400
                                 {% endif %}">
                                 {% if val > 0.0001 %}+{{ val | de_number(1) }}%{% elif val < -0.0001 %}{{ val | de_number(1) }}%{% else %}{% endif %}
                             </div>
@@ -131,11 +131,11 @@
                         <td class="p-1 text-center">
                             <div class="py-1 px-1 text-xs tabular-nums font-sans font-bold text-center flex items-center justify-center
                                 {% if portfolio_row.gesamt > 0.0001 %}
-                                    text-emerald-600 dark:text-emerald-400
+                                    text-emerald-600
                                 {% elif portfolio_row.gesamt < -0.0001 %}
-                                    text-rose-600 dark:text-rose-400
+                                    text-rose-600
                                 {% else %}
-                                    text-slate-400 dark:text-slate-500
+                                    text-slate-400
                                 {% endif %}">
                                 {% if portfolio_row.gesamt > 0.0001 %}+{{ portfolio_row.gesamt | de_number(1) }}%{% elif portfolio_row.gesamt < -0.0001 %}{{ portfolio_row.gesamt | de_number(1) }}%{% else %}{% endif %}
                             </div>
@@ -157,7 +157,7 @@
             <table class="w-full text-left border-collapse min-w-[850px]">
                 <!-- Table Header -->
                 <thead>
-                    <tr class="sticky top-0 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur z-20 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-medium uppercase text-xs tracking-wider">
+                    <tr class="sticky top-0 bg-slate-50/95 backdrop-blur z-20 border-b border-slate-200 text-slate-500 font-medium uppercase text-xs tracking-wider">
                         <th class="py-2 px-4 w-48 sticky left-0 bg-slate-50 z-30">
                             Modell
                         </th>
@@ -175,7 +175,7 @@
                 <!-- Portfolio Models Rows (Standard & Frequenz-Modell EV/M) -->
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for row in portfolio_models_rows %}
-                    <tr class="hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition-colors">
+                    <tr class="hover:bg-slate-100/60 transition-colors">
                         <td class="py-2 px-4 font-bold text-slate-900 sticky left-0 bg-white z-10">
                             <div class="flex items-center gap-2">
                                 <i data-lucide="sliders" class="w-3.5 h-3.5 text-indigo-500 shrink-0"></i>
@@ -190,11 +190,11 @@
                         <td class="p-1 text-center">
                             <div class="py-1 px-1 text-xs tabular-nums font-sans font-bold text-center flex items-center justify-center
                                 {% if row.gesamt > 0.0001 %}
-                                    text-emerald-600 dark:text-emerald-400
+                                    text-emerald-600
                                 {% elif row.gesamt < -0.0001 %}
-                                    text-rose-600 dark:text-rose-400
+                                    text-rose-600
                                 {% else %}
-                                    text-slate-400 dark:text-slate-500
+                                    text-slate-400
                                 {% endif %}">
                                 {% if row.gesamt > 0.0001 %}+{{ row.gesamt | de_number(1) }}%{% elif row.gesamt < -0.0001 %}{{ row.gesamt | de_number(1) }}%{% else %}{% endif %}
                             </div>
@@ -217,7 +217,7 @@
             <table class="w-full text-left border-collapse min-w-[850px]">
                 <!-- Table Header -->
                 <thead>
-                    <tr class="sticky top-0 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur z-20 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-medium uppercase text-xs tracking-wider">
+                    <tr class="sticky top-0 bg-slate-50/95 backdrop-blur z-20 border-b border-slate-200 text-slate-500 font-medium uppercase text-xs tracking-wider">
                         <th class="py-2 px-4 w-48 sticky left-0 bg-slate-50 z-30">
                             Index
                         </th>
@@ -235,7 +235,7 @@
                 <!-- Benchmark Rows (SPY & QQQ) -->
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for row in benchmark_rows %}
-                    <tr class="hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition-colors">
+                    <tr class="hover:bg-slate-100/60 transition-colors">
                         <td class="py-2 px-4 font-bold text-slate-900 sticky left-0 bg-white z-10">
                             <div class="flex items-center gap-2">
                                 <i data-lucide="trending-up" class="w-3.5 h-3.5 text-indigo-500 shrink-0"></i>
@@ -250,11 +250,11 @@
                         <td class="p-1 text-center">
                             <div class="py-1 px-1 text-xs tabular-nums font-sans font-bold text-center flex items-center justify-center
                                 {% if row.gesamt > 0.0001 %}
-                                    text-emerald-600 dark:text-emerald-400
+                                    text-emerald-600
                                 {% elif row.gesamt < -0.0001 %}
-                                    text-rose-600 dark:text-rose-400
+                                    text-rose-600
                                 {% else %}
-                                    text-slate-400 dark:text-slate-500
+                                    text-slate-400
                                 {% endif %}">
                                 {% if row.gesamt > 0.0001 %}+{{ row.gesamt | de_number(1) }}%{% elif row.gesamt < -0.0001 %}{{ row.gesamt | de_number(1) }}%{% else %}{% endif %}
                             </div>
@@ -281,7 +281,7 @@
             <table class="w-full text-left border-collapse min-w-[700px]">
                 <!-- Table Header -->
                 <thead>
-                    <tr class="sticky top-0 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur z-10 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-medium uppercase text-xs tracking-wider">
+                    <tr class="sticky top-0 bg-slate-50/95 backdrop-blur z-10 border-b border-slate-200 text-slate-500 font-medium uppercase text-xs tracking-wider">
                         <th class="py-2.5 px-4 text-left">
                             Strategie
                         </th>
@@ -306,7 +306,7 @@
                 <!-- Recommendation Rows -->
                 <tbody class="divide-y divide-slate-100 text-xs">
                     {% for row in allocation_recommendation.rows %}
-                    <tr class="hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition-colors">
+                    <tr class="hover:bg-slate-100/60 transition-colors">
                         <td class="py-2 px-4 font-bold text-slate-900 text-left">
                             <div class="flex items-center gap-2">
                                 <span class="w-2.5 h-2.5 rounded-full {{ strategy_color_pills.get(row.name, 'bg-slate-400') }} shrink-0"></span>

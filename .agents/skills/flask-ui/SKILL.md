@@ -33,23 +33,24 @@ This skill defines the role, scope, rules, and design guidelines of the speciali
 - **Rounding & Sign Conventions**:
   - **Quant Ratios**: Sharpe Ratio, Sortino Ratio, Calmar Ratio, Profit Factor must be formatted with exactly 2 decimal places (e.g. `1,45`).
   - **Percentage Performance & Drawdown Values**: Mandatory explicit sign prefix (e.g. `+12,40 %` / `-3,15 %`).
-  - **Neutral Values**: `0,00 %` or `0,00 $` must render in neutral text color (`text-slate-500 dark:text-slate-400`) without misleading gain/loss coloration.
+  - **Neutral Values**: `0,00 %` or `0,00 $` must render in neutral text color (`text-slate-500`) without misleading gain/loss coloration.
 
 ### 2. PnL & Performance Semantics (Clean Text-Only & WCAG Sign Rules)
 - **Strict Prohibition of Background Chips / Badges**: Numerical PnL figures, percentage returns, and slippage amounts must **NEVER** use background chips, pills, or highlight boxes (such as `bg-emerald-500/10`, `bg-rose-500/10`, `rounded-full`). These create visual irritation, clutter, and optical vibration in dense financial tables.
 - **Clean Text-Only Presentation**: All financial PnL metrics in tables, cards, and summary footers must be rendered as clean, unboxed text (`font-sans font-bold tabular-nums text-xs` or `text-sm`).
 - **Unambiguous Sign & 3-Way Neutrality**:
   - Differentiate profit and loss through explicit sign prefixes (`+` / `-`) combined with semantic text colors:
-  - **Profit (Positive)**: `text-emerald-600 dark:text-emerald-400 font-sans font-bold tabular-nums` with explicit leading `+` (e.g. `+1.234,56 $` / `+12,40 %`).
-  - **Loss (Negative)**: `text-rose-600 dark:text-rose-400 font-sans font-bold tabular-nums` with explicit leading `-` (e.g. `-450,20 $` / `-3,15 %`).
-  - **Neutral (Zero / Break-Even)**: `0,00 %` or `0,00 $` must render strictly in `text-slate-500 dark:text-slate-400 font-sans font-bold tabular-nums` without green/red tinting or `+` sign.
+  - **Profit (Positive)**: `text-emerald-600 font-sans font-bold tabular-nums` with explicit leading `+` (e.g. `+1.234,56 $` / `+12,40 %`).
+  - **Loss (Negative)**: `text-rose-600 font-sans font-bold tabular-nums` with explicit leading `-` (e.g. `-450,20 $` / `-3,15 %`).
+  - **Neutral (Zero / Break-Even)**: `0,00 %` or `0,00 $` must render strictly in `text-slate-500 font-sans font-bold tabular-nums` without green/red tinting or `+` sign.
 
 ### 3. Data-Dense Backtest Tables
+- **Light-Only UI**: The application uses a fixed light theme (`<meta name="color-scheme" content="light">`, `darkMode: 'class'` without `.dark`). Do **NOT** add Tailwind `dark:` utility classes.
 - **Compact Row Spacing**: High information density for tabular trade histories, signal logs, and performance matrices using `py-1.5 px-2.5 text-xs` for data cells (`<td>`) and header cells (`<th>`).
 - **Mandatory Sticky Headers**: All data tables with scrollable content must enforce sticky headers:
-  `sticky top-0 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur z-10 border-b border-slate-200 dark:border-slate-800`
+  `sticky top-0 bg-slate-50/95 backdrop-blur z-10 border-b border-slate-200`
 - **Standardized Row Hover States**: Every data row must provide visual guidance on hover:
-  `hover:bg-slate-100/60 dark:hover:bg-slate-800/40 transition-colors`
+  `hover:bg-slate-100/60 transition-colors`
 
 ### 4. Visualization & Chart Standards (Equity & Drawdown)
 - **Color Tokens (Tailwind Slate Theme)**:

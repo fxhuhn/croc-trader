@@ -259,11 +259,11 @@
     {% set avg_val = closed_summary.average_pnl|float if closed_summary.average_pnl is not none else 0.0 %}
     {% set is_avg_pos = avg_val > 0.0001 %}
     {% set is_avg_neg = avg_val < -0.0001 %}
-    {% set avg_color = "text-emerald-600 dark:text-emerald-400" if is_avg_pos else ("text-rose-600 dark:text-rose-400" if is_avg_neg else "text-slate-500 dark:text-slate-400") %}
+    {% set avg_color = "text-emerald-600" if is_avg_pos else ("text-rose-600" if is_avg_neg else "text-slate-500") %}
     {% set tot_val = closed_summary.total_pnl|float if closed_summary.total_pnl is not none else 0.0 %}
     {% set is_tot_pos = tot_val > 0.0001 %}
     {% set is_tot_neg = tot_val < -0.0001 %}
-    {% set tot_color = "text-emerald-600 dark:text-emerald-400" if is_tot_pos else ("text-rose-600 dark:text-rose-400" if is_tot_neg else "text-slate-500 dark:text-slate-400") %}
+    {% set tot_color = "text-emerald-600" if is_tot_pos else ("text-rose-600" if is_tot_neg else "text-slate-500") %}
     <div class="grid grid-cols-{{ cols }} gap-4 py-2 px-2.5 items-center text-xs">
         <!-- Assuming the first columns need roughly half span -->
         <div
@@ -294,7 +294,7 @@
 {% set tot = total_val|float if total_val is not none else 0.0 %}
 {% set is_tot_pos = tot > 0.0001 %}
 {% set is_tot_neg = tot < -0.0001 %}
-{% set tot_color = "text-emerald-600 dark:text-emerald-400" if is_tot_pos else ("text-rose-600 dark:text-rose-400" if is_tot_neg else "text-slate-500 dark:text-slate-400") %}
+{% set tot_color = "text-emerald-600" if is_tot_pos else ("text-rose-600" if is_tot_neg else "text-slate-500") %}
 <div class="grid grid-cols-12 items-center gap-1 px-4 py-2.5 bg-slate-50 border-t border-slate-200">
     <div class="col-span-7 text-slate-500 font-medium text-xs">
         {{ label }}
@@ -307,7 +307,7 @@
         {% set avg = avg_val|float %}
         {% set is_avg_pos = avg > 0.0001 %}
         {% set is_avg_neg = avg < -0.0001 %}
-        {% set avg_color = "text-emerald-600 dark:text-emerald-400" if is_avg_pos else ("text-rose-600 dark:text-rose-400" if is_avg_neg else "text-slate-500") %}
+        {% set avg_color = "text-emerald-600" if is_avg_pos else ("text-rose-600" if is_avg_neg else "text-slate-500") %}
         <span class="text-xs font-medium tabular-nums {{ avg_color }}">
             {{ avg | de_number(2, prefix_plus=(is_avg_pos or is_avg_neg)) }}&nbsp;∅
         </span>
@@ -328,16 +328,16 @@
 {% set num = pnl_val|float if (pnl_val is not none and pnl_val != '') else 0.0 %}
 {% set is_pos = num > 0.0001 %}
 {% set is_neg = num < -0.0001 %}
-{% set pnl_color = "text-emerald-600 dark:text-emerald-400" if is_pos else
-                  ("text-rose-600 dark:text-rose-400" if is_neg else
-                  "text-slate-500 dark:text-slate-400") %}
+{% set pnl_color = "text-emerald-600" if is_pos else
+                  ("text-rose-600" if is_neg else
+                  "text-slate-500") %}
 <div class="flex flex-col items-end text-right whitespace-nowrap gap-0.5">
     <div class="font-sans font-bold text-xs tabular-nums whitespace-nowrap {{ pnl_color }}">
         {{ num | de_number(2, prefix_plus=(show_sign if (is_pos or is_neg) else false)) }}{% if currency %}&nbsp;{{ currency }}{% endif %}
     </div>
     {% if pnl_pct is defined and pnl_pct is not none and pnl_pct != '' %}
     {% set pct_num = pnl_pct|float if pnl_pct != '' else 0.0 %}
-    <span class="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+    <span class="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
         {{ pct_num | de_number(2, prefix_plus=(pct_num > 0.0001 or pct_num < -0.0001)) }}&nbsp;%
     </span>
     {% endif %}
@@ -622,7 +622,7 @@ progress_current=none, progress_max=none) %}
     <div class="hidden md:block bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
         <!-- Desktop Header -->
         <div
-            class="sticky top-0 bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur z-10 border-b border-slate-200 dark:border-slate-800 grid grid-cols-{{ desktop_cols }} gap-4 py-1.5 px-2.5 text-xs text-slate-500 font-medium">
+            class="sticky top-0 bg-slate-50/95 backdrop-blur z-10 border-b border-slate-200 grid grid-cols-{{ desktop_cols }} gap-4 py-1.5 px-2.5 text-xs text-slate-500 font-medium">
             <div class="text-center font-sans tabular-nums">Date</div>
             <div class="text-left">Symbol</div>
             {% if show_signal %}<div class="text-left">Signal</div>{% endif %}
@@ -642,7 +642,7 @@ progress_current=none, progress_max=none) %}
             {% set raw_sig = trade.version or trade.variant or (trade.context.get('original_signal') or (trade.context.get('match_rule') or {}).get('Signal') or trade.strategy or '') if trade.context else (trade.version or trade.variant or trade.strategy or '') %}
             {% set clean_sig = (raw_sig | string).replace('Croc_', '') %}
 
-            <div class="cursor-pointer transition-colors duration-150 group-linkable hover:bg-slate-100/60 dark:hover:bg-slate-800/40"
+            <div class="cursor-pointer transition-colors duration-150 group-linkable hover:bg-slate-100/60"
                 onclick="toggleRow('acc-settle-{{ history_desktop_counter.idx }}')">
                 <div class="grid grid-cols-{{ desktop_cols }} gap-4 py-1.5 px-2.5 items-center text-xs">
                     <!-- 1. Date -->
