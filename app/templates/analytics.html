@@ -16,7 +16,7 @@
 <!-- Top-Navigation -->
 {{ render_header("Strategy", "analytics", show_switcher=False, active_tab='analytics') }}
 
-{% set strategy_colors = {'Dip Buyer': 'bg-indigo-500', 'Turnover': 'bg-amber-500', 'Two Percent': 'bg-purple-500', 'NDX Momentum': 'bg-rose-500', 'TGIM': 'bg-sky-500', 'Bridge Scout': 'bg-teal-500', 'Bounce Bandit': 'bg-violet-500'} %}
+{% set strategy_colors = {'Dip Buyer': 'bg-indigo-500', 'Turnover': 'bg-amber-500', 'Turnover 0.5': 'bg-amber-400', 'Turnover 1.0': 'bg-amber-600', 'Two Percent': 'bg-purple-500', 'NDX Momentum': 'bg-rose-500', 'TGIM': 'bg-sky-500', 'Bridge Scout': 'bg-teal-500', 'Bounce Bandit': 'bg-violet-500'} %}
 {% set strategy_hex_colors = {'Dip Buyer': '#6366f1', 'Turnover': '#f59e0b', 'Two Percent': '#a855f7', 'NDX Momentum': '#f43f5e', 'TGIM': '#0284c7', 'Bridge Scout': '#0ea5e9', 'Bounce Bandit': '#8b5cf6'} %}
 
 
@@ -339,7 +339,7 @@
         {{ render_section_header("Strategies", icon="pie-chart") }}
         <div class="bg-transparent md:bg-white md:rounded-3xl md:shadow-sm border-0 md:border border-slate-200 md:overflow-hidden">
             <div class="flex flex-col gap-4 md:gap-0 md:divide-y md:divide-slate-100">
-                {% for strategy in strategies %}
+                {% for strategy in strategy_breakdown %}
                 <div class="bg-white md:bg-transparent border border-slate-200 md:border-none rounded-2xl md:rounded-none shadow-sm md:shadow-none transition-colors md:hover:bg-slate-50/50 flex flex-col">
                     <!-- Accordion Header -->
                 <div class="flex justify-between items-center px-4 py-3 md:px-6 md:py-4 cursor-pointer active:bg-slate-50 transition-colors"
@@ -670,7 +670,11 @@
                 </button>
                 <button type="button" id="toggle-sizing-18" onclick="switchSizingFactor('1.8')"
                     class="px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900">
-                    1,8&times; Wachstum
+                    1,8&times; Ausgewogen
+                </button>
+                <button type="button" id="toggle-sizing-20" onclick="switchSizingFactor('2.0')"
+                    class="px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900">
+                    2,0&times; Ziel
                 </button>
             </div>
         </div>
@@ -1461,15 +1465,20 @@
 
     window.switchSizingFactor = function(factorKey) {
         if (!activeVolSizingData || !activeVolSizingData.has_data) return;
-        const is15 = factorKey === '1.5';
-        const btn15 = document.getElementById('toggle-sizing-15');
-        const btn18 = document.getElementById('toggle-sizing-18');
+        const btnMap = {
+            '1.5': document.getElementById('toggle-sizing-15'),
+            '1.8': document.getElementById('toggle-sizing-18'),
+            '2.0': document.getElementById('toggle-sizing-20')
+        };
         const activeCls = 'px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold';
         const inactiveCls = 'px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900';
-        if (btn15) btn15.className = is15 ? activeCls : inactiveCls;
-        if (btn18) btn18.className = is15 ? inactiveCls : activeCls;
+        Object.keys(btnMap).forEach((key) => {
+            if (btnMap[key]) btnMap[key].className = key === factorKey ? activeCls : inactiveCls;
+        });
 
-        const sc = is15 ? activeVolSizingData.scenario_15 : activeVolSizingData.scenario_18;
+        const suffix = factorKey === '1.5' ? '15' : (factorKey === '1.8' ? '18' : '20');
+        const sc = activeVolSizingData['scenario_' + suffix];
+        if (!sc) return;
         const ddEl = document.getElementById('sizing-kpi-dd');
         const p90El = document.getElementById('sizing-kpi-p90');
         const peakEl = document.getElementById('sizing-kpi-peak');
@@ -1495,9 +1504,9 @@
         const desktopRows = document.querySelectorAll('#active-vol-sizing-body tr');
         const mobileCards = document.querySelectorAll('#active-vol-sizing-mobile > div');
         activeVolSizingData.strategies.forEach((strat, idx) => {
-            const budgetPct = is15 ? strat.budget_pct_15 : strat.budget_pct_18;
-            const slotPct = is15 ? strat.slot_budget_pct_15 : strat.slot_budget_pct_18;
-            const slotUsd = is15 ? strat.slot_budget_usd_15 : strat.slot_budget_usd_18;
+            const budgetPct = strat['budget_pct_' + suffix];
+            const slotPct = strat['slot_budget_pct_' + suffix];
+            const slotUsd = strat['slot_budget_usd_' + suffix];
 
             const row = desktopRows[idx];
             if (row) {

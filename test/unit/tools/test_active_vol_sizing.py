@@ -139,6 +139,9 @@ def test_probation_cap_core_cap_and_ndx_five_slots() -> None:
     assert ndx_row["budget_pct_15"] == pytest.approx(7.5)
     assert ndx_row["slot_budget_pct_15"] == pytest.approx(1.5)
     assert ndx_row["slot_budget_usd_15"] == pytest.approx(1500.0)
+    assert ndx_row["budget_pct_20"] == pytest.approx(10.0)
+    assert ndx_row["slot_budget_pct_20"] == pytest.approx(2.0)
+    assert ndx_row["slot_budget_usd_20"] == pytest.approx(2000.0)
 
     # Core strategies respect 35% cap
     for key in (
@@ -200,9 +203,10 @@ def test_mtm_reconstruction_captures_intratrade_drawdown() -> None:
     assert closed_only["scenario_15"]["mtm_max_drawdown_pct"] == pytest.approx(0.0)
     # Intratrade -15% drop scaled by 1.5x should produce a deep negative MTM drawdown
     assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] < -15.0
-    # 1.8x factor has strictly tighter Reg-T buffer than 1.5x factor
+    # Higher budget factors have strictly tighter Reg-T buffer (2.0x < 1.8x < 1.5x)
     assert (
-        with_mtm["scenario_18"]["gap_buffer_reg_t_pct"]
+        with_mtm["scenario_20"]["gap_buffer_reg_t_pct"]
+        < with_mtm["scenario_18"]["gap_buffer_reg_t_pct"]
         < with_mtm["scenario_15"]["gap_buffer_reg_t_pct"]
     )
 

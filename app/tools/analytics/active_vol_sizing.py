@@ -97,6 +97,9 @@ class ActiveVolStrategyRow(TypedDict):
     budget_pct_18: float
     slot_budget_pct_18: float
     slot_budget_usd_18: float
+    budget_pct_20: float
+    slot_budget_pct_20: float
+    slot_budget_usd_20: float
 
 
 class ActiveVolScenarioKpis(TypedDict):
@@ -129,6 +132,7 @@ class ActiveVolSizingDashboardData(TypedDict):
     excluded: list[ExcludedStrategyRow]
     scenario_15: ActiveVolScenarioKpis
     scenario_18: ActiveVolScenarioKpis
+    scenario_20: ActiveVolScenarioKpis
 
 
 def calculate_active_vol_sizing_dashboard(
@@ -193,6 +197,13 @@ def calculate_active_vol_sizing_dashboard(
         sizing_metrics.base_weights,
         factor=1.8,
     )
+    scenario_20 = _evaluate_scenario_kpis(
+        strategies_present,
+        daily_returns,
+        overnight_exposure,
+        sizing_metrics.base_weights,
+        factor=2.0,
+    )
 
     return {
         "has_data": True,
@@ -202,6 +213,7 @@ def calculate_active_vol_sizing_dashboard(
         "excluded": excluded_rows,
         "scenario_15": scenario_15,
         "scenario_18": scenario_18,
+        "scenario_20": scenario_20,
     }
 
 
@@ -209,6 +221,7 @@ def _build_empty_dashboard(initial_capital: float) -> ActiveVolSizingDashboardDa
     """Returns an empty fallback payload when no eligible trades exist."""
     empty_kpi_15 = _empty_scenario_kpis(1.5)
     empty_kpi_18 = _empty_scenario_kpis(1.8)
+    empty_kpi_20 = _empty_scenario_kpis(2.0)
     return {
         "has_data": False,
         "is_mtm": False,
@@ -217,6 +230,7 @@ def _build_empty_dashboard(initial_capital: float) -> ActiveVolSizingDashboardDa
         "excluded": [],
         "scenario_15": empty_kpi_15,
         "scenario_18": empty_kpi_18,
+        "scenario_20": empty_kpi_20,
     }
 
 
@@ -582,8 +596,10 @@ def _build_strategy_rows(
 
         budget_15 = base_weight * 1.5
         budget_18 = base_weight * 1.8
+        budget_20 = base_weight * 2.0
         slot_pct_15 = budget_15 / slots
         slot_pct_18 = budget_18 / slots
+        slot_pct_20 = budget_20 / slots
 
         rows.append(
             {
@@ -603,6 +619,9 @@ def _build_strategy_rows(
                 "budget_pct_18": budget_18 * 100.0,
                 "slot_budget_pct_18": slot_pct_18 * 100.0,
                 "slot_budget_usd_18": initial_capital * slot_pct_18,
+                "budget_pct_20": budget_20 * 100.0,
+                "slot_budget_pct_20": slot_pct_20 * 100.0,
+                "slot_budget_usd_20": initial_capital * slot_pct_20,
             }
         )
     return rows
