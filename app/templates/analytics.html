@@ -840,7 +840,7 @@
             <div class="mt-4 pt-4 border-t border-slate-100 flex items-start gap-2 text-xs text-slate-500">
                 <i data-lucide="info" class="w-4 h-4 text-slate-400 shrink-0 mt-0.5"></i>
                 <span>
-                    <strong>Formel (Quartal, t&minus;2):</strong> Score = 1 / EWMA-&sigma;<sub>Active</sub> (Halbwertszeit 30 aktive Tage, Netto nach 4&nbsp;$ + 5&nbsp;bps). Strategien mit N&nbsp;&lt;&nbsp;15 erhalten 5&nbsp;% Bewährungs-Cap, Core-Strategien max. 35&nbsp;%. Budget/Slot = Konto &times; Basisgewicht &times; Faktor &divide; Max.&nbsp;Slots. Exogener Gap-Test: &minus;10&nbsp;% Index / &minus;15&nbsp;% Einzelaktien bei &rho;&nbsp;=&nbsp;1,0.
+                    <strong>Formel (Quartal, t&minus;2):</strong> Score = 1 / EWMA-&sigma;<sub>Active</sub> (Halbwertszeit 30 aktive Tage, Netto nach 4&nbsp;$ + 5&nbsp;bps). Strategien mit N&nbsp;&lt;&nbsp;15 erhalten 5&nbsp;% Bewährungs-Cap, Core-Strategien dynamisches Einzel-Cap (aktuell {{ active_vol_sizing.effective_core_cap_pct | de_number(0) }}&nbsp;%, Bereich 20&ndash;35&nbsp;%). Budget/Slot = Konto &times; Basisgewicht &times; Faktor &divide; Max.&nbsp;Slots. Exogener Gap-Test: &minus;10&nbsp;% Index / &minus;15&nbsp;% Einzelaktien bei &rho;&nbsp;=&nbsp;1,0.
                 </span>
             </div>
         </div>

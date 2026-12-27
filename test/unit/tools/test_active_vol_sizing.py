@@ -266,3 +266,26 @@ def test_ewma_active_vol_penalizes_recent_volatility_more_than_old_volatility() 
         by_key[Strategies.BridgeScout.value]["active_vol_pct"]
         > by_key[Strategies.BounceBandit.value]["active_vol_pct"]
     )
+
+
+def test_dynamic_core_cap_tightens_automatically_with_more_core_strategies() -> None:
+    core_strats = [
+        Strategies.TwoPercent,
+        Strategies.BounceBandit,
+        Strategies.DipBuyer,
+        Strategies.TurnOverTiming_10,
+        Strategies.BridgeScout,
+        Strategies.TGIM,
+    ]
+    trades: list[dict[str, object]] = []
+    for idx, strat in enumerate(core_strats):
+        step = 0.4 + idx * 1.5
+        trades.extend(
+            _make_series_of_trades(strat, "QQQ", 16, pnl_steps=[step, -step * 0.8])
+        )
+
+    result = calculate_active_vol_sizing_dashboard(pd.DataFrame(trades))
+    # With 6 core strategies: clip(1.5 / 6, 0.20, 0.35) = 25%
+    assert result["effective_core_cap_pct"] == pytest.approx(25.0)
+    for row in result["strategies"]:
+        assert row["base_weight_pct"] <= 25.0 + 1e-6

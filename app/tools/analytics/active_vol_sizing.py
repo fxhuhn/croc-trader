@@ -27,6 +27,8 @@ EWMA_ACTIVE_VOL_HALFLIFE: int = 30
 MAX_P90_EXPOSURE_LIMIT_PCT: float = 100.0
 PROBATION_BASE_WEIGHT: float = 0.05
 MAX_CORE_BASE_WEIGHT: float = 0.35
+MIN_CORE_BASE_WEIGHT_CAP: float = 0.20
+CORE_CAP_MULTIPLIER: float = 1.5
 MIN_ACTIVE_VOL_FLOOR: float = 0.003
 DEFAULT_COMMISSION_ROUND_TRIP_USD: float = 4.00
 DEFAULT_SLIPPAGE_ROUND_TRIP_BPS: float = 5.0
@@ -152,6 +154,7 @@ class ActiveVolSizingDashboardData(TypedDict):
     has_data: bool
     is_mtm: bool
     initial_capital: float
+    effective_core_cap_pct: float
     strategies: list[ActiveVolStrategyRow]
     excluded: list[ExcludedStrategyRow]
     scenario_15: ActiveVolScenarioKpis
@@ -229,10 +232,18 @@ def calculate_active_vol_sizing_dashboard(
         factor=SCENARIO_FACTOR_20,
     )
 
+    core_count = sum(
+        1
+        for count in sizing_metrics.trade_counts.values()
+        if count >= MIN_ACTIVE_TRADES_FOR_CORE
+    )
+    effective_core_cap = _calculate_dynamic_core_cap(core_count)
+
     return {
         "has_data": True,
         "is_mtm": is_mtm,
         "initial_capital": initial_capital,
+        "effective_core_cap_pct": effective_core_cap * 100.0,
         "strategies": strategy_rows,
         "excluded": excluded_rows,
         "scenario_15": scenario_15,
@@ -295,6 +306,7 @@ def _build_empty_dashboard(initial_capital: float) -> ActiveVolSizingDashboardDa
         "has_data": False,
         "is_mtm": False,
         "initial_capital": initial_capital,
+        "effective_core_cap_pct": MAX_CORE_BASE_WEIGHT * 100.0,
         "strategies": [],
         "excluded": [],
         "scenario_15": _empty_scenario_kpis(SCENARIO_FACTOR_15),
@@ -638,7 +650,8 @@ def _allocate_with_probation_and_caps(
     remaining = max(1.0 - sum(weights.values()), 0.0)
     core_scores = np.array([raw_scores[item] for item in core], dtype=float)
     core_weights = core_scores / max(float(core_scores.sum()), 1e-12) * remaining
-    core_weights = _apply_upper_cap(core_weights, MAX_CORE_BASE_WEIGHT)
+    dynamic_cap = _calculate_dynamic_core_cap(len(core))
+    core_weights = _apply_upper_cap(core_weights, dynamic_cap)
 
     for item, weight_val in zip(core, core_weights, strict=True):
         weights[item] = float(weight_val)
@@ -649,21 +662,36 @@ def _allocate_with_probation_and_caps(
     return weights
 
 
+def _calculate_dynamic_core_cap(core_count: int) -> float:
+    """Computes dynamic single-strategy cap: clip(1.5 / M_core, 0.20, 0.35)."""
+    if core_count <= 0:
+        return MAX_CORE_BASE_WEIGHT
+    return float(
+        np.clip(
+            CORE_CAP_MULTIPLIER / core_count,
+            MIN_CORE_BASE_WEIGHT_CAP,
+            MAX_CORE_BASE_WEIGHT,
+        )
+    )
+
+
 def _apply_upper_cap(weights: np.ndarray, upper_cap: float) -> np.ndarray:
     """Redistributes weight exceeding upper_cap proportionally to uncapped entries."""
     capped = weights.copy()
     if len(capped) * upper_cap < float(capped.sum()):
         return capped
-    for _ in range(10):
-        over = capped > upper_cap
+    pinned = np.zeros(len(capped), dtype=bool)
+    for _ in range(len(capped) + 1):
+        over = (~pinned) & (capped > upper_cap)
         if not np.any(over):
             break
         excess = float((capped[over] - upper_cap).sum())
         capped[over] = upper_cap
-        under = ~over
-        under_sum = float(capped[under].sum())
-        if np.any(under) and under_sum > 0.0:
-            capped[under] += excess * (capped[under] / under_sum)
+        pinned |= over
+        free = ~pinned
+        free_sum = float(capped[free].sum())
+        if np.any(free) and free_sum > 0.0:
+            capped[free] += excess * (capped[free] / free_sum)
     return capped
 
 
