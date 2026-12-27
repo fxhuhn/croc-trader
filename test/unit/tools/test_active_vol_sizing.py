@@ -3,10 +3,11 @@
 import pandas as pd
 import pytest
 
-from app.const import Strategies
+from app.const import Strategies, get_strategy_groups
 from app.tools.analytics.active_vol_sizing import (
     MAX_CORE_BASE_WEIGHT,
     PROBATION_BASE_WEIGHT,
+    calculate_active_vol_group_allocations,
     calculate_active_vol_sizing_dashboard,
 )
 
@@ -227,3 +228,20 @@ def test_wounded_bull_sprint_included_with_trades_and_excluded_when_zero() -> No
     assert Strategies.WoundedBullSprint.value in by_key
     assert by_key[Strategies.WoundedBullSprint.value]["max_slots"] == 5
     assert by_key[Strategies.WoundedBullSprint.value]["is_probation"] is True
+
+
+def test_active_vol_group_allocations_sums_to_one_and_handles_empty() -> None:
+    groups = get_strategy_groups()
+    empty_weights = calculate_active_vol_group_allocations(pd.DataFrame(), groups)
+    assert sum(empty_weights.values()) == pytest.approx(1.0)
+
+    trades = _make_series_of_trades(
+        Strategies.DipBuyer, "AAPL", 16, pnl_steps=[2.0, -1.0]
+    ) + _make_series_of_trades(
+        Strategies.TurnOverTiming_10, "MSFT", 16, pnl_steps=[3.0, -2.0]
+    )
+    weights = calculate_active_vol_group_allocations(pd.DataFrame(trades), groups)
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert weights["Dip Buyer"] > 0.0
+    assert weights["Turnover"] > 0.0
+    assert weights["TGIM"] == 0.0

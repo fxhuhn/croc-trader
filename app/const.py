@@ -453,3 +453,15 @@ def get_strategy_display_label_map() -> dict[str, str]:
         label_map[meta.export_name] = meta.display_name
     label_map["FreeCash"] = "Free Cash"
     return label_map
+
+
+def get_strategy_variant_display_name(strategy: Strategies) -> str:
+    """Returns a user-facing display name that disambiguates Turnover variants."""
+    if strategy == Strategies.TurnOverTiming_05:
+        return "Turnover 0.5"
+    if strategy == Strategies.TurnOverTiming_10:
+        return "Turnover 1.0"
+    metadata = STRATEGY_REGISTRY.get(strategy)
+    if metadata is not None:
+        return metadata.display_name
+    return strategy.value

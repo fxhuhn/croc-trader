@@ -11,6 +11,8 @@ from typing import TypedDict
 import numpy as np
 import pandas as pd
 
+from ...const import resolve_strategy_enum
+
 type StrategyGroups = Mapping[str, Sequence[object]]
 type TradeMapping = Mapping[str, object]
 
@@ -321,3 +323,14 @@ def _calculate_concurrency_percentiles(
     percentile_95 = int(math.ceil(float(np.percentile(daily_values, 95))))
     percentile_90 = int(math.ceil(float(np.percentile(daily_values, 90))))
     return max(1, percentile_95), max(1, percentile_90)
+
+
+def resolve_strategy_name(raw_value: object) -> str:
+    """Normalizes a raw strategy string or alias to its canonical enum value."""
+    resolved = resolve_strategy_enum(str(raw_value))
+    return resolved.value if resolved is not None else str(raw_value).strip().lower()
+
+
+def resolve_strategy_series(series: pd.Series) -> pd.Series:
+    """Normalizes a pandas Series of raw strategy strings/aliases to canonical values."""
+    return series.apply(resolve_strategy_name)

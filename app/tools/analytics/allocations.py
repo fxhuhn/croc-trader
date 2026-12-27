@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ...const import resolve_strategy_enum
 from .. import metrics
 from ..portfolio_optimization import (
     build_covariance_matrix,
@@ -32,6 +31,8 @@ from .models import (
     calculate_active_months,
     calculate_concurrent_exposure,
     extract_roi_series,
+    resolve_strategy_name,
+    resolve_strategy_series,
 )
 
 
@@ -61,17 +62,6 @@ def _coerce_float(value: object, default: float = 0.0) -> float:
         return default
 
 
-def _resolve_strategy_name(raw_value: object) -> str:
-    """Normalizes a raw strategy string/alias to its canonical enum value."""
-    resolved = resolve_strategy_enum(str(raw_value))
-    return resolved.value if resolved is not None else str(raw_value).strip().lower()
-
-
-def _resolve_strategy_series(series: pd.Series) -> pd.Series:
-    """Normalizes a pandas Series of strategy strings/aliases."""
-    return series.apply(_resolve_strategy_name)
-
-
 def calculate_evm_allocations(
     slice_df: pd.DataFrame,
     strategy_groups: StrategyGroups,
@@ -83,7 +73,7 @@ def calculate_evm_allocations(
     if slice_df.empty or "strategy" not in slice_df.columns:
         return dict.fromkeys(strategy_groups, default_weight)
 
-    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
+    resolved_strategies = resolve_strategy_series(slice_df["strategy"])
 
     strategy_evs: dict[str, float] = {}
     for name, filters in strategy_groups.items():
@@ -124,7 +114,7 @@ def extract_calendar_daily_returns(
     if not calendar_dates:
         return pd.DataFrame(columns=strat_names)
 
-    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
+    resolved_strategies = resolve_strategy_series(slice_df["strategy"])
 
     slice_copy = slice_df.copy()
     slice_copy["_exit_date_norm"] = normalized_dates
@@ -172,7 +162,7 @@ def calculate_mean_variance_allocations(
         return dict.fromkeys(strategy_groups, default_weight)
 
     strat_names = list(strategy_groups.keys())
-    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
+    resolved_strategies = resolve_strategy_series(slice_df["strategy"])
     populated_groups: dict[str, Sequence[object]] = {
         name: filters
         for name, filters in strategy_groups.items()
@@ -221,7 +211,7 @@ def calculate_mean_variance_dashboard_data(
     if slice_df.empty or "strategy" not in slice_df.columns:
         return _build_empty_mv_dashboard_data(strat_names)
 
-    resolved_strategies = _resolve_strategy_series(slice_df["strategy"])
+    resolved_strategies = resolve_strategy_series(slice_df["strategy"])
 
     stat_data = _compute_mv_strategy_statistics(
         slice_df, resolved_strategies, strat_names, strategy_groups
@@ -369,7 +359,7 @@ def _calculate_satellite_concurrency(
     satellite_active = [
         trade
         for trade in active_trades
-        if _resolve_strategy_name(trade.get("strategy", "")) in satellite_filters
+        if resolve_strategy_name(trade.get("strategy", "")) in satellite_filters
         or trade.get("strategy") in satellite_filters
     ]
     max_concurrent, percentile_95, percentile_90 = calculate_concurrent_exposure(
@@ -416,7 +406,7 @@ def calculate_allocation_recommendation(
     )
 
     resolved_strategies = (
-        _resolve_strategy_series(dataframe["strategy"])
+        resolve_strategy_series(dataframe["strategy"])
         if not dataframe.empty and "strategy" in dataframe.columns
         else pd.Series(dtype=object)
     )
@@ -496,7 +486,7 @@ def _build_strategy_allocation_rows(
 ) -> tuple[list[StrategyAllocationRow], int]:
     """Builds individual strategy allocation rows applying the Core-Satellite split."""
     resolved_strategies = (
-        _resolve_strategy_series(dataframe["strategy"])
+        resolve_strategy_series(dataframe["strategy"])
         if not dataframe.empty and "strategy" in dataframe.columns
         else pd.Series(dtype=object)
     )
@@ -521,7 +511,7 @@ def _build_strategy_allocation_rows(
         strat_active = [
             trade
             for trade in active_trades
-            if _resolve_strategy_name(trade.get("strategy", "")) in filters
+            if resolve_strategy_name(trade.get("strategy", "")) in filters
             or trade.get("strategy") in filters
         ]
 

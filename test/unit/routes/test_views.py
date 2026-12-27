@@ -1714,33 +1714,31 @@ def test_view_analytics_monthly_matrix_benchmarks_and_year_handling(
 
 
 def test_calculate_mean_variance_helpers_empty_and_invalid_inputs() -> None:
-    """Verifies _calculate_mean_variance_allocations and _calculate_mean_variance_dashboard_data edge cases."""
+    """Verifies calculate_mean_variance_allocations and dashboard helper edge cases."""
     import pandas as pd
 
-    from app.routes.views.analytics import (
-        _calculate_mean_variance_allocations,
-        _calculate_mean_variance_dashboard_data,
+    from app.tools.portfolio_analytics import (
+        calculate_mean_variance_allocations,
+        calculate_mean_variance_dashboard_data,
     )
 
     strategy_groups = {"Dip Buyer": ["dip_buyer"], "Croc": ["croc"]}
 
     # Empty DataFrame
     empty_df = pd.DataFrame()
-    allocs_empty = _calculate_mean_variance_allocations(empty_df, strategy_groups)
+    allocs_empty = calculate_mean_variance_allocations(empty_df, strategy_groups)
     assert allocs_empty == {"Dip Buyer": 0.5, "Croc": 0.5}
 
-    dash_empty = _calculate_mean_variance_dashboard_data(empty_df, strategy_groups)
+    dash_empty = calculate_mean_variance_dashboard_data(empty_df, strategy_groups)
     assert dash_empty["has_low_data"] is True
     assert len(dash_empty["strategies"]) == 2
 
     # DataFrame missing 'strategy' column
     no_strat_df = pd.DataFrame({"realized_pnl": [10.0, 20.0]})
-    allocs_no_strat = _calculate_mean_variance_allocations(no_strat_df, strategy_groups)
+    allocs_no_strat = calculate_mean_variance_allocations(no_strat_df, strategy_groups)
     assert allocs_no_strat == {"Dip Buyer": 0.5, "Croc": 0.5}
 
-    dash_no_strat = _calculate_mean_variance_dashboard_data(
-        no_strat_df, strategy_groups
-    )
+    dash_no_strat = calculate_mean_variance_dashboard_data(no_strat_df, strategy_groups)
     assert dash_no_strat["has_low_data"] is True
 
     # DataFrame with fewer than 2 return observations per strategy
@@ -1754,7 +1752,7 @@ def test_calculate_mean_variance_helpers_empty_and_invalid_inputs() -> None:
             }
         ]
     )
-    allocs_single = _calculate_mean_variance_allocations(
+    allocs_single = calculate_mean_variance_allocations(
         single_trade_df, strategy_groups
     )
     assert allocs_single == {"Dip Buyer": 1.0, "Croc": 0.0}
@@ -1832,43 +1830,46 @@ def test_view_analytics_monthly_matrix_year_2023_and_zero_open_prices(
         assert b"2023" in response.data
 
 
-def test_build_weekly_trend_data_generates_correct_labels_and_series() -> None:
-    """Verifies that _build_weekly_trend_data includes week_labels with KW and dates."""
+def test_build_weekly_pnl_data_generates_labels_and_resolves_aliases() -> None:
+    """Verifies _build_weekly_pnl_data generates KW labels and resolves strategy aliases."""
     import pandas as pd
 
-    from app.routes.views.analytics import _build_weekly_trend_data
+    from app.routes.views.analytics import _build_weekly_pnl_data
 
     sample_trades = pd.DataFrame(
         [
             {
                 "exit_date_dt": pd.Timestamp("2026-01-10 16:00:00"),
                 "realized_pnl": 150.0,
-                "strategy": "croc_setup",
+                "strategy": "TurnoverTiming_0.5",
             },
             {
                 "exit_date_dt": pd.Timestamp("2026-01-17 16:00:00"),
                 "realized_pnl": -50.0,
-                "strategy": "dip_buyer",
+                "strategy": "DipBuyer",
             },
         ]
     )
 
     today = pd.Timestamp("2026-01-20")
-    weekly_trend, weekly_pnl = _build_weekly_trend_data(sample_trades, today)
+    weekly_pnl = _build_weekly_pnl_data(sample_trades, today)
 
-    assert "week_labels" in weekly_trend
     assert "week_labels" in weekly_pnl
-    week_labels = weekly_trend["week_labels"]
-    dates = weekly_trend["dates"]
+    week_labels = weekly_pnl["week_labels"]
+    dates = weekly_pnl["dates"]
+    strategies = weekly_pnl["strategies"]
     assert isinstance(week_labels, list)
     assert isinstance(dates, list)
+    assert isinstance(strategies, dict)
     assert len(week_labels) == len(dates)
     assert any("KW" in str(label) for label in week_labels)
     assert week_labels[0] == "03.01.2026 · KW 1"
+    assert sum(strategies["Turnover"]) == pytest.approx(150.0)
+    assert sum(strategies["Dip Buyer"]) == pytest.approx(-50.0)
 
     # Lookback 3 months
     eval_date = pd.Timestamp("2026-04-20")
-    _, pnl_3m = _build_weekly_trend_data(sample_trades, eval_date, lookback_months=3)
+    pnl_3m = _build_weekly_pnl_data(sample_trades, eval_date, lookback_months=3)
     pnl_3m_dates = pnl_3m["dates"]
     pnl_3m_labels = pnl_3m["week_labels"]
     assert isinstance(pnl_3m_dates, list)
@@ -2338,3 +2339,188 @@ def test_view_trades_turnover_aggregates_all_closed_while_limiting_history(
         # Overall (5 Trades = +400) vs History Footer (2 newest trades: idx 5 & 4 = +100)
         assert b"5 Trades" in response.data
         assert b"+100,00" in response.data
+
+
+def test_build_strategies_dashboard_splits_turnover_variants_for_breakdown() -> None:
+    """Verifies _build_strategy_breakdown separates Turnover 0.5 and 1.0 metrics."""
+    from app.routes.views.analytics import (
+        _build_strategies_dashboard,
+        _build_strategy_breakdown,
+        _prepare_closed_trades_dataframe,
+    )
+
+    closed_trades = [
+        {
+            "strategy": Strategies.TurnOverTiming_05,
+            "entry_date": "2026-01-05",
+            "exit_date": "2026-01-10",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 120.0,
+        },
+        {
+            "strategy": Strategies.TurnOverTiming_10,
+            "entry_date": "2026-01-05",
+            "exit_date": "2026-01-12",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 350.0,
+        },
+    ]
+    active_trades = [
+        {
+            "strategy": Strategies.TurnOverTiming_05,
+            "entry_date": "2026-02-01",
+            "unrealized_pnl": 45.0,
+        },
+        {
+            "strategy": Strategies.TurnOverTiming_10,
+            "entry_date": "2026-02-01",
+            "unrealized_pnl": -30.0,
+        },
+    ]
+    dataframe = _prepare_closed_trades_dataframe(closed_trades)
+    mock_service = MagicMock()
+    mock_service.resolve_strategy.side_effect = lambda trade: str(trade.get("strategy"))
+
+    strategies_data = _build_strategies_dashboard(
+        dataframe, active_trades, mock_service, 100_000.0
+    )
+    result = _build_strategy_breakdown(
+        strategies_data, dataframe, active_trades, mock_service, 100_000.0
+    )
+
+    by_name = {str(item["name"]): item for item in result}
+    assert set(by_name.keys()) == {"Turnover 0.5", "Turnover 1.0"}
+    assert by_name["Turnover 0.5"]["pnl"] == pytest.approx(120.0)
+    assert by_name["Turnover 0.5"]["open_pnl"] == pytest.approx(45.0)
+    assert by_name["Turnover 0.5"]["trades_count"] == 1
+    assert by_name["Turnover 1.0"]["pnl"] == pytest.approx(350.0)
+    assert by_name["Turnover 1.0"]["open_pnl"] == pytest.approx(-30.0)
+    assert by_name["Turnover 1.0"]["trades_count"] == 1
+
+
+def test_build_strategy_breakdown_preserves_legacy_turnover_and_non_turnover() -> None:
+    """Verifies _build_strategy_breakdown preserves Dip Buyer and legacy unversioned Turnover."""
+    from app.routes.views.analytics import (
+        _build_strategies_dashboard,
+        _build_strategy_breakdown,
+        _prepare_closed_trades_dataframe,
+    )
+
+    closed_trades = [
+        {
+            "strategy": Strategies.DipBuyer,
+            "entry_date": "2026-01-02",
+            "exit_date": "2026-01-08",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 500.0,
+        },
+        {
+            "strategy": Strategies.TurnOverTiming,
+            "entry_date": "2026-01-03",
+            "exit_date": "2026-01-09",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 75.0,
+        },
+        {
+            "strategy": Strategies.TurnOverTiming_05,
+            "entry_date": "2026-01-05",
+            "exit_date": "2026-01-10",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 120.0,
+        },
+        {
+            "strategy": Strategies.TurnOverTiming_10,
+            "entry_date": "2026-01-05",
+            "exit_date": "2026-01-12",
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+            "realized_pnl": 350.0,
+        },
+    ]
+    dataframe = _prepare_closed_trades_dataframe(closed_trades)
+    mock_service = MagicMock()
+    mock_service.resolve_strategy.side_effect = lambda trade: str(trade.get("strategy"))
+
+    strategies_data = _build_strategies_dashboard(
+        dataframe, [], mock_service, 100_000.0
+    )
+    breakdown = _build_strategy_breakdown(
+        strategies_data, dataframe, [], mock_service, 100_000.0
+    )
+
+    by_name = {str(item["name"]): item for item in breakdown}
+    assert set(by_name.keys()) == {
+        "Dip Buyer",
+        "Turnover 0.5",
+        "Turnover 1.0",
+        "Turnover",
+    }
+    assert [str(item["name"]) for item in breakdown] == [
+        "Dip Buyer",
+        "Turnover 1.0",
+        "Turnover 0.5",
+        "Turnover",
+    ]
+    assert by_name["Turnover"]["pnl"] == pytest.approx(75.0)
+    assert by_name["Turnover 0.5"]["pnl"] == pytest.approx(120.0)
+    assert by_name["Turnover 1.0"]["pnl"] == pytest.approx(350.0)
+
+
+def test_view_analytics_renders_turnover_05_and_10_in_strategies_section(
+    test_client: FlaskClient,
+) -> None:
+    """Verifies /analytics splits Turnover in Strategies section while keeping EV/M aggregated."""
+    current_year = pd.Timestamp.now().year
+    mock_closed = [
+        {
+            "exit_date": f"{current_year}-01-10",
+            "entry_date": f"{current_year}-01-05",
+            "realized_pnl": 125.0,
+            "strategy": Strategies.TurnOverTiming_05,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "exit_date": f"{current_year}-01-15",
+            "entry_date": f"{current_year}-01-08",
+            "realized_pnl": 410.0,
+            "strategy": Strategies.TurnOverTiming_10,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+
+    with patch(
+        "app.routes.views.analytics._get_trade_view_service"
+    ) as mock_trade_service:
+        mock_service = mock_trade_service.return_value
+        mock_service.get_trades.side_effect = [mock_closed, []]
+        mock_service.resolve_strategy.side_effect = lambda trade: str(
+            trade.get("strategy")
+        )
+
+        response = test_client.get("/analytics")
+
+        assert response.status_code == 200
+        html = response.data.decode("utf-8")
+        strategies_section = html.split(
+            "<!-- Section 3: Strategy Breakdown (Accordion) -->", 1
+        )[1].split("<!-- Section 5: Frequenz-Modell (EV/M) -->", 1)[0]
+        evm_section = html.split("<!-- Section 5: Frequenz-Modell (EV/M) -->", 1)[
+            1
+        ].split("<!-- Section 6:", 1)[0]
+
+        assert "Turnover 0.5" in strategies_section
+        assert "Turnover 1.0" in strategies_section
+        assert "+125,00" in strategies_section
+        assert "+410,00" in strategies_section
+        assert ">Turnover<" not in strategies_section
+
+        assert ">Turnover<" in evm_section
+        assert "Turnover 0.5" not in evm_section
+        assert "Turnover 1.0" not in evm_section

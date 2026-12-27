@@ -11,7 +11,7 @@ from ...const import (
     Strategies,
     get_strategy_groups,
     get_strategy_hex_colors,
-    resolve_strategy_enum,
+    get_strategy_variant_display_name,
 )
 from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
@@ -35,9 +35,9 @@ from ...tools.portfolio_analytics import (
     calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
     calculate_rolling_3m_metrics,
-    calculate_unweighted_monthly_pct,
     calculate_win_loss_rois,
     extract_roi_series,
+    resolve_strategy_series,
 )
 from ...tools.trading_calendar import (
     get_current_us_trading_date,
@@ -55,19 +55,56 @@ from .dependencies import (
 
 logger = logging.getLogger(__name__)
 
-# Re-exports for backwards compatibility with tests
-_calculate_unweighted_monthly_pct = calculate_unweighted_monthly_pct
-_calculate_evm_allocations = calculate_evm_allocations
-_calculate_mean_variance_allocations = calculate_mean_variance_allocations
-_calculate_mean_variance_dashboard_data = calculate_mean_variance_dashboard_data
-_calculate_monthly_trend_data = calculate_monthly_trend_data
-_calculate_monthly_drawdown_max_intramonth = calculate_monthly_drawdown_max_intramonth
-
 DEFAULT_INITIAL_CAPITAL: float = 100_000.0
 
 STRATEGY_GROUPS: dict[str, list[Strategies | str]] = get_strategy_groups()
 
-STRATEGY_COLORS: dict[str, str] = get_strategy_hex_colors()
+
+def _is_turnover_group(filters: Sequence[Strategies | str]) -> bool:
+    """Returns True when a strategy group contains Turnover timing variants."""
+    return (
+        Strategies.TurnOverTiming in filters
+        or Strategies.TurnOverTiming_05 in filters
+        or Strategies.TurnOverTiming_10 in filters
+    )
+
+
+def _find_turnover_group_name(
+    base_groups: dict[str, list[Strategies | str]],
+) -> str | None:
+    """Finds the canonical display name of the combined Turnover group."""
+    for name, filters in base_groups.items():
+        if _is_turnover_group(filters):
+            return name
+    return None
+
+
+def _build_turnover_breakdown_groups(
+    base_groups: dict[str, list[Strategies | str]],
+) -> dict[str, list[Strategies | str]]:
+    """Builds variant-specific Turnover groups for the Strategies breakdown section."""
+    turnover_group_name = _find_turnover_group_name(base_groups) or "Turnover"
+    return {
+        get_strategy_variant_display_name(Strategies.TurnOverTiming_05): [
+            Strategies.TurnOverTiming_05
+        ],
+        get_strategy_variant_display_name(Strategies.TurnOverTiming_10): [
+            Strategies.TurnOverTiming_10
+        ],
+        turnover_group_name: [Strategies.TurnOverTiming],
+    }
+
+
+TURNOVER_GROUP_NAME: str | None = _find_turnover_group_name(STRATEGY_GROUPS)
+TURNOVER_BREAKDOWN_GROUPS: dict[str, list[Strategies | str]] = (
+    _build_turnover_breakdown_groups(STRATEGY_GROUPS)
+)
+
+STRATEGY_COLORS: dict[str, str] = {
+    **get_strategy_hex_colors(),
+    get_strategy_variant_display_name(Strategies.TurnOverTiming_05): "#f59e0b",
+    get_strategy_variant_display_name(Strategies.TurnOverTiming_10): "#d97706",
+}
 
 _filter_non_croc_trades = filter_non_croc_trades
 
@@ -101,6 +138,9 @@ def view_analytics_dashboard() -> str:
     strategies_data = _build_strategies_dashboard(
         dataframe, active_trades, service, initial_capital
     )
+    strategy_breakdown = _build_strategy_breakdown(
+        strategies_data, dataframe, active_trades, service, initial_capital
+    )
     monthly_trend = calculate_monthly_trend_data(dataframe, STRATEGY_GROUPS, today)
     monthly_drawdown = calculate_monthly_drawdown_max_intramonth(
         dataframe, initial_capital, today
@@ -113,13 +153,14 @@ def view_analytics_dashboard() -> str:
     active_vol_sizing = _build_active_vol_sizing_data(
         dataframe, service.market_repository, initial_capital
     )
-    _, weekly_pnl = _build_weekly_trend_data(dataframe, today, lookback_months=3)
+    weekly_pnl = _build_weekly_pnl_data(dataframe, today, lookback_months=3)
 
     return render_template(
         "analytics.html",
         summary=summary,
         rolling_3m=rolling_3m,
         strategies=strategies_data,
+        strategy_breakdown=strategy_breakdown,
         monthly_trend=monthly_trend,
         monthly_drawdown=monthly_drawdown,
         weekly_pnl=weekly_pnl,
@@ -180,6 +221,7 @@ def _render_empty_dashboard(current_month_name: str) -> str:
         summary=empty_summary,
         rolling_3m=empty_rolling_3m,
         strategies=[],
+        strategy_breakdown=[],
         monthly_trend=empty_monthly_trend,
         monthly_drawdown=empty_monthly_drawdown,
         weekly_pnl={},
@@ -257,7 +299,7 @@ def _calculate_summary_metrics(
     )
 
     _, portfolio_row, _ = calculate_monthly_matrix_data(
-        dataframe, current_date.year, STRATEGY_GROUPS
+        dataframe, current_date.year, STRATEGY_GROUPS, include_models=False
     )
     return_ytd_pct = float(portfolio_row.get("gesamt", 0.0))
 
@@ -293,27 +335,22 @@ def _calculate_summary_metrics(
     }
 
 
-def _build_strategies_dashboard(
+def _compute_strategy_items(
     dataframe: pd.DataFrame,
     active_trades: Sequence[TradeData | dict[str, object]],
     service: TradeViewService,
     initial_capital: float,
+    strategy_groups: dict[str, list[Strategies | str]],
 ) -> list[dict[str, object]]:
-    """Builds per-strategy performance metrics and applies portfolio allocation weighting."""
+    """Computes raw per-strategy metric items for the given strategy groups."""
     strategies_data: list[dict[str, object]] = []
     resolved_strategies = (
-        dataframe["strategy"].apply(
-            lambda raw: (
-                resolved.value
-                if (resolved := resolve_strategy_enum(str(raw))) is not None
-                else str(raw).strip().lower()
-            )
-        )
+        resolve_strategy_series(dataframe["strategy"])
         if not dataframe.empty and "strategy" in dataframe.columns
         else pd.Series(dtype=object)
     )
 
-    for name, filters in STRATEGY_GROUPS.items():
+    for name, filters in strategy_groups.items():
         strategy_dataframe = (
             dataframe[resolved_strategies.isin(filters)]
             if not dataframe.empty
@@ -333,9 +370,45 @@ def _build_strategies_dashboard(
         )
         strategies_data.append(item)
 
+    return strategies_data
+
+
+def _build_strategies_dashboard(
+    dataframe: pd.DataFrame,
+    active_trades: Sequence[TradeData | dict[str, object]],
+    service: TradeViewService,
+    initial_capital: float,
+) -> list[dict[str, object]]:
+    """Builds per-strategy performance metrics and applies portfolio allocation weighting."""
+    strategies_data = _compute_strategy_items(
+        dataframe, active_trades, service, initial_capital, STRATEGY_GROUPS
+    )
     strategies_data = apply_depot_and_ev_allocations(strategies_data, initial_capital)
     strategies_data.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
     return strategies_data
+
+
+def _build_strategy_breakdown(
+    strategies_data: Sequence[dict[str, object]],
+    dataframe: pd.DataFrame,
+    active_trades: Sequence[TradeData | dict[str, object]],
+    service: TradeViewService,
+    initial_capital: float,
+) -> list[dict[str, object]]:
+    """Builds the Strategies breakdown by replacing combined Turnover with 0.5/1.0 variants."""
+    non_turnover_items = [
+        item for item in strategies_data if item.get("name") != TURNOVER_GROUP_NAME
+    ]
+    turnover_variant_items = _compute_strategy_items(
+        dataframe,
+        active_trades,
+        service,
+        initial_capital,
+        TURNOVER_BREAKDOWN_GROUPS,
+    )
+    breakdown = [*non_turnover_items, *turnover_variant_items]
+    breakdown.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
+    return breakdown
 
 
 def _compute_strategy_item(
@@ -503,12 +576,12 @@ def _calculate_monthly_mv(
     }
 
 
-def _build_weekly_trend_data(
+def _build_weekly_pnl_data(
     dataframe: pd.DataFrame,
     today: pd.Timestamp,
     lookback_months: int | None = None,
-) -> tuple[dict[str, object], dict[str, object]]:
-    """Builds cumulative and non-cumulative weekly performance series for Plotly charts."""
+) -> dict[str, object]:
+    """Builds non-cumulative weekly realized PnL series for Plotly charts."""
     if lookback_months is not None and lookback_months > 0:
         start_date = (today - pd.DateOffset(months=lookback_months)).normalize()
     else:
@@ -533,23 +606,14 @@ def _build_weekly_trend_data(
         else pd.DataFrame()
     )
     if chart_dataframe.empty:
-        empty_trend: dict[str, object] = {
+        return {
             "dates": dates_formatted,
             "week_labels": week_labels,
             "date_range_label": date_range_label,
             "aggregate": [0.0] * len(date_range),
             "strategies": {name: [0.0] * len(date_range) for name in STRATEGY_GROUPS},
         }
-        return empty_trend, empty_trend.copy()
 
-    aggregate_cumsum = (
-        chart_dataframe.set_index("exit_date_dt")["realized_pnl"]
-        .resample("W-SAT")
-        .sum()
-        .cumsum()
-        .reindex(date_range, method="ffill")
-        .fillna(0.0)
-    )
     aggregate_pnl = (
         chart_dataframe.set_index("exit_date_dt")["realized_pnl"]
         .resample("W-SAT")
@@ -558,28 +622,12 @@ def _build_weekly_trend_data(
         .fillna(0.0)
     )
 
-    weekly_trend: dict[str, object] = {
-        "dates": dates_formatted,
-        "week_labels": week_labels,
-        "date_range_label": date_range_label,
-        "aggregate": aggregate_cumsum.tolist(),
-        "strategies": {},
-    }
-    weekly_pnl: dict[str, object] = {
-        "dates": dates_formatted,
-        "week_labels": week_labels,
-        "date_range_label": date_range_label,
-        "aggregate": aggregate_pnl.tolist(),
-        "strategies": {},
-    }
-
-    trend_strategies: dict[str, list[float]] = {}
+    resolved_strategies = resolve_strategy_series(chart_dataframe["strategy"])
     pnl_strategies: dict[str, list[float]] = {}
 
     for name, filters in STRATEGY_GROUPS.items():
-        strategy_trades = chart_dataframe[chart_dataframe["strategy"].isin(filters)]
+        strategy_trades = chart_dataframe[resolved_strategies.isin(filters)]
         if strategy_trades.empty:
-            trend_strategies[name] = [0.0] * len(date_range)
             pnl_strategies[name] = [0.0] * len(date_range)
             continue
 
@@ -588,20 +636,17 @@ def _build_weekly_trend_data(
             .resample("W-SAT")
             .sum()
         )
-        trend_strategies[name] = (
-            strategy_resampled.cumsum()
-            .reindex(date_range, method="ffill")
-            .fillna(0.0)
-            .tolist()
-        )
         pnl_strategies[name] = (
             strategy_resampled.reindex(date_range, fill_value=0.0).fillna(0.0).tolist()
         )
 
-    weekly_trend["strategies"] = trend_strategies
-    weekly_pnl["strategies"] = pnl_strategies
-
-    return weekly_trend, weekly_pnl
+    return {
+        "dates": dates_formatted,
+        "week_labels": week_labels,
+        "date_range_label": date_range_label,
+        "aggregate": aggregate_pnl.tolist(),
+        "strategies": pnl_strategies,
+    }
 
 
 @views_bp.route("/analytics/monthly-matrix", methods=["GET"])
@@ -647,9 +692,14 @@ def view_analytics_monthly_matrix() -> str:
     )
     benchmark_rows = _fetch_benchmark_rows(service.market_repository, selected_year)
 
+    unlevered_models = [
+        model
+        for model in portfolio_models_rows
+        if str(model.get("key", "")) != "active_vol_20"
+    ]
     best_model = (
-        max(portfolio_models_rows, key=lambda m: float(str(m.get("gesamt", 0.0))))
-        if portfolio_models_rows
+        max(unlevered_models, key=lambda m: float(str(m.get("gesamt", 0.0))))
+        if unlevered_models
         else {
             "key": "standard",
             "name": "Standard (Equal Weight)",

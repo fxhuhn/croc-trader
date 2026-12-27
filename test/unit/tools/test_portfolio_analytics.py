@@ -237,12 +237,14 @@ def test_calculate_monthly_matrix_data(
     assert len(matrix_rows) == 3
     assert portfolio_row["name"] == "Portfolio"
     assert len(portfolio_row["months"]) == 12
-    assert len(model_rows) == 4
+    assert len(model_rows) == 6
     assert [m["key"] for m in model_rows] == [
         "standard",
         "evm",
         "max_sharpe",
         "risk_parity",
+        "active_vol_10",
+        "active_vol_20",
     ]
     for model in model_rows:
         assert "key" in model
@@ -926,3 +928,59 @@ def test_monthly_matrix_compounds_unrounded_monthly_returns() -> None:
 
     assert all(val == 0.0 for val in matrix_rows[0]["months"][:10])
     assert matrix_rows[0]["gesamt"] == pytest.approx(0.4)
+
+
+def test_resolve_strategy_series_normalizes_aliases_and_preserves_unknown() -> None:
+    """Verifies resolve_strategy_series normalizes canonical aliases and falls back safely."""
+    from app.tools.portfolio_analytics import (
+        resolve_strategy_name,
+        resolve_strategy_series,
+    )
+
+    assert resolve_strategy_name("DipBuyer") == "dip_buyer"
+    assert resolve_strategy_name("TurnoverTiming_1.0") == "turnover_timing_1.0"
+    assert resolve_strategy_name(" Custom_Unknown ") == "custom_unknown"
+
+    series = pd.Series(["DipBuyer", "turnover 0.5", "UnknownStrat"])
+    resolved = resolve_strategy_series(series)
+    assert resolved.tolist() == ["dip_buyer", "turnover_timing_0.5", "unknownstrat"]
+
+
+def test_calculate_monthly_matrix_data_include_models_false_matches_portfolio_row() -> (
+    None
+):
+    """Verifies include_models=False skips model rows while preserving matrix and portfolio_row."""
+    rows = [
+        {
+            "strategy": "dip_buyer",
+            "entry_date": "2026-01-05",
+            "exit_date": "2026-01-10",
+            "exit_date_dt": pd.Timestamp("2026-01-10"),
+            "realized_pnl": 50.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "dip_buyer",
+            "entry_date": "2026-02-05",
+            "exit_date": "2026-02-10",
+            "exit_date_dt": pd.Timestamp("2026-02-10"),
+            "realized_pnl": 100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+    trade_df = pd.DataFrame(rows)
+    groups = {"Dip Buyer": ["dip_buyer"]}
+
+    full_matrix, full_portfolio, full_models = calculate_monthly_matrix_data(
+        trade_df, selected_year=2026, strategy_groups=groups, include_models=True
+    )
+    fast_matrix, fast_portfolio, fast_models = calculate_monthly_matrix_data(
+        trade_df, selected_year=2026, strategy_groups=groups, include_models=False
+    )
+
+    assert fast_matrix == full_matrix
+    assert fast_portfolio == full_portfolio
+    assert len(full_models) > 0
+    assert fast_models == []

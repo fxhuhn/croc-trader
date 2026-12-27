@@ -10,6 +10,7 @@ from .analytics.active_vol_sizing import (
     ActiveVolSizingDashboardData,
     ActiveVolStrategyRow,
     ExcludedStrategyRow,
+    calculate_active_vol_group_allocations,
     calculate_active_vol_sizing_dashboard,
 )
 from .analytics.allocations import (
@@ -47,6 +48,8 @@ from .analytics.models import (
     calculate_concurrent_exposure,
     calculate_unweighted_monthly_pct,
     extract_roi_series,
+    resolve_strategy_name,
+    resolve_strategy_series,
 )
 from .analytics.monthly import (
     calculate_benchmark_monthly_returns,
@@ -83,6 +86,7 @@ __all__ = [
     "_collect_trade_events",
     "apply_depot_and_ev_allocations",
     "calculate_active_months",
+    "calculate_active_vol_group_allocations",
     "calculate_active_vol_sizing_dashboard",
     "calculate_allocation_recommendation",
     "calculate_benchmark_monthly_returns",
@@ -99,4 +103,6 @@ __all__ = [
     "calculate_win_loss_rois",
     "extract_calendar_daily_returns",
     "extract_roi_series",
+    "resolve_strategy_name",
+    "resolve_strategy_series",
 ]
