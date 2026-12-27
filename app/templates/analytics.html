@@ -730,17 +730,6 @@
 
 <!-- JavaScript Interactivity -->
 <script>
-    // Accordion Toggle
-    function toggleTradeCard(header) {
-        const details = header.nextElementSibling;
-        const chevron = header.querySelector('.chevron-icon');
-        const isOpen = !details.classList.contains('hidden');
-        details.classList.toggle('hidden', isOpen);
-        if (chevron) {
-            chevron.style.transform = isOpen ? '' : 'rotate(180deg)';
-        }
-    }
-
     function formatCurrency(val, withSign) {
         if (val === null || val === undefined || isNaN(val)) return '0,00 $';
         const num = Number(val);

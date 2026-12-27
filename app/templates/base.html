@@ -22,7 +22,7 @@
     <meta name="theme-color" content="#f8fafc">
 
     <!-- Google Fonts: Inter -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;900&display=swap"
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap"
         rel="stylesheet">
 
     <!-- Tailwind CSS -->
@@ -83,10 +83,8 @@
     <script>
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register("{{ url_for('static', filename='sw.js') }}").then(registration => {
-                    console.log('ServiceWorker registration successful with scope: ', registration.scope);
-                }).catch(err => {
-                    console.log('ServiceWorker registration failed: ', err);
+                navigator.serviceWorker.register("{{ url_for('static', filename='sw.js') }}").catch(err => {
+                    console.warn('ServiceWorker registration failed: ', err);
                 });
             });
         }

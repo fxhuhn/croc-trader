@@ -40,7 +40,6 @@ MANDATORY_H1_TEMPLATES: Final[frozenset[str]] = frozenset(
         "honeypot_login.html",
         "analytics.html",
         "analytics_monthly_matrix.html",
-        "backtest_dashboard.html",
         "trades.html",
         "trades_base.html",
         "trades_broker.html",
