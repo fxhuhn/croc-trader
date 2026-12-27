@@ -205,3 +205,21 @@ def test_mtm_reconstruction_captures_intratrade_drawdown() -> None:
         with_mtm["scenario_18"]["gap_buffer_reg_t_pct"]
         < with_mtm["scenario_15"]["gap_buffer_reg_t_pct"]
     )
+
+
+def test_wounded_bull_sprint_included_with_trades_and_excluded_when_zero() -> None:
+    core_trades = _make_series_of_trades(
+        Strategies.DipBuyer, "AAPL", 16, pnl_steps=[2.0, -1.0]
+    )
+    without_wbs = calculate_active_vol_sizing_dashboard(pd.DataFrame(core_trades))
+    excluded_names = {row["display_name"] for row in without_wbs["excluded"]}
+    assert "Wounded Bull Sprint" in excluded_names
+
+    wbs_trades = core_trades + [
+        _make_trade(Strategies.WoundedBullSprint, "NVDA", "2026-01-05", "2026-01-07")
+    ]
+    with_wbs = calculate_active_vol_sizing_dashboard(pd.DataFrame(wbs_trades))
+    by_key = {row["strategy_key"]: row for row in with_wbs["strategies"]}
+    assert Strategies.WoundedBullSprint.value in by_key
+    assert by_key[Strategies.WoundedBullSprint.value]["max_slots"] == 5
+    assert by_key[Strategies.WoundedBullSprint.value]["is_probation"] is True

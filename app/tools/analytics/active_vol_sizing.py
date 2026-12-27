@@ -27,13 +27,16 @@ STOCK_GAP_SHOCK: float = 0.15
 REG_T_MAINTENANCE_RATIO: float = 0.25
 
 STRATEGY_MAX_SLOTS: dict[Strategies, int] = {
+    Strategies.AnchorRUI: 15,
     Strategies.BounceBandit: 1,
     Strategies.BridgeScout: 1,
     Strategies.DipBuyer: 8,
+    Strategies.IkarusFade: 8,
     Strategies.NDXMomentum: 5,
     Strategies.TGIM: 1,
     Strategies.TurnOverTiming_10: 4,
     Strategies.TwoPercent: 2,
+    Strategies.WoundedBullSprint: 5,
 }
 
 INDEX_CLUSTER_STRATEGIES: frozenset[Strategies] = frozenset(
