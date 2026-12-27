@@ -27,6 +27,93 @@ EXCLUDED_STRATEGIES: tuple[str, ...] = (
     "HoldTarget",
 )
 
+_OPEN_POSITION_LEGS_CTE = """
+    WITH position_legs AS (
+        SELECT
+            o.account_id,
+            o.trade_group_id,
+            o.symbol,
+            o.strategy_name,
+            CASE WHEN o.action = 'BUY' THEN e.qty ELSE -e.qty END AS signed_qty
+        FROM executions e
+        JOIN orders o ON e.order_id = o.order_id
+        LEFT JOIN trades_settlement ts
+            ON o.account_id = ts.account_id
+           AND o.trade_group_id = ts.trade_group_id
+        WHERE ts.trade_group_id IS NULL
+          AND o.strategy_name NOT IN ({in_placeholders})
+          AND NOT EXISTS (
+              SELECT 1
+              FROM orders o_entry
+              WHERE o_entry.account_id = o.account_id
+                AND o_entry.trade_group_id = o.trade_group_id
+                AND o_entry.bracket_role = 'ENTRY'
+                AND o_entry.status = 'Cancelled'
+          )
+
+        UNION ALL
+
+        SELECT
+            o.account_id,
+            o.trade_group_id,
+            o.symbol,
+            o.strategy_name,
+            CASE WHEN o.action = 'BUY' THEN o.quantity ELSE -o.quantity END AS signed_qty
+        FROM orders o
+        LEFT JOIN trades_settlement ts
+            ON o.account_id = ts.account_id
+           AND o.trade_group_id = ts.trade_group_id
+        WHERE ts.trade_group_id IS NULL
+          AND (o.strategy_name IS NULL OR o.strategy_name NOT IN ({in_placeholders}))
+          AND o.bracket_role = 'EXIT'
+          AND o.status = 'Filled'
+          AND o.target_price IS NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM executions e
+              WHERE e.order_id = o.order_id
+          )
+          AND EXISTS (
+              SELECT 1
+              FROM executions e_group
+              JOIN orders o_group ON e_group.order_id = o_group.order_id
+              WHERE o_group.account_id = o.account_id
+                AND o_group.trade_group_id = o.trade_group_id
+                AND o_group.strategy_name NOT IN ({in_placeholders})
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM orders o_entry
+              WHERE o_entry.account_id = o.account_id
+                AND o_entry.trade_group_id = o.trade_group_id
+                AND o_entry.bracket_role = 'ENTRY'
+                AND o_entry.status = 'Cancelled'
+          )
+    ),
+    open_groups AS (
+        SELECT
+            account_id,
+            trade_group_id,
+            MAX(symbol) AS symbol,
+            MAX(strategy_name) AS strategy_name,
+            SUM(signed_qty) AS net_quantity
+        FROM position_legs
+        GROUP BY account_id, trade_group_id
+        HAVING ABS(SUM(signed_qty)) >= 1e-6
+    )
+"""
+
+
+def _build_open_positions_sql(final_select_sql: str) -> tuple[str, tuple[str, ...]]:
+    """Combines the open-position CTE with a final SELECT projection."""
+    query = build_in_clause_sql(
+        _OPEN_POSITION_LEGS_CTE + final_select_sql,
+        len(EXCLUDED_STRATEGIES),
+        len(EXCLUDED_STRATEGIES),
+        len(EXCLUDED_STRATEGIES),
+    )
+    return query, (*EXCLUDED_STRATEGIES, *EXCLUDED_STRATEGIES, *EXCLUDED_STRATEGIES)
+
 
 class OrderRecord(TypedDict):
     """Structured dictionary representation of an order row."""
@@ -371,27 +458,27 @@ class BrokerRepository(BaseRepository):
         return [_normalize_settlement_row(row) for row in rows]
 
     def get_net_positions_by_symbol(self) -> dict[str, float]:
-        """Calculates current net execution quantities grouped by symbol.
+        """Calculates current net open execution quantities grouped by symbol.
 
-        Aggregates quantity from executions table where action is BUY (positive)
-        or SELL (negative). Ignores manual strategies 'SplitTarget' and 'HoldTarget'.
+        Aggregates unsettled, non-cancelled trade groups (including pending
+        Flex-sync exits) per ``(account_id, trade_group_id)`` first, then sums
+        open group quantities per symbol. Ignores manual strategies
+        ``SplitTarget`` and ``HoldTarget``.
 
         Returns:
-            dict[str, float]: Mapping of symbol to net executed position quantity.
+            dict[str, float]: Mapping of symbol to net open position quantity.
         """
-        query_string = build_in_clause_sql(
+        query_string, params = _build_open_positions_sql(
             """
             SELECT
-                o.symbol,
-                SUM(CASE WHEN o.action = 'BUY' THEN e.qty ELSE -e.qty END) AS net_quantity
-            FROM executions e
-            JOIN orders o ON e.order_id = o.order_id
-            WHERE o.strategy_name NOT IN ({in_placeholders})
-            GROUP BY o.symbol
-            """,
-            len(EXCLUDED_STRATEGIES),
+                symbol,
+                SUM(net_quantity) AS net_quantity
+            FROM open_groups
+            GROUP BY symbol
+            HAVING ABS(SUM(net_quantity)) >= 1e-6
+            """
         )
-        rows = self.fetch_all(query_string, EXCLUDED_STRATEGIES)
+        rows = self.fetch_all(query_string, params)
         return {
             str(row["symbol"]): float(row["net_quantity"])
             for row in rows
@@ -413,29 +500,28 @@ class BrokerRepository(BaseRepository):
         return [_normalize_order_row(row) for row in rows]
 
     def get_active_positions(self) -> list[ActivePositionRecord]:
-        """Retrieves active positions directly from trading.db executions.
+        """Retrieves active open positions from trading.db per trade group.
+
+        Excludes settled trade groups (``trades_settlement``), orphaned exits
+        whose ``ENTRY`` order was cancelled, and accounts for pending Flex-sync
+        exits (``EXIT``, ``Filled``, ``target_price IS NULL`` without executions).
 
         Returns:
             list[ActivePositionRecord]: Active positions list.
         """
-        active_groups_query = build_in_clause_sql(
+        active_groups_query, params = _build_open_positions_sql(
             """
             SELECT
-                o.trade_group_id,
-                o.symbol,
-                o.strategy_name,
-                SUM(CASE WHEN o.action = 'BUY' THEN e.qty ELSE -e.qty END) AS net_quantity
-            FROM executions e
-            JOIN orders o ON e.order_id = o.order_id
-            WHERE o.strategy_name NOT IN ({in_placeholders})
-            GROUP BY o.trade_group_id
-            HAVING ABS(net_quantity) > 0.0
-            """,
-            len(EXCLUDED_STRATEGIES),
+                account_id,
+                trade_group_id,
+                symbol,
+                strategy_name,
+                net_quantity
+            FROM open_groups
+            """
         )
         active_group_rows = [
-            dict(row)
-            for row in self.fetch_all(active_groups_query, EXCLUDED_STRATEGIES)
+            dict(row) for row in self.fetch_all(active_groups_query, params)
         ]
         active_positions: list[ActivePositionRecord] = []
 

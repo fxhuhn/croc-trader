@@ -355,3 +355,179 @@ def test_broker_repository_degrades_gracefully_when_tables_missing(
 
     assert repo.get_all_orders() == []
     assert repo.get_account_metrics() is None
+
+
+def test_get_active_positions_excludes_settled_groups_with_duplicate_sell_executions(
+    broker_session: DatabaseSession,
+) -> None:
+    """Settled groups in trades_settlement must never appear as ghost short positions."""
+    repo = BrokerRepository(broker_session)
+
+    with broker_session.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO orders (
+                order_id, trade_group_id, account_id, bracket_role, symbol,
+                action, quantity, order_type, target_price, strategy_name, status
+            ) VALUES
+                (19501, '1950_TwoPercent_SXRV.DE', 'U12345', 'ENTRY', 'SXRV.DE', 'BUY', 5, 'LMT', 500.0, 'TwoPercent', 'Filled'),
+                (19502, '1950_TwoPercent_SXRV.DE', 'U12345', 'EXIT',  'SXRV.DE', 'SELL', 5, 'MKT', NULL, 'TwoPercent', 'Filled'),
+                (7681,  '768_TurnoverTiming_0.5_TSLA', 'U12345', 'ENTRY', 'TSLA', 'BUY', 1, 'LMT', 300.0, 'TurnoverTiming_0.5', 'Filled'),
+                (7682,  '768_TurnoverTiming_0.5_TSLA', 'U12345', 'EXIT',  'TSLA', 'SELL', 1, 'MKT', NULL, 'TurnoverTiming_0.5', 'Filled')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO executions (exec_id, order_id, price, qty, commission, executed_at)
+            VALUES
+                ('ex-sxrv-buy',   19501, 500.0, 5, 1.0, '2026-11-01T09:00:00Z'),
+                ('ex-sxrv-sell1', 19502, 510.0, 5, 1.0, '2026-11-02T09:00:00Z'),
+                ('ex-sxrv-sell2', 19502, 510.0, 5, 1.0, '2026-11-02T09:00:01Z'),
+                ('ex-tsla-buy',   7681,  300.0, 1, 1.0, '2026-11-03T14:30:00Z'),
+                ('ex-tsla-sell1', 7682,  305.0, 1, 1.0, '2026-11-04T14:30:00Z'),
+                ('ex-tsla-sell2', 7682,  305.0, 1, 1.0, '2026-11-04T14:30:01Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO trades_settlement (
+                account_id, trade_group_id, avg_entry_price, avg_exit_price,
+                price_diff_slippage, total_commissions, net_pnl, settled_at
+            ) VALUES
+                ('U12345', '1950_TwoPercent_SXRV.DE', 500.0, 510.0, 0.0, 2.0, 48.0, '2026-11-02T22:00:00Z'),
+                ('U12345', '768_TurnoverTiming_0.5_TSLA', 300.0, 305.0, 0.0, 2.0, 3.0, '2026-11-04T22:00:00Z')
+            """
+        )
+
+    assert repo.get_active_positions() == []
+    assert repo.get_net_positions_by_symbol() == {}
+
+
+def test_get_active_positions_excludes_orphaned_exit_when_entry_cancelled(
+    broker_session: DatabaseSession,
+) -> None:
+    """Orphaned EXIT executions whose ENTRY order was Cancelled must be excluded."""
+    repo = BrokerRepository(broker_session)
+
+    with broker_session.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO orders (
+                order_id, trade_group_id, account_id, bracket_role, symbol,
+                action, quantity, order_type, target_price, strategy_name, status
+            ) VALUES
+                (1505, '1505_BounceBandit_QQQ', 'U12345', 'ENTRY', 'MNQZ6', 'BUY', 1, 'LMT', 20000.0, 'BounceBandit', 'Cancelled'),
+                (-6,   '1505_BounceBandit_QQQ', 'U12345', 'EXIT',  'MNQZ6', 'SELL', 1, 'MKT', NULL, 'BounceBandit', 'Filled')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO executions (exec_id, order_id, price, qty, commission, executed_at)
+            VALUES ('ex-orphan-exit', -6, 20100.0, 1, 0.5, '2026-11-05T15:00:00Z')
+            """
+        )
+
+    assert repo.get_active_positions() == []
+    assert repo.get_net_positions_by_symbol() == {}
+
+
+def test_get_active_positions_keeps_open_long_and_short_per_trade_group(
+    broker_session: DatabaseSession,
+) -> None:
+    """Unsettled open long and genuine short groups must remain visible without cross-group mixing."""
+    repo = BrokerRepository(broker_session)
+
+    with broker_session.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO orders (
+                order_id, trade_group_id, account_id, bracket_role, symbol,
+                action, quantity, order_type, target_price, strategy_name, status
+            ) VALUES
+                -- Regular open LONG
+                (1001, '1001_NDXMomentum_AMD', 'U12345', 'ENTRY', 'AMD', 'BUY', 25, 'LMT', 140.0, 'NDXMomentum', 'Filled'),
+                -- Genuine open SHORT
+                (1002, '1002_IkarusFade_FISV', 'U12345', 'ENTRY', 'FISV', 'SELL', 10, 'LMT', 210.0, 'IkarusFade', 'Filled'),
+                -- Settled older group on same symbol AMD (must not leak into open AMD group)
+                (900,  '900_DipBuyer_AMD',     'U12345', 'ENTRY', 'AMD', 'BUY', 10, 'LMT', 100.0, 'DipBuyer', 'Filled'),
+                (901,  '900_DipBuyer_AMD',     'U12345', 'EXIT',  'AMD', 'SELL', 10, 'MKT', NULL, 'DipBuyer', 'Filled')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO executions (exec_id, order_id, price, qty, commission, executed_at)
+            VALUES
+                ('ex-amd-open',    1001, 140.0, 25, 1.0, '2026-12-10T14:30:00Z'),
+                ('ex-fisv-short',  1002, 210.0, 10, 1.0, '2026-12-11T14:35:00Z'),
+                ('ex-amd-old-buy', 900,  100.0, 10, 1.0, '2026-10-01T14:30:00Z'),
+                ('ex-amd-old-s1',  901,  110.0, 10, 1.0, '2026-10-02T14:30:00Z'),
+                ('ex-amd-old-s2',  901,  110.0, 10, 1.0, '2026-10-02T14:30:01Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO trades_settlement (
+                account_id, trade_group_id, avg_entry_price, avg_exit_price,
+                price_diff_slippage, total_commissions, net_pnl, settled_at
+            ) VALUES
+                ('U12345', '900_DipBuyer_AMD', 100.0, 110.0, 0.0, 2.0, 98.0, '2026-10-02T22:00:00Z')
+            """
+        )
+
+    positions = {pos["trade_group_id"]: pos for pos in repo.get_active_positions()}
+    assert set(positions.keys()) == {"1001_NDXMomentum_AMD", "1002_IkarusFade_FISV"}
+
+    long_pos = positions["1001_NDXMomentum_AMD"]
+    assert long_pos["symbol"] == "AMD"
+    assert long_pos["strategy"] == "NDXMomentum"
+    assert long_pos["side"] == "LONG"
+    assert long_pos["current_size"] == 25.0
+    assert long_pos["entry_price"] == Decimal("140.0")
+    assert long_pos["entry_date"] == "2026-12-10"
+
+    short_pos = positions["1002_IkarusFade_FISV"]
+    assert short_pos["symbol"] == "FISV"
+    assert short_pos["strategy"] == "IkarusFade"
+    assert short_pos["side"] == "SHORT"
+    assert short_pos["current_size"] == -10.0
+    assert short_pos["entry_price"] == Decimal("210.0")
+    assert short_pos["entry_date"] == "2026-12-11"
+
+    assert repo.get_net_positions_by_symbol() == {"AMD": 25.0, "FISV": -10.0}
+
+
+def test_get_active_positions_accounts_for_pending_flex_exits(
+    broker_session: DatabaseSession,
+) -> None:
+    """Filled EXIT orders with target_price IS NULL and no execution row yet close open qty."""
+    repo = BrokerRepository(broker_session)
+
+    with broker_session.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO orders (
+                order_id, trade_group_id, account_id, bracket_role, symbol,
+                action, quantity, order_type, target_price, strategy_name, status
+            ) VALUES
+                -- Fully closed via pending Flex exit (no execution row on EXIT yet)
+                (2001, '2001_DipBuyer_INTC', 'U12345', 'ENTRY', 'INTC', 'BUY', 15, 'LMT', 25.0, 'DipBuyer', 'Filled'),
+                (2002, '2001_DipBuyer_INTC', 'U12345', 'EXIT',  'INTC', 'SELL', 15, 'MKT', NULL, 'DipBuyer', 'Filled'),
+                -- Partially closed via pending Flex exit
+                (2003, '2003_NDXMomentum_MU', 'U12345', 'ENTRY', 'MU', 'BUY', 20, 'LMT', 100.0, 'NDXMomentum', 'Filled'),
+                (2004, '2003_NDXMomentum_MU', 'U12345', 'EXIT',  'MU', 'SELL', 5, 'MKT', NULL, 'NDXMomentum', 'Filled')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO executions (exec_id, order_id, price, qty, commission, executed_at)
+            VALUES
+                ('ex-intc-buy', 2001, 25.0, 15, 1.0, '2026-12-12T14:30:00Z'),
+                ('ex-mu-buy',   2003, 100.0, 20, 1.0, '2026-12-12T14:30:00Z')
+            """
+        )
+
+    positions = repo.get_active_positions()
+    assert len(positions) == 1
+    assert positions[0]["trade_group_id"] == "2003_NDXMomentum_MU"
+    assert positions[0]["current_size"] == 15.0
+    assert repo.get_net_positions_by_symbol() == {"MU": 15.0}

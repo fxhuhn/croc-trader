@@ -1251,6 +1251,22 @@ def test_view_broker_dashboard_renders_dom_elements_and_headers(
         assert (
             b"Exit &amp; Target" in response.data or b"Exit & Target" in response.data
         )
+        # Dynamic strategy filter buttons from STRATEGY_REGISTRY (beyond original 4)
+        for expected_filter_id in (
+            b'id="btn-strat-all"',
+            b'id="btn-strat-DipBuyer"',
+            b'id="btn-strat-TurnoverTiming"',
+            b'id="btn-strat-TwoPercent"',
+            b'id="btn-strat-NDXMomentum"',
+            b'id="btn-strat-TGIM"',
+            b'id="btn-strat-BridgeScout"',
+            b'id="btn-strat-BounceBandit"',
+            b'id="btn-strat-WoundedBullSprint"',
+            b'id="btn-strat-IkarusFade"',
+            b'id="btn-strat-AnchorRUI"',
+        ):
+            assert expected_filter_id in response.data
+        assert b'id="btn-strat-FreeCash"' not in response.data
 
 
 def test_view_trades_dip_buyer_history_omits_signal_label(

@@ -62,6 +62,17 @@ def _create_trading_db(db_path: Path) -> None:
                 currency TEXT,
                 executed_at TEXT
             );
+            CREATE TABLE trades_settlement (
+                account_id TEXT NOT NULL,
+                trade_group_id TEXT NOT NULL,
+                avg_entry_price REAL NOT NULL,
+                avg_exit_price REAL NOT NULL,
+                price_diff_slippage REAL NOT NULL,
+                total_commissions REAL NOT NULL,
+                net_pnl REAL NOT NULL,
+                settled_at TEXT NOT NULL,
+                PRIMARY KEY (account_id, trade_group_id)
+            );
             """
         )
         # Open short position: SELL 50 @ 100.00 on 2026-06-01, partial BUY cover 10 @ 95.00 on 2026-06-02

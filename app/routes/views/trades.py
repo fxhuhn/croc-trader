@@ -10,6 +10,7 @@ from ...const import (
     STRATEGY_REGISTRY,
     ExitReason,
     Strategies,
+    get_strategy_display_label_map,
 )
 from ...services.trade_manager.portfolio_view import update_statistics
 from ...services.trade_manager.view_service import TradeViewData, TradeViewService
@@ -552,10 +553,16 @@ def view_broker_dashboard() -> str:
     discrepancies = service.get_reconciliation_discrepancies()
     active_trades = service.get_broker_active_trades()
     capital_summary = service.get_broker_capital_allocation(active_trades)
+    strategy_filters = [
+        {"key": key, "label": label}
+        for key, label in get_strategy_display_label_map().items()
+        if key != "FreeCash"
+    ]
 
     return render_template(
         "trades_broker.html",
         metrics=metrics_map,
+        strategy_filters=strategy_filters,
         active_orders=all_active_orders,
         error_orders=error_orders,
         settlements=settlements,

@@ -46,22 +46,12 @@
                     class="bg-white shadow-sm text-slate-900 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start">
                     All
                 </button>
-                <button onclick="filterStrategy('DipBuyer')" id="btn-strat-DipBuyer"
+                {% for strat in strategy_filters %}
+                <button onclick="filterStrategy('{{ strat.key }}')" id="btn-strat-{{ strat.key }}"
                     class="text-slate-500 hover:text-slate-700 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start">
-                    Dip Buyer
+                    {{ strat.label }}
                 </button>
-                <button onclick="filterStrategy('TurnoverTiming')" id="btn-strat-TurnoverTiming"
-                    class="text-slate-500 hover:text-slate-700 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start">
-                    Turnover
-                </button>
-                <button onclick="filterStrategy('TwoPercent')" id="btn-strat-TwoPercent"
-                    class="text-slate-500 hover:text-slate-700 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start">
-                    Two Percent
-                </button>
-                <button onclick="filterStrategy('NDXMomentum')" id="btn-strat-NDXMomentum"
-                    class="text-slate-500 hover:text-slate-700 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start">
-                    NDX Momentum
-                </button>
+                {% endfor %}
             </div>
         </div>
 
@@ -1099,46 +1089,16 @@
 <script>
     // Real Data Metrics per Strategy from Backend View Service
     const strategyMetrics = {
-        all: {
-            pnl: {{ metrics.all.pnl }},
-            pnlText: "{{ metrics.all.pnlText }}",
-            winrate: "{{ metrics.all.winrate }}",
-            slippage: "{{ metrics.all.slippage }}",
-            fees: "{{ metrics.all.fees | de_number(2) }}",
-            totalCount: {{ metrics.all.total_count }}
-        },
-        DipBuyer: {
-            pnl: {{ metrics.DipBuyer.pnl }},
-            pnlText: "{{ metrics.DipBuyer.pnlText }}",
-            winrate: "{{ metrics.DipBuyer.winrate }}",
-            slippage: "{{ metrics.DipBuyer.slippage }}",
-            fees: "{{ metrics.DipBuyer.fees | de_number(2) }}",
-            totalCount: {{ metrics.DipBuyer.total_count }}
-        },
-        TurnoverTiming: {
-            pnl: {{ metrics.TurnoverTiming.pnl }},
-            pnlText: "{{ metrics.TurnoverTiming.pnlText }}",
-            winrate: "{{ metrics.TurnoverTiming.winrate }}",
-            slippage: "{{ metrics.TurnoverTiming.slippage }}",
-            fees: "{{ metrics.TurnoverTiming.fees | de_number(2) }}",
-            totalCount: {{ metrics.TurnoverTiming.total_count }}
-        },
-        TwoPercent: {
-            pnl: {{ metrics.TwoPercent.pnl }},
-            pnlText: "{{ metrics.TwoPercent.pnlText }}",
-            winrate: "{{ metrics.TwoPercent.winrate }}",
-            slippage: "{{ metrics.TwoPercent.slippage }}",
-            fees: "{{ metrics.TwoPercent.fees | de_number(2) }}",
-            totalCount: {{ metrics.TwoPercent.total_count }}
-        },
-        NDXMomentum: {
-            pnl: {{ metrics.NDXMomentum.pnl }},
-            pnlText: "{{ metrics.NDXMomentum.pnlText }}",
-            winrate: "{{ metrics.NDXMomentum.winrate }}",
-            slippage: "{{ metrics.NDXMomentum.slippage }}",
-            fees: "{{ metrics.NDXMomentum.fees | de_number(2) }}",
-            totalCount: {{ metrics.NDXMomentum.total_count }}
-        }
+        {% for strat_key, strat_metric in metrics.items() %}
+        {{ strat_key | tojson }}: {
+            pnl: {{ strat_metric.pnl | tojson }},
+            pnlText: {{ strat_metric.pnlText | tojson }},
+            winrate: {{ strat_metric.winrate | tojson }},
+            slippage: {{ strat_metric.slippage | tojson }},
+            fees: {{ (strat_metric.fees | de_number(2)) | tojson }},
+            totalCount: {{ strat_metric.total_count | tojson }}
+        }{% if not loop.last %},{% endif %}
+        {% endfor %}
     };
 
     // Switch Tabs Script
@@ -1164,10 +1124,9 @@
 
         setTimeout(() => {
             // Update filter pills style
-            const strategies = ['all', 'DipBuyer', 'TurnoverTiming', 'TwoPercent', 'NDXMomentum'];
-            strategies.forEach(s => {
-                const btn = document.getElementById(`btn-strat-${s}`);
-                if (s === stratName) {
+            const filterButtons = document.querySelectorAll('[id^="btn-strat-"]');
+            filterButtons.forEach(btn => {
+                if (btn.id === `btn-strat-${stratName}`) {
                     btn.className = 'bg-white shadow-sm text-slate-900 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start';
                 } else {
                     btn.className = 'text-slate-500 hover:text-slate-900 px-3 py-1 rounded-md text-xs font-bold transition-all whitespace-nowrap snap-start';
@@ -1175,7 +1134,14 @@
             });
 
             // Update KPI cards with real metrics
-            const metrics = strategyMetrics[stratName];
+            const metrics = strategyMetrics[stratName] || {
+                pnl: 0,
+                pnlText: '0',
+                winrate: '0.0%',
+                slippage: '0.00',
+                fees: '0,00',
+                totalCount: 0,
+            };
 
             // Render Net PnL value
             const pnlEl = document.getElementById('kpi-pnl');
