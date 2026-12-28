@@ -1,6 +1,8 @@
 """Control and execution tools for triggering Croc-Trader workflows via MCP."""
 
 import logging
+from pathlib import Path
+from threading import Thread
 from typing import Any, cast
 
 from flask import current_app
@@ -8,10 +10,17 @@ from mcp.server import MCPServer
 
 from ...const import resolve_strategy_enum
 from ...database.session import DatabaseSession
+from ...routes.api import _market_sync_lock
 from ...services.backfill_engine import run_strategy_backfill
-from ...tasks import run_daily_eod_pipeline, run_symbol_universe_update
+from ...tasks import (
+    run_daily_eod_pipeline,
+    run_market_data_update,
+    run_symbol_universe_update,
+)
 
 logger = logging.getLogger(__name__)
+
+_VALID_SYNC_PROVIDERS: frozenset[str] = frozenset({"auto", "yahoo", "tradingview"})
 
 
 _resolve_strategy_enum = resolve_strategy_enum
@@ -181,6 +190,68 @@ def trigger_symbol_universe_refresh(
         return {"status": "error", "message": str(error)}
 
 
+def trigger_market_sync(
+    full_reload: bool = False,
+    provider_mode: str = "auto",
+) -> dict[str, Any]:
+    """Starts an asynchronous market-data sync (incremental or full provider resync).
+
+    Args:
+        full_reload: When True, reloads full history from 2021-01-01 across all tracked symbols.
+        provider_mode: Data provider mode ('auto', 'yahoo', or 'tradingview').
+    """
+    normalized_provider = provider_mode.strip().lower()
+    if normalized_provider not in _VALID_SYNC_PROVIDERS:
+        return {
+            "status": "error",
+            "message": (
+                f"Invalid provider_mode '{provider_mode}'; "
+                "expected one of: auto, yahoo, tradingview"
+            ),
+        }
+
+    if not _market_sync_lock.acquire(blocking=False):
+        return {
+            "status": "conflict",
+            "message": "Market sync is already running.",
+        }
+
+    try:
+        configuration = current_app.config.get("APP_CONFIG")
+        if not configuration:
+            _market_sync_lock.release()
+            return {"status": "error", "message": "Configuration missing"}
+
+        stocks_db_path = Path(str(configuration.get_db_path("stocks")))
+        telegram_bot = current_app.extensions.get("telegram")
+        app_instance = cast(Any, current_app)._get_current_object()
+
+        def _execute_sync() -> None:
+            try:
+                with app_instance.app_context():
+                    run_market_data_update(
+                        stocks_db_path,
+                        telegram_bot=telegram_bot,
+                        full_reload=full_reload,
+                        provider_mode=normalized_provider,
+                    )
+            finally:
+                _market_sync_lock.release()
+
+        Thread(target=_execute_sync, daemon=True).start()
+        return {
+            "status": "accepted",
+            "message": "Market sync started",
+            "full_reload": full_reload,
+            "provider_mode": normalized_provider,
+        }
+    except Exception as error:
+        if _market_sync_lock.locked():
+            _market_sync_lock.release()
+        logger.exception("Error triggering market sync via MCP: %s", error)
+        return {"status": "error", "message": str(error)}
+
+
 def register(server: MCPServer) -> None:
     """Registers execution and workflow trigger tools on the MCP server."""
     server.tool(
@@ -230,3 +301,11 @@ def register(server: MCPServer) -> None:
             "from Wikipedia. Detects constituent additions and removals, updates local cache, and alerts via Telegram."
         ),
     )(trigger_symbol_universe_refresh)
+
+    server.tool(
+        name="trigger_market_sync",
+        description=(
+            "Starts a background market-data synchronization (incremental or full history reload) "
+            "using the selected provider mode ('auto', 'yahoo', or 'tradingview')."
+        ),
+    )(trigger_market_sync)

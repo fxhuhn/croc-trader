@@ -227,3 +227,60 @@ def test_market_quality_check_and_repair_corrupt_candles() -> None:
     # Verify Telegram notification dispatched
     telegram_mock.send_message.assert_called_once()
     assert "Kerzen-Integritätsreparatur" in telegram_mock.send_message.call_args[0][0]
+
+
+def test_updater_process_batch_yahoo_full_reload_persists_valid_bars_and_does_not_ignore() -> (
+    None
+):
+    """Yahoo-only full reload must keep valid bars and not blacklist on wick warnings."""
+    session_mock = MagicMock()
+    updater = MarketDataUpdater(session_mock)
+
+    raw_df = pd.DataFrame(
+        {
+            ("Close", "GME"): [86.88, 25.00],
+            ("Open", "GME"): [88.71, 24.80],
+            ("High", "GME"): [95.00, 25.40],
+            ("Low", "GME"): [62.25, 24.50],
+            ("Volume", "GME"): [50_000_000, 10_000_000],
+        },
+        index=pd.to_datetime(["2021-01-27", "2026-09-22"]),
+    )
+    extract_df = pd.DataFrame(
+        [
+            {
+                "date": "2021-01-27",
+                "open": 88.71,
+                "high": 95.00,
+                "low": 62.25,
+                "close": 86.88,
+                "volume": 50_000_000,
+            },
+            {
+                "date": "2026-09-22",
+                "open": 24.80,
+                "high": 25.40,
+                "low": 24.50,
+                "close": 25.00,
+                "volume": 10_000_000,
+            },
+        ]
+    ).set_index("date")
+
+    with (
+        patch.object(updater.provider, "fetch_batch_raw", return_value=(raw_df, [])),
+        patch.object(updater.provider, "extract_symbol_data", return_value=extract_df),
+        patch.object(updater.repo, "save_bulk_prices") as mock_save,
+        patch.object(updater.repo, "ignore_symbol") as mock_ignore,
+    ):
+        saved_count = updater._process_batch(
+            batch=["GME"],
+            start_date="2021-01-01",
+            full_reload=True,
+            provider_mode="yahoo",
+        )
+
+    assert saved_count == 2
+    mock_save.assert_called_once()
+    assert len(mock_save.call_args[0][0]) == 2
+    mock_ignore.assert_not_called()

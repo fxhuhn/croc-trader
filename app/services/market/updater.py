@@ -273,6 +273,32 @@ class MarketDataUpdater:
             return 0
         return 0
 
+    def _should_skip_symbol_after_extraction(
+        self,
+        symbol: str,
+        symbol_prices: list[MarketPrice],
+        has_integrity_error: bool,
+        provider_mode: str,
+    ) -> bool:
+        """Decides whether extracted Yahoo bars must be skipped and queued as failure."""
+        if not symbol_prices:
+            return True
+        if not has_integrity_error:
+            return False
+        if provider_mode == "auto":
+            logger.info(
+                "Queuing %s for TradingView fallback due to candle integrity violation.",
+                symbol,
+            )
+            return True
+        logger.warning(
+            "Persisting %d valid Yahoo bars for %s despite integrity/wick warning (provider=%s).",
+            len(symbol_prices),
+            symbol,
+            provider_mode,
+        )
+        return False
+
     def _process_batch(
         self,
         batch: list[str],
@@ -324,12 +350,9 @@ class MarketDataUpdater:
                     max_completed_date=target_trading_day,
                 )
             )
-            if not symbol_prices or has_integrity_error:
-                if has_integrity_error and provider_mode == "auto":
-                    logger.info(
-                        "Queuing %s for TradingView fallback due to candle integrity violation.",
-                        symbol,
-                    )
+            if self._should_skip_symbol_after_extraction(
+                symbol, symbol_prices, has_integrity_error, provider_mode
+            ):
                 failures.append(symbol)
                 continue
 

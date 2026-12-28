@@ -7,6 +7,7 @@ from flask import Flask
 
 from app.mcp.tools.actions import (
     trigger_eod_pipeline,
+    trigger_market_sync,
     trigger_order_generation,
     trigger_screener,
     trigger_single_symbol_debug,
@@ -117,3 +118,51 @@ def test_trigger_symbol_universe_refresh(
         assert res["changed"] is True
         assert res["diffs"]["sp_500"]["added"] == ["TWLO"]
         mock_update.assert_called_once_with(actions_app, force=True)
+
+
+@patch("app.mcp.tools.actions.run_market_data_update")
+@patch("app.mcp.tools.actions.Thread")
+def test_trigger_market_sync_accepted_and_validation(
+    mock_thread_cls: MagicMock,
+    mock_run_update: MagicMock,
+    actions_app: Flask,
+) -> None:
+    """Verifies trigger_market_sync validates provider, uses lock, and starts sync thread."""
+    from pathlib import Path
+
+    from app.routes.api import _market_sync_lock
+
+    def _run_immediately(target: object, daemon: bool = True) -> MagicMock:
+        assert callable(target)
+        assert daemon is True
+        mock_thread = MagicMock()
+        mock_thread.start.side_effect = target
+        return mock_thread
+
+    mock_thread_cls.side_effect = _run_immediately
+
+    with actions_app.app_context():
+        invalid = trigger_market_sync(provider_mode="invalid")
+        assert invalid["status"] == "error"
+
+        accepted = trigger_market_sync(full_reload=True, provider_mode="yahoo")
+        assert accepted == {
+            "status": "accepted",
+            "message": "Market sync started",
+            "full_reload": True,
+            "provider_mode": "yahoo",
+        }
+        mock_run_update.assert_called_once_with(
+            Path("/mock/path/stocks.db"),
+            telegram_bot=None,
+            full_reload=True,
+            provider_mode="yahoo",
+        )
+        assert not _market_sync_lock.locked()
+
+        assert _market_sync_lock.acquire(blocking=False)
+        try:
+            conflict = trigger_market_sync(full_reload=True, provider_mode="yahoo")
+            assert conflict["status"] == "conflict"
+        finally:
+            _market_sync_lock.release()
