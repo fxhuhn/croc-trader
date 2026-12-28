@@ -1,3 +1,4 @@
+import datetime
 import logging
 import sqlite3
 from dataclasses import dataclass
@@ -5,7 +6,7 @@ from typing import Literal, TypedDict, override
 
 import pandas as pd
 
-from ....const import Strategies
+from ....const import Strategies, TradeStatus
 from ....database.repositories.market_data_provider import MarketDataProvider
 from ....database.repositories.trade import TradeRepository
 from ....services.telegram import TelegramBot
@@ -139,6 +140,128 @@ def _build_trade_context(
     }
 
 
+def build_ndx_regime_summary(
+    regime_indicators: dict[str, float | bool],
+) -> dict[str, object]:
+    """Builds a normalized JSON-serializable regime summary with explicit labels.
+
+    Args:
+        regime_indicators: Raw regime metrics produced by ``calculate_analysis``.
+
+    Returns:
+        Dictionary preserving raw indicator values alongside explicit
+        ``qqq_regime``, ``breadth_regime``, and ``combined_regime`` labels.
+    """
+    qqq_value = float(regime_indicators.get("qqq", 0.0))
+    qqq_sma_value = float(regime_indicators.get("qqq_sma", 0.0))
+    breadth_fast = float(regime_indicators.get("breadth_fast", 0.0))
+    breadth_slow = float(regime_indicators.get("breadth_slow", 0.0))
+    is_bull_regime = bool(regime_indicators.get("bull", False))
+
+    return {
+        "bull": is_bull_regime,
+        "qqq": qqq_value,
+        "qqq_sma": qqq_sma_value,
+        "qqq_regime": "BULL" if qqq_value > qqq_sma_value else "BEAR",
+        "breadth_fast": breadth_fast,
+        "breadth_slow": breadth_slow,
+        "breadth_regime": "BULL" if breadth_fast > breadth_slow else "BEAR",
+        "combined_regime": "BULL" if is_bull_regime else "BEAR",
+    }
+
+
+def compute_ndx_rebalance_diff(
+    active_symbols: set[str],
+    top_symbols: list[str],
+    *,
+    is_bull_regime: bool,
+    maximum_ticker_count: int,
+) -> dict[str, object]:
+    """Computes simulated month-end portfolio reconciliation for NDX Momentum.
+
+    Active positions within the Top-N hold band remain open even during BEAR
+    regimes. Active positions dropping outside the hold band exit, while new
+    entries fill remaining slots up to ``maximum_ticker_count`` only in BULL
+    regimes.
+
+    Args:
+        active_symbols: Currently active NDX Momentum ticker symbols.
+        top_symbols: Ordered Top-N hold-band leaders (highest momentum first).
+        is_bull_regime: Whether the combined market regime permits new entries.
+        maximum_ticker_count: Maximum simultaneous active positions.
+
+    Returns:
+        Deterministic rebalance diff with kept, exited, entered, and blocked
+        symbols plus remaining slot capacity.
+    """
+    top_symbol_set = set(top_symbols)
+    kept_symbols = [symbol for symbol in top_symbols if symbol in active_symbols]
+    exit_symbols = sorted(active_symbols - top_symbol_set)
+    open_slots = max(0, maximum_ticker_count - len(kept_symbols))
+    candidate_entries = [
+        symbol for symbol in top_symbols if symbol not in active_symbols
+    ][:open_slots]
+
+    return {
+        "active_symbols": sorted(active_symbols),
+        "kept": kept_symbols,
+        "exits": exit_symbols,
+        "entries": candidate_entries if is_bull_regime else [],
+        "blocked_entries": [] if is_bull_regime else candidate_entries,
+        "open_slots": open_slots,
+    }
+
+
+def serialize_ndx_ranking(
+    context: MomentumTradeContext,
+    *,
+    active_symbols: set[str],
+    limit: int = 10,
+) -> list[dict[str, object]]:
+    """Serializes top-ranked NDX Momentum constituents and any lower-ranked actives.
+
+    Args:
+        context: Analytical snapshot containing scores, ROC matrices, and closes.
+        active_symbols: Currently active portfolio symbols to guarantee inclusion.
+        limit: Minimum number of top-ranked constituents to include.
+
+    Returns:
+        Ordered list of JSON-serializable ranking rows with ROC components.
+    """
+    sorted_scores = context.momentum_scores.sort_values(ascending=False)
+    hold_band_set = set(context.symbols)
+    effective_limit = max(limit, len(context.symbols))
+    close_prices = context.price_data["close"]
+
+    serialized_rows: list[dict[str, object]] = []
+    for rank, (raw_symbol, raw_score) in enumerate(sorted_scores.items(), start=1):
+        symbol = str(raw_symbol)
+        if rank > effective_limit and symbol not in active_symbols:
+            continue
+        roc_values = {
+            context_key: round(
+                float(context.roc_matrices[window].at[context.analysis_date, symbol]),
+                2,
+            )
+            for window, context_key in ROC_CONTEXT_KEYS.items()
+        }
+        serialized_rows.append(
+            {
+                "rank": rank,
+                "symbol": symbol,
+                "close": round(
+                    float(close_prices.at[context.analysis_date, symbol]), 2
+                ),
+                "momentum_score": round(float(raw_score), 2),
+                **roc_values,
+                "in_hold_band": symbol in hold_band_set,
+                "is_active": symbol in active_symbols,
+            }
+        )
+
+    return serialized_rows
+
+
 class NDXMomentumScreener(BaseStrategy[int]):
     """
     Screener for the NASDAQ-100 Momentum strategy.
@@ -250,6 +373,107 @@ class NDXMomentumScreener(BaseStrategy[int]):
             is_rebalance_day,
             nasdaq_100_symbols,
         )
+
+    def get_regime_status(
+        self,
+        *,
+        as_of_market_date: datetime.date | None = None,
+        upcoming_eod_date: datetime.date | None = None,
+        ranking_limit: int = 10,
+    ) -> dict[str, object]:
+        """Returns read-only NDX Momentum regime, top leaders, and rebalance diff.
+
+        Runs ``calculate_analysis(..., force_run=True)`` without persisting
+        trades so API and MCP clients can inspect simulated month-end changes
+        on any trading day.
+
+        Args:
+            as_of_market_date: Optional target evaluation date.
+            upcoming_eod_date: Unused protocol parameter for MCP parity.
+            ranking_limit: Minimum number of top-ranked constituents to return.
+
+        Returns:
+            JSON-serializable status payload including regime metrics,
+            ``top_leaders``, detailed ``leaders`` rows, and ``rebalance`` diff.
+        """
+        del upcoming_eod_date
+        analysis_date = (
+            as_of_market_date.strftime("%Y-%m-%d")
+            if as_of_market_date is not None
+            else None
+        )
+        analysis = self.calculate_analysis(analysis_date=analysis_date, force_run=True)
+        active_symbols = self._load_active_symbols()
+
+        if not analysis.get("triggered"):
+            return {
+                "triggered": False,
+                "date": analysis.get("date", analysis_date),
+                "requested_date": analysis.get("requested_date", analysis_date),
+                "is_rebalance_day": bool(analysis.get("is_rebalance_day", False)),
+                "error": analysis.get("error"),
+                "regime": {},
+                "max_positions": self.configuration.maximum_ticker_count,
+                "hold_rank_threshold": self.configuration.hold_rank_threshold,
+                "scored_constituents": 0,
+                "top_leaders": [],
+                "leaders": [],
+                "rebalance": {
+                    "active_symbols": sorted(active_symbols),
+                    "kept": [],
+                    "exits": [],
+                    "entries": [],
+                    "blocked_entries": [],
+                    "open_slots": max(
+                        0, self.configuration.maximum_ticker_count - len(active_symbols)
+                    ),
+                },
+            }
+
+        top_symbols = list(analysis.get("top_symbols", []))
+        regime_indicators = analysis.get("regime_indicators", {})
+        regime_summary = build_ndx_regime_summary(regime_indicators)
+        context = MomentumTradeContext(
+            symbols=top_symbols,
+            momentum_scores=analysis["momentum_scores"],
+            roc_matrices=analysis["roc_matrices"],
+            analysis_date=pd.Timestamp(analysis["date"]),
+            price_data=analysis["price_data"],
+            regime_indicators=regime_indicators,
+        )
+        ranked_leaders = serialize_ndx_ranking(
+            context,
+            active_symbols=active_symbols,
+            limit=ranking_limit,
+        )
+        rebalance_diff = compute_ndx_rebalance_diff(
+            active_symbols,
+            top_symbols,
+            is_bull_regime=bool(regime_indicators.get("bull", False)),
+            maximum_ticker_count=self.configuration.maximum_ticker_count,
+        )
+        return {
+            "triggered": True,
+            "date": analysis.get("date"),
+            "requested_date": analysis.get("requested_date"),
+            "is_rebalance_day": bool(analysis.get("is_rebalance_day", False)),
+            "regime": regime_summary,
+            "max_positions": self.configuration.maximum_ticker_count,
+            "hold_rank_threshold": self.configuration.hold_rank_threshold,
+            "scored_constituents": int(len(analysis["momentum_scores"])),
+            "top_leaders": top_symbols,
+            "leaders": ranked_leaders,
+            "rebalance": rebalance_diff,
+        }
+
+    def _load_active_symbols(self) -> set[str]:
+        """Loads currently ACTIVE NDX Momentum symbols from the trade repository."""
+        trades = self.trade_repository.get_all_by_strategy(self.name)
+        return {
+            str(trade["symbol"]).strip()
+            for trade in trades
+            if trade.get("status") == TradeStatus.ACTIVE and trade.get("symbol")
+        }
 
     def _load_analysis_market_data(
         self,

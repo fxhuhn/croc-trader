@@ -129,9 +129,11 @@ def _extract_strategy_regime_payload(
     strategy_enum: Strategies,
     include_candidates: bool,
     limit: int,
+    *,
+    requested_date: datetime.date | None = None,
 ) -> dict[str, Any]:
     """Extracts regime, calendar, and candidate data without modifying state."""
-    dates = _resolve_regime_dates(strategy)
+    dates = _resolve_regime_dates(strategy, requested_date=requested_date)
     candidates_data = _resolve_precheck_candidates(strategy, include_candidates, limit)
 
     if hasattr(strategy, "get_regime_status"):
@@ -178,27 +180,46 @@ def _extract_strategy_regime_payload(
     }
 
 
-def _resolve_regime_dates(strategy: Any) -> _RegimeDateContext:
-    """Resolves as-of market date and projected next trading session date."""
-    as_of_market_date_str = ""
+def _resolve_as_of_date(
+    strategy: Any,
+    requested_date: datetime.date | None,
+) -> tuple[datetime.date, str]:
+    """Resolves the as-of market date from an explicit override or data provider."""
+    if requested_date is not None:
+        return requested_date, requested_date.strftime("%Y-%m-%d")
+
+    latest_date_str = ""
     if hasattr(strategy, "data_provider") and hasattr(
         strategy.data_provider, "get_latest_date"
     ):
         latest = strategy.data_provider.get_latest_date()
         if isinstance(latest, str) and latest:
-            as_of_market_date_str = latest
+            latest_date_str = latest
 
-    if as_of_market_date_str:
+    if latest_date_str:
         try:
-            as_of_market_date = datetime.datetime.strptime(
-                as_of_market_date_str, "%Y-%m-%d"
-            ).date()
-        except ValueError:
-            as_of_market_date = get_current_us_trading_date()
-            as_of_market_date_str = as_of_market_date.strftime("%Y-%m-%d")
-    else:
-        as_of_market_date = get_current_us_trading_date()
-        as_of_market_date_str = as_of_market_date.strftime("%Y-%m-%d")
+            parsed = datetime.datetime.strptime(latest_date_str, "%Y-%m-%d").date()
+            return parsed, latest_date_str
+        except ValueError as parse_error:
+            logger.warning(
+                "Invalid latest market date '%s'; falling back to current US trading date: %s",
+                latest_date_str,
+                parse_error,
+            )
+
+    fallback_date = get_current_us_trading_date()
+    return fallback_date, fallback_date.strftime("%Y-%m-%d")
+
+
+def _resolve_regime_dates(
+    strategy: Any,
+    *,
+    requested_date: datetime.date | None = None,
+) -> _RegimeDateContext:
+    """Resolves as-of market date and projected next trading session date."""
+    as_of_market_date, as_of_market_date_str = _resolve_as_of_date(
+        strategy, requested_date
+    )
 
     holiday_checker = getattr(strategy, "holiday_checker", None)
     if isinstance(holiday_checker, MarketHolidayChecker):
@@ -255,15 +276,27 @@ def get_strategy_regime(
     strategy_name: str,
     include_candidates: bool = False,
     limit: int = 10,
+    analysis_date: str | None = None,
 ) -> dict[str, Any]:
-    """Returns macro regime, calendar status, and portfolio capacity for a strategy.
+    """Returns macro regime, calendar status, and dry-run rebalance preview.
 
     Args:
-        strategy_name: Canonical strategy name (e.g. 'wounded_bull_sprint', 'ndx_momentum').
+        strategy_name: Canonical strategy name (e.g. 'wounded_bull_sprint', 'ndx_momentum', 'anchor_rui').
         include_candidates: Whether to include pre-qualified candidates from latest run.
         limit: Maximum number of pre-qualified candidates to return (default 10).
+        analysis_date: Optional ISO evaluation date (YYYY-MM-DD) for dry-run checks.
     """
     try:
+        parsed_date: datetime.date | None = None
+        if analysis_date:
+            try:
+                parsed_date = datetime.date.fromisoformat(analysis_date.strip())
+            except ValueError:
+                return {
+                    "status": "error",
+                    "message": "Invalid 'analysis_date' format; expected YYYY-MM-DD",
+                }
+
         strategy_enum = _resolve_strategy_enum(strategy_name)
         if not strategy_enum:
             return {
@@ -283,7 +316,11 @@ def get_strategy_regime(
             }
 
         return _extract_strategy_regime_payload(
-            strategy, strategy_enum, include_candidates, limit
+            strategy,
+            strategy_enum,
+            include_candidates,
+            limit,
+            requested_date=parsed_date,
         )
     except Exception as error:
         logger.exception(
@@ -305,8 +342,9 @@ def register(server: MCPServer) -> None:
     server.tool(
         name="get_strategy_regime",
         description=(
-            "Fetches macro regime, calendar status, portfolio capacity, and optional "
-            "pre-qualified candidates for a strategy without modifying state."
+            "Fetches macro regime, calendar status, portfolio capacity, dry-run rebalance "
+            "diff (e.g. for ndx_momentum and anchor_rui), and optional pre-qualified "
+            "candidates for a strategy without modifying state."
         ),
     )(get_strategy_regime)
 

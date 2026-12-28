@@ -198,3 +198,43 @@ def test_get_strategy_regime_anchor_rui(screener_app: Flask) -> None:
         assert regime["leaders"] == [{"rank": 1, "symbol": "KO"}]
         assert regime["rebalance"]["entries"] == ["KO"]
         mock_strategy.get_regime_status.assert_called_once()
+
+
+def test_get_strategy_regime_ndx_momentum_with_date_override(
+    screener_app: Flask,
+) -> None:
+    """Verifies get_strategy_regime delegates NDX Momentum dry-check with analysis_date."""
+    import datetime
+
+    with screener_app.app_context():
+        mock_engine = MagicMock()
+        mock_strategy = MagicMock(spec=["get_regime_status"])
+        mock_strategy.get_regime_status.return_value = {
+            "triggered": True,
+            "is_rebalance_day": False,
+            "regime": {"bull": False, "combined_regime": "BEAR"},
+            "top_leaders": ["MRNA", "PANW"],
+            "leaders": [{"rank": 1, "symbol": "MRNA", "momentum_score": 986.27}],
+            "rebalance": {
+                "active_symbols": ["MRNA", "MU"],
+                "kept": ["MRNA"],
+                "exits": ["MU"],
+                "entries": [],
+                "blocked_entries": ["PANW"],
+                "open_slots": 4,
+            },
+        }
+        mock_engine.get_strategy.return_value = mock_strategy
+        screener_app.extensions["screener_engine"] = mock_engine
+
+        regime = get_strategy_regime("ndx_momentum", analysis_date="2026-12-24")
+        assert regime["status"] == "success"
+        assert regime["strategy"] == "ndx_momentum"
+        assert regime["as_of_market_date"] == "2026-12-24"
+        assert regime["top_leaders"] == ["MRNA", "PANW"]
+        assert regime["rebalance"]["exits"] == ["MU"]
+        call_kwargs = mock_strategy.get_regime_status.call_args.kwargs
+        assert call_kwargs["as_of_market_date"] == datetime.date(2026, 12, 24)
+
+        invalid = get_strategy_regime("ndx_momentum", analysis_date="bad-date")
+        assert invalid["status"] == "error"

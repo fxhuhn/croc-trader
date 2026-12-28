@@ -393,36 +393,25 @@ def analyze_wounded_bull_sprint() -> ApiResponse:
 @api_blueprint.route("/screener/ndx-momentum", methods=["POST"])
 @require_ip_whitelist
 def analyze_ndx_momentum() -> ApiResponse:
-    """Returns the current market regime and top momentum leaders for NDX.
+    """Returns read-only NDX Momentum regime, ranked leaders, and rebalance diff.
+
+    Accepts optional ``date`` query parameter (YYYY-MM-DD). Does not persist trades.
 
     Returns:
-        ApiResponse: JSON with regime status and top symbols.
+        ApiResponse: JSON with regime status, top leaders, ranked scores, and
+        simulated month-end rebalance diff.
     """
     try:
-        analysis_date = request.args.get("date")
+        parsed_date, date_error = _parse_optional_iso_date(request.args.get("date"))
+        if date_error is not None:
+            return date_error
 
         strategy, err_resp = _get_active_strategy(Strategies.NDXMomentum)
         if err_resp or strategy is None:
             return err_resp or (jsonify({"status": "error"}), 500)
 
-        analysis = strategy.calculate_analysis(
-            analysis_date=analysis_date, force_run=True
-        )
-
-        return (
-            jsonify(
-                {
-                    "status": "success",
-                    "date": analysis.get("date"),
-                    "requested_date": analysis.get("requested_date"),
-                    "is_rebalance_day": analysis.get("is_rebalance_day", False),
-                    "regime": analysis.get("regime_indicators"),
-                    "top_leaders": analysis.get("top_symbols", []),
-                    "error": analysis.get("error"),
-                }
-            ),
-            200,
-        )
+        payload = strategy.get_regime_status(as_of_market_date=parsed_date)
+        return jsonify({"status": "success", **payload}), 200
 
     except Exception as error:
         return _internal_error_response("Error analyzing NDX Momentum", error)

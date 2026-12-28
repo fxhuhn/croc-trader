@@ -614,3 +614,211 @@ def test_calculate_market_regime_honors_regime_mode(
     )
     assert metrics["breadth_fast"] < metrics["breadth_slow"]
     assert is_bull is expected_bull
+
+
+@pytest.mark.parametrize(
+    (
+        "is_bull_regime",
+        "active_symbols",
+        "expected_kept",
+        "expected_exits",
+        "expected_entries",
+        "expected_blocked",
+        "expected_open_slots",
+    ),
+    [
+        (
+            True,
+            {"MRNA", "CRWD", "MU"},
+            ["MRNA", "CRWD"],
+            ["MU"],
+            ["PANW", "FTNT", "CSCO"],
+            [],
+            3,
+        ),
+        (
+            False,
+            {"MRNA", "CRWD", "MU"},
+            ["MRNA", "CRWD"],
+            ["MU"],
+            [],
+            ["PANW", "FTNT", "CSCO"],
+            3,
+        ),
+        (
+            True,
+            {"MRNA", "PANW", "FTNT", "CRWD", "CSCO"},
+            ["MRNA", "PANW", "FTNT", "CRWD", "CSCO"],
+            [],
+            [],
+            [],
+            0,
+        ),
+    ],
+)
+def test_compute_ndx_rebalance_diff(
+    is_bull_regime: bool,
+    active_symbols: set[str],
+    expected_kept: list[str],
+    expected_exits: list[str],
+    expected_entries: list[str],
+    expected_blocked: list[str],
+    expected_open_slots: int,
+) -> None:
+    from app.services.screener.strategies.ndx_momentum import (
+        compute_ndx_rebalance_diff,
+    )
+
+    top_symbols = ["MRNA", "PANW", "FTNT", "CRWD", "CSCO", "REGN"]
+
+    diff = compute_ndx_rebalance_diff(
+        active_symbols,
+        top_symbols,
+        is_bull_regime=is_bull_regime,
+        maximum_ticker_count=5,
+    )
+
+    assert diff["active_symbols"] == sorted(active_symbols)
+    assert diff["kept"] == expected_kept
+    assert diff["exits"] == expected_exits
+    assert diff["entries"] == expected_entries
+    assert diff["blocked_entries"] == expected_blocked
+    assert diff["open_slots"] == expected_open_slots
+
+
+def test_build_ndx_regime_summary() -> None:
+    from app.services.screener.strategies.ndx_momentum import (
+        build_ndx_regime_summary,
+    )
+
+    summary = build_ndx_regime_summary(
+        {
+            "bull": False,
+            "qqq": 680.8,
+            "qqq_sma": 687.9,
+            "breadth_fast": 44.8,
+            "breadth_slow": 50.1,
+        }
+    )
+
+    assert summary["bull"] is False
+    assert summary["qqq_regime"] == "BEAR"
+    assert summary["breadth_regime"] == "BEAR"
+    assert summary["combined_regime"] == "BEAR"
+
+
+def test_get_regime_status_dry_check_includes_rebalance_and_scores(
+    strategy: NDXMomentumScreener,
+    mock_trade_repository: MagicMock,
+) -> None:
+    """Verifies get_regime_status runs force_run=True and returns scores + rebalance diff."""
+    import datetime
+
+    from app.const import TradeStatus
+
+    analysis_date = pd.Timestamp("2026-12-24")
+    symbols = ["MRNA", "PANW", "FTNT", "CRWD", "CSCO", "REGN", "MU"]
+    scores = pd.Series(
+        [986.27, 306.57, 253.26, 191.14, 159.02, 140.15, 133.59],
+        index=symbols,
+    )
+    closes = pd.DataFrame(
+        {sym: [100.0 + idx * 10.0] for idx, sym in enumerate(symbols)},
+        index=[analysis_date],
+    )
+    roc_frame = pd.DataFrame(
+        {sym: [10.0 + idx] for idx, sym in enumerate(symbols)},
+        index=[analysis_date],
+    )
+    roc_map = {21: roc_frame, 63: roc_frame, 126: roc_frame, 252: roc_frame}
+
+    mock_trade_repository.get_all_by_strategy.return_value = [
+        {"symbol": "MU", "status": TradeStatus.ACTIVE},
+        {"symbol": "MRNA", "status": TradeStatus.ACTIVE},
+        {"symbol": "CRWD", "status": TradeStatus.ACTIVE},
+        {"symbol": "NVDA", "status": TradeStatus.CLOSED},
+    ]
+
+    with patch.object(strategy, "calculate_analysis") as mock_calc:
+        mock_calc.return_value = {
+            "triggered": True,
+            "date": "2026-12-24",
+            "requested_date": "2026-12-24",
+            "is_rebalance_day": False,
+            "top_symbols": symbols[:6],
+            "momentum_scores": scores,
+            "roc_matrices": roc_map,
+            "price_data": {"close": closes},
+            "regime_indicators": {
+                "bull": False,
+                "qqq": 680.8,
+                "qqq_sma": 687.9,
+                "breadth_fast": 44.8,
+                "breadth_slow": 50.1,
+            },
+        }
+
+        status = strategy.get_regime_status(
+            as_of_market_date=datetime.date(2026, 12, 24),
+            ranking_limit=6,
+        )
+
+    mock_calc.assert_called_once_with(analysis_date="2026-12-24", force_run=True)
+    assert status["triggered"] is True
+    assert status["is_rebalance_day"] is False
+    assert status["top_leaders"] == symbols[:6]
+    assert status["scored_constituents"] == 7
+    regime = status["regime"]
+    assert isinstance(regime, dict)
+    assert regime["combined_regime"] == "BEAR"
+    rebalance = status["rebalance"]
+    assert isinstance(rebalance, dict)
+    assert rebalance["kept"] == ["MRNA", "CRWD"]
+    assert rebalance["exits"] == ["MU"]
+    assert rebalance["entries"] == []
+    assert rebalance["blocked_entries"] == ["PANW", "FTNT", "CSCO"]
+    # Lower-ranked active symbol (MU at rank 7) must still be included in leaders
+    leaders = status["leaders"]
+    assert isinstance(leaders, list)
+    assert [row["symbol"] for row in leaders] == symbols
+    assert leaders[-1]["rank"] == 7
+    assert leaders[-1]["in_hold_band"] is False
+    assert leaders[-1]["is_active"] is True
+
+
+def test_get_regime_status_when_not_triggered(
+    strategy: NDXMomentumScreener,
+    mock_trade_repository: MagicMock,
+) -> None:
+    import datetime
+
+    from app.const import TradeStatus
+
+    mock_trade_repository.get_all_by_strategy.return_value = [
+        {"symbol": "MU", "status": TradeStatus.ACTIVE},
+    ]
+
+    with patch.object(strategy, "calculate_analysis") as mock_calc:
+        mock_calc.return_value = {
+            "triggered": False,
+            "date": "2026-12-24",
+            "is_rebalance_day": False,
+            "error": "No market data",
+        }
+
+        status = strategy.get_regime_status(
+            as_of_market_date=datetime.date(2026, 12, 24)
+        )
+
+    assert status["triggered"] is False
+    assert status["error"] == "No market data"
+    assert status["top_leaders"] == []
+    assert status["leaders"] == []
+    assert status["rebalance"] == {
+        "active_symbols": ["MU"],
+        "kept": [],
+        "exits": [],
+        "entries": [],
+        "blocked_entries": [],
+        "open_slots": 4,
+    }

@@ -153,13 +153,27 @@ def test_single_symbol_analyzers(api_app: Flask) -> None:
 
 @patch("app.routes.api.require_ip_whitelist", lambda f: f)
 def test_analyze_ndx_momentum(api_app: Flask) -> None:
+    import datetime
+
     client = api_app.test_client()
 
     mock_engine = MagicMock()
-    mock_ndx_strat = MagicMock()
-    mock_ndx_strat.calculate_analysis.return_value = {
-        "date": "2026-08-01",
-        "top_symbols": ["QQQ"],
+    mock_ndx_strat = MagicMock(spec=["get_regime_status"])
+    mock_ndx_strat.get_regime_status.return_value = {
+        "triggered": True,
+        "date": "2026-12-24",
+        "is_rebalance_day": False,
+        "regime": {"bull": False, "combined_regime": "BEAR"},
+        "top_leaders": ["MRNA", "PANW"],
+        "leaders": [{"rank": 1, "symbol": "MRNA", "momentum_score": 986.27}],
+        "rebalance": {
+            "active_symbols": ["MRNA", "MU"],
+            "kept": ["MRNA"],
+            "exits": ["MU"],
+            "entries": [],
+            "blocked_entries": ["PANW"],
+            "open_slots": 4,
+        },
     }
 
     mock_engine.get_strategy.return_value = mock_ndx_strat
@@ -168,9 +182,22 @@ def test_analyze_ndx_momentum(api_app: Flask) -> None:
     res_croc = client.post("/api/screener/croc?days=10")
     assert res_croc.status_code == 404
 
-    res_ndx = client.post("/api/screener/ndx-momentum")
-    assert res_ndx.status_code == 200
-    assert res_ndx.get_json()["top_leaders"] == ["QQQ"]
+    res_post = client.post("/api/screener/ndx-momentum")
+    assert res_post.status_code == 200
+    data_post = res_post.get_json()
+    assert data_post["status"] == "success"
+    assert data_post["top_leaders"] == ["MRNA", "PANW"]
+    assert data_post["rebalance"]["exits"] == ["MU"]
+    mock_ndx_strat.get_regime_status.assert_called_with(as_of_market_date=None)
+
+    res_dated = client.post("/api/screener/ndx-momentum?date=2026-12-24")
+    assert res_dated.status_code == 200
+    mock_ndx_strat.get_regime_status.assert_called_with(
+        as_of_market_date=datetime.date(2026, 12, 24)
+    )
+
+    res_invalid = client.post("/api/screener/ndx-momentum?date=not-a-date")
+    assert res_invalid.status_code == 400
 
 
 @patch("app.routes.api.require_ip_whitelist", lambda f: f)
