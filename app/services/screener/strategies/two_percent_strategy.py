@@ -130,7 +130,9 @@ class TwoPercentStrategy(BaseStrategy[int]):
         if price_history.empty:
             return None, None
 
-        last_candle = self._get_last_valid_candle(price_history, analysis_timestamp)
+        last_candle = self._get_last_valid_candle(
+            price_history, analysis_timestamp, symbol=symbol
+        )
         if last_candle is None:
             return None, None
 
@@ -200,7 +202,11 @@ class TwoPercentStrategy(BaseStrategy[int]):
         return history
 
     def _get_last_valid_candle(
-        self, history: pd.DataFrame, analysis_timestamp: pd.Timestamp
+        self,
+        history: pd.DataFrame,
+        analysis_timestamp: pd.Timestamp,
+        *,
+        symbol: str | None = None,
     ) -> pd.Series | None:
         """Filters history up to analysis_timestamp and returns candle if end of week."""
         if history.empty:
@@ -219,13 +225,52 @@ class TwoPercentStrategy(BaseStrategy[int]):
 
         last_candle = filtered.iloc[-1]
         candle_date = self._extract_timestamp(last_candle).date()
-        if candle_date != analysis_date:
-            return None
+        is_valid_candle = (
+            self._is_end_of_week_candle(candle_date, date_column, analysis_date)
+            if candle_date == analysis_date
+            else self._is_german_same_week_fallback(
+                symbol, candle_date, analysis_date, set(date_column)
+            )
+        )
+        return last_candle if is_valid_candle else None
 
-        if self._is_end_of_week_candle(candle_date, date_column, analysis_date):
-            return last_candle
+    @staticmethod
+    def _is_german_symbol(symbol: str | None) -> bool:
+        """Returns True if the symbol uses the Xetra/German '.DE' suffix."""
+        return bool(symbol and symbol.upper().endswith(".DE"))
 
-        return None
+    @staticmethod
+    def _has_later_trading_day_in_week(
+        candle_date: datetime.date,
+        existing_dates: set[datetime.date],
+    ) -> bool:
+        """Returns True if history contains a later trading day in the same week."""
+        days_until_friday = FRIDAY_WEEKDAY - candle_date.weekday()
+        return any(
+            (candle_date + datetime.timedelta(days=offset)) in existing_dates
+            for offset in range(1, days_until_friday + 1)
+        )
+
+    def _is_german_same_week_fallback(
+        self,
+        symbol: str | None,
+        candle_date: datetime.date,
+        analysis_date: datetime.date,
+        existing_dates: set[datetime.date],
+    ) -> bool:
+        """Allows a prior same-week candle for '.DE' symbols on US week-end dates.
+
+        Handles days where Xetra closes earlier in the week than US markets
+        (e.g., Dec 24, Dec 31, May 1, Oct 3) while preserving strict date
+        matching for US symbols and non-week-end runs.
+        """
+        if not self._is_german_symbol(symbol):
+            return False
+        if candle_date.isocalendar()[:2] != analysis_date.isocalendar()[:2]:
+            return False
+        if not is_last_trading_day_of_week(analysis_date, self.holiday_checker):
+            return False
+        return not self._has_later_trading_day_in_week(candle_date, existing_dates)
 
     def _is_end_of_week_candle(
         self,
@@ -271,16 +316,10 @@ class TwoPercentStrategy(BaseStrategy[int]):
         if is_last_trading_day_of_week(candle_date, self.holiday_checker):
             return True
 
-        # Check for any future days in the same week using standard python set membership
-        future_days = [
-            candle_date + datetime.timedelta(days=i)
-            for i in range(1, FRIDAY_WEEKDAY - weekday + 1)
-        ]
-        for future_day in future_days:
-            if future_day in existing_dates:
-                # A subsequent day in this week exists in the DB.
-                # Therefore, this candle is NOT the end of the week.
-                return False
+        if self._has_later_trading_day_in_week(candle_date, existing_dates):
+            # A subsequent day in this week exists in the DB.
+            # Therefore, this candle is NOT the end of the week.
+            return False
 
         # Ensure those missing days have actually happened in real time (or mocked time)
         real_today = self._get_real_today()

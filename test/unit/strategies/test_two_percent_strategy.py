@@ -294,6 +294,126 @@ def test_screener_skips_thursday_fallback_when_run_on_friday_morning(
     screener_strategy.trade_repository.create_trade.assert_not_called()
 
 
+def test_screener_de_same_week_fallback_on_christmas_eve(
+    screener_strategy: ScreenerStrategy,
+) -> None:
+    """
+    Regression test for Dec 24, 2026: US markets trade (Thursday before Christmas)
+    while Xetra is closed, so SXRV.DE ends on Wednesday Dec 23.
+    Both SXRV.DE (Dec 23) and QQQ (Dec 24) must generate signals.
+    """
+    screener_strategy.holiday_checker = MagicMock()
+    screener_strategy.holiday_checker.is_holiday.side_effect = lambda check_date: (
+        str(check_date) == "2026-12-25"
+    )
+    screener_strategy.trade_repository.exists.return_value = False
+
+    sxrv_history = pd.DataFrame([create_candle("2026-12-23", 1490.0)])
+    qqq_history = pd.DataFrame(
+        [create_candle("2026-12-23", 677.26), create_candle("2026-12-24", 680.84)]
+    )
+    screener_strategy.data_provider.get_symbol_history.side_effect = (
+        lambda symbol, days=20: sxrv_history if symbol == "SXRV.DE" else qqq_history
+    )
+
+    result = screener_strategy.run(analysis_date="2026-12-24")
+
+    assert result == 2
+    assert screener_strategy.trade_repository.create_trade.call_count == 2
+    calls_by_symbol = {
+        call.kwargs["symbol"]: call.kwargs
+        for call in screener_strategy.trade_repository.create_trade.call_args_list
+    }
+    assert calls_by_symbol["SXRV.DE"]["entry"] == 1475.1
+    assert calls_by_symbol["SXRV.DE"]["context"]["date"] == "2026-12-23"
+    assert calls_by_symbol["SXRV.DE"]["context"]["day"] == "Wednesday (Fallback)"
+    assert calls_by_symbol["QQQ"]["entry"] == 674.03
+    assert calls_by_symbol["QQQ"]["context"]["date"] == "2026-12-24"
+    assert calls_by_symbol["QQQ"]["context"]["day"] == "Thursday (Fallback)"
+
+
+def test_screener_de_same_week_fallback_on_german_friday_holiday(
+    screener_strategy: ScreenerStrategy,
+) -> None:
+    """
+    When Xetra is closed on a German Friday holiday (e.g. May 1) while US markets
+    are open, SXRV.DE falls back to its Thursday close; QQQ still requires Friday data.
+    """
+    screener_strategy.holiday_checker = MagicMock()
+    screener_strategy.holiday_checker.is_holiday.return_value = False
+    screener_strategy.trade_repository.exists.return_value = False
+
+    # Both symbols only have Thursday data; only SXRV.DE (.DE) may use same-week fallback
+    thursday_only = pd.DataFrame([create_candle("2026-04-30", 1000.0)])
+    screener_strategy.data_provider.get_symbol_history.return_value = thursday_only
+
+    result = screener_strategy.run(analysis_date="2026-05-01")
+
+    assert result == 1
+    screener_strategy.trade_repository.create_trade.assert_called_once()
+    created = screener_strategy.trade_repository.create_trade.call_args.kwargs
+    assert created["symbol"] == "SXRV.DE"
+    assert created["entry"] == 990.0
+    assert created["context"]["date"] == "2026-04-30"
+    assert created["context"]["day"] == "Thursday (Fallback)"
+
+
+def test_screener_de_fallback_rejects_previous_week_stale_candle(
+    screener_strategy: ScreenerStrategy,
+) -> None:
+    """Stale '.DE' data from a prior ISO week must never trigger a signal."""
+    screener_strategy.holiday_checker = MagicMock()
+    screener_strategy.holiday_checker.is_holiday.side_effect = lambda check_date: (
+        str(check_date) == "2026-12-25"
+    )
+    screener_strategy.trade_repository.exists.return_value = False
+    screener_strategy.data_provider.get_symbol_history.return_value = pd.DataFrame(
+        [create_candle("2026-12-18", 1490.0)]
+    )
+
+    result = screener_strategy.run(analysis_date="2026-12-24")
+
+    assert result == 0
+    screener_strategy.trade_repository.create_trade.assert_not_called()
+
+
+def test_screener_de_fallback_rejects_non_week_end_analysis_date(
+    screener_strategy: ScreenerStrategy,
+) -> None:
+    """Mid-week runs must not trigger the '.DE' same-week fallback."""
+    screener_strategy.holiday_checker = MagicMock()
+    screener_strategy.holiday_checker.is_holiday.return_value = False
+    screener_strategy.data_provider.get_symbol_history.return_value = pd.DataFrame(
+        [create_candle("2026-02-03", 1000.0)]
+    )
+
+    result = screener_strategy.run(analysis_date="2026-02-04")
+
+    assert result == 0
+    screener_strategy.trade_repository.create_trade.assert_not_called()
+
+
+def test_screener_de_fallback_rejects_when_later_week_candle_exists(
+    screener_strategy: ScreenerStrategy,
+) -> None:
+    """Backtest safety: reject '.DE' fallback if a later day in that week exists in DB."""
+    screener_strategy.holiday_checker = MagicMock()
+    screener_strategy.holiday_checker.is_holiday.side_effect = lambda check_date: (
+        str(check_date) == "2026-12-25"
+    )
+    screener_strategy.data_provider.get_symbol_history.return_value = pd.DataFrame(
+        [
+            create_candle("2026-12-23", 1490.0),
+            create_candle("2026-12-25", 1495.0),
+        ]
+    )
+
+    result = screener_strategy.run(analysis_date="2026-12-24")
+
+    assert result == 0
+    screener_strategy.trade_repository.create_trade.assert_not_called()
+
+
 # --- TRADE MANAGER ENTRY TESTS ---
 
 

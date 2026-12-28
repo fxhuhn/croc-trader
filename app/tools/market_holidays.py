@@ -2,6 +2,7 @@ import datetime
 import logging
 import threading
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -17,6 +18,8 @@ class MarketHolidayChecker:
     _instance: "MarketHolidayChecker | None" = None
     _initialized: bool = False
     _lock = threading.Lock()
+    EXPIRY_WARNING_HORIZON_DAYS: int = 90
+    US_MARKET_TIMEZONE: str = "America/New_York"
 
     def __new__(cls, *args: object, **kwargs: object) -> "MarketHolidayChecker":
         if cls._instance is None:
@@ -51,6 +54,7 @@ class MarketHolidayChecker:
                 self.yaml_path = Path(yaml_path)
 
             self._load_holidays()
+            self._warn_if_expiring_soon()
             self._initialized = True
 
             logger.debug(
@@ -94,6 +98,52 @@ class MarketHolidayChecker:
         except Exception as e:
             logger.critical("Failed to load market holidays: %s", e)
             raise
+
+    def get_latest_holiday_date(self) -> datetime.date | None:
+        """Returns the latest configured holiday date, or None if empty."""
+        if not self._holidays:
+            return None
+        return max(self._holidays)
+
+    def is_expiring_soon(
+        self,
+        reference_date: datetime.date,
+        *,
+        horizon_days: int = EXPIRY_WARNING_HORIZON_DAYS,
+    ) -> bool:
+        """Returns True if the calendar is empty or ends within horizon_days."""
+        latest_holiday = self.get_latest_holiday_date()
+        if latest_holiday is None:
+            return True
+        return (latest_holiday - reference_date).days < horizon_days
+
+    def _warn_if_expiring_soon(
+        self, reference_date: datetime.date | None = None
+    ) -> None:
+        """Logs a startup warning when the configured holiday horizon is nearly exhausted."""
+        today = (
+            reference_date
+            if reference_date is not None
+            else datetime.datetime.now(ZoneInfo(self.US_MARKET_TIMEZONE)).date()
+        )
+        latest_holiday = self.get_latest_holiday_date()
+        if latest_holiday is None:
+            logger.warning(
+                "Holiday calendar %s contains no holidays; "
+                "run scripts/update_holidays.py to populate.",
+                self.yaml_path,
+            )
+            return
+
+        remaining_days = (latest_holiday - today).days
+        if remaining_days < self.EXPIRY_WARNING_HORIZON_DAYS:
+            logger.warning(
+                "Holiday calendar %s expires soon (latest date: %s, %d days remaining). "
+                "Run scripts/update_holidays.py to extend.",
+                self.yaml_path,
+                latest_holiday,
+                remaining_days,
+            )
 
     def is_holiday(self, date_check: datetime.date | str) -> bool:
         """

@@ -113,3 +113,63 @@ def test_market_holiday_checker_default_path() -> None:
     ):
         checker = MarketHolidayChecker()
         assert checker.is_holiday("2026-01-01") is True
+
+
+def test_is_expiring_soon_boundary(tmp_path: Path) -> None:
+    """Checks 90-day boundary: 89 days remaining warns, 90 days remaining does not."""
+    yaml_file = tmp_path / "holidays.yaml"
+    data = {"holidays": {"2028-12-25": "Christmas"}}
+    yaml_file.write_text(yaml.dump(data), encoding="utf-8")
+
+    checker = MarketHolidayChecker(yaml_path=yaml_file)
+
+    assert checker.get_latest_holiday_date() == datetime.date(2028, 12, 25)
+    assert checker.is_expiring_soon(datetime.date(2028, 9, 26)) is False  # 90 days
+    assert checker.is_expiring_soon(datetime.date(2028, 9, 27)) is True  # 89 days
+    assert checker.is_expiring_soon(datetime.date(2029, 1, 1)) is True  # expired
+
+
+def test_startup_warns_when_calendar_expiring_soon(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Logs a warning at initialization when the latest holiday is < 90 days away."""
+    yaml_file = tmp_path / "holidays.yaml"
+    near_expiry = datetime.date.today() + datetime.timedelta(days=30)
+    data = {"holidays": {near_expiry.isoformat(): "Upcoming Holiday"}}
+    yaml_file.write_text(yaml.dump(data), encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger="app.tools.market_holidays"):
+        MarketHolidayChecker(yaml_path=yaml_file)
+
+    assert any("expires soon" in record.message for record in caplog.records)
+    assert any("update_holidays.py" in record.message for record in caplog.records)
+
+
+def test_startup_does_not_warn_when_calendar_has_sufficient_horizon(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Does not log an expiry warning when holidays extend >= 90 days ahead."""
+    yaml_file = tmp_path / "holidays.yaml"
+    far_future = datetime.date.today() + datetime.timedelta(days=180)
+    data = {"holidays": {far_future.isoformat(): "Future Holiday"}}
+    yaml_file.write_text(yaml.dump(data), encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger="app.tools.market_holidays"):
+        MarketHolidayChecker(yaml_path=yaml_file)
+
+    assert not any("expires soon" in record.message for record in caplog.records)
+
+
+def test_startup_warns_when_calendar_empty(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Logs a warning when no holidays were loaded."""
+    yaml_file = tmp_path / "empty.yaml"
+    yaml_file.write_text("holidays: {}\n", encoding="utf-8")
+
+    with caplog.at_level("WARNING", logger="app.tools.market_holidays"):
+        checker = MarketHolidayChecker(yaml_path=yaml_file)
+
+    assert checker.get_latest_holiday_date() is None
+    assert checker.is_expiring_soon(datetime.date(2026, 12, 28)) is True
+    assert any("contains no holidays" in record.message for record in caplog.records)
