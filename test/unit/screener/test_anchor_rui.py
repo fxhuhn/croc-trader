@@ -1,5 +1,6 @@
 """Unit and integration tests for the Anchor RUI screening strategy."""
 
+import datetime
 import math
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -8,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app.const import Strategies
+from app.const import Strategies, TradeStatus
 from app.database.repositories.market import MarketRepository
 from app.database.repositories.market_data_provider import MarketDataProvider
 from app.database.repositories.trade import TradeRepository
@@ -20,8 +21,10 @@ from app.services.screener.strategies.anchor_rui import (
     AnchorRUIDependencies,
     AnchorRUIScreener,
     calculate_anchor_rui_rankings,
+    compute_anchor_rui_rebalance_diff,
     evaluate_spy_market_filter,
     select_anchor_rui_leaders,
+    serialize_anchor_rui_candidate,
 )
 
 
@@ -461,3 +464,164 @@ class TestAnchorRUIScreenerShell:
         )
 
         assert [item["symbol"] for item in sorted_candidates] == ["AAA", "BBB", "CCC"]
+
+    def test_serialize_and_rebalance_diff_invest_and_cash(self) -> None:
+        leaders = [
+            AnchorRUICandidate(
+                symbol="KO",
+                daily_volatility=0.0081234,
+                annualized_volatility=0.1289551,
+                close_price=62.34567,
+                volume=5_000_000.0,
+                dollar_volume=311_728_350.0,
+                rank=1,
+            ),
+            AnchorRUICandidate(
+                symbol="PG",
+                daily_volatility=0.0095,
+                annualized_volatility=0.1508,
+                close_price=165.0,
+                volume=3_000_000.0,
+                dollar_volume=495_000_000.0,
+                rank=2,
+            ),
+        ]
+
+        serialized = serialize_anchor_rui_candidate(leaders[0])
+        assert serialized == {
+            "rank": 1,
+            "symbol": "KO",
+            "close_price": 62.3457,
+            "daily_volatility": 0.008123,
+            "annualized_volatility": 0.128955,
+            "volume": 5_000_000.0,
+            "dollar_volume": 311_728_350.0,
+        }
+
+        invest_diff = compute_anchor_rui_rebalance_diff(
+            {"PG", "OLD"}, leaders, "INVEST"
+        )
+        assert invest_diff == {
+            "active_symbols": ["OLD", "PG"],
+            "entries": ["KO"],
+            "exits": ["OLD"],
+            "kept": ["PG"],
+        }
+
+        cash_diff = compute_anchor_rui_rebalance_diff({"PG", "OLD"}, leaders, "CASH")
+        assert cash_diff == {
+            "active_symbols": ["OLD", "PG"],
+            "entries": [],
+            "exits": ["OLD", "PG"],
+            "kept": [],
+        }
+
+    def test_get_regime_status_is_read_only_on_non_month_end_date(
+        self, tmp_path: Path
+    ) -> None:
+        dates = pd.bdate_range("2025-01-02", periods=30)
+        mid_month_date = pd.Timestamp("2025-02-14")
+        dates = pd.DatetimeIndex(list(dates[:-1]) + [mid_month_date])
+
+        close_matrix = pd.DataFrame(
+            {
+                "SPY": np.linspace(400.0, 500.0, len(dates)),
+                "KO": _build_oscillating_series(dates, 60.0, 0.01),
+                "PG": _build_oscillating_series(dates, 150.0, 0.02),
+            },
+            index=dates,
+        )
+        volume_matrix = pd.DataFrame(
+            {
+                "SPY": [10_000_000.0] * len(dates),
+                "KO": [5_000_000.0] * len(dates),
+                "PG": [4_000_000.0] * len(dates),
+            },
+            index=dates,
+        )
+
+        mock_provider = MagicMock(spec=MarketDataProvider)
+        mock_provider.get_universe_daily_data.return_value = {
+            "close": close_matrix,
+            "volume": volume_matrix,
+        }
+
+        signals_session = DatabaseSession(str(tmp_path / "signals.db"))
+        trade_repo = TradeRepository(signals_session)
+        trade_repo.init_schema()
+        trade_id = trade_repo.create_trade(
+            symbol="OLD",
+            strategy=Strategies.AnchorRUI,
+            size=10,
+            entry=100.0,
+            stop_loss=0.0,
+            target=0.0,
+            context={"date": "2025-01-31"},
+        )
+        trade_repo.update_trade(trade_id, {"status": TradeStatus.ACTIVE})
+
+        mock_filter = MagicMock()
+        mock_filter.filter_symbols.side_effect = list
+        mock_holidays = MagicMock()
+        mock_holidays.is_holiday.return_value = False
+
+        config = AnchorRUIConfiguration(
+            maximum_ticker_count=2,
+            volatility_return_window=10,
+            spy_sma_window=10,
+            market_filter_enabled=True,
+        )
+
+        with patch(
+            "app.services.screener.strategies.base.ExchangeSymbol"
+        ) as mock_exchange_cls:
+            mock_exchange_cls.return_value.russell_1000 = ["KO", "PG"]
+            screener = AnchorRUIScreener(
+                trade_repository=trade_repo,
+                data_provider=mock_provider,
+                dependencies=AnchorRUIDependencies(
+                    configuration=config,
+                    holiday_checker=mock_holidays,
+                    symbol_filter=mock_filter,
+                ),
+            )
+            status = screener.get_regime_status(
+                as_of_market_date=datetime.date(2025, 2, 14)
+            )
+
+        assert status["triggered"] is True
+        assert status["is_rebalance_day"] is False
+        assert status["market_regime"] == "INVEST"
+        assert status["rebalance"] == {
+            "active_symbols": ["OLD"],
+            "entries": ["KO", "PG"],
+            "exits": ["OLD"],
+            "kept": [],
+        }
+        assert len(trade_repo.get_all_by_strategy(Strategies.AnchorRUI)) == 1
+
+    def test_get_regime_status_handles_missing_market_data(
+        self, tmp_path: Path
+    ) -> None:
+        mock_provider = MagicMock(spec=MarketDataProvider)
+        mock_provider.get_universe_daily_data.return_value = None
+
+        signals_session = DatabaseSession(str(tmp_path / "signals.db"))
+        trade_repo = TradeRepository(signals_session)
+        trade_repo.init_schema()
+
+        with patch(
+            "app.services.screener.strategies.base.ExchangeSymbol"
+        ) as mock_exchange_cls:
+            mock_exchange_cls.return_value.russell_1000 = ["KO"]
+            screener = AnchorRUIScreener(
+                trade_repository=trade_repo,
+                data_provider=mock_provider,
+            )
+            status = screener.get_regime_status(
+                as_of_market_date=datetime.date(2025, 2, 14)
+            )
+
+        assert status["triggered"] is False
+        assert status["error"] == "No Yahoo market data"
+        assert status["leaders"] == []

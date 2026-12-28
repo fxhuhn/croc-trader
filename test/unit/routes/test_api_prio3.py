@@ -174,6 +174,57 @@ def test_analyze_ndx_momentum(api_app: Flask) -> None:
 
 
 @patch("app.routes.api.require_ip_whitelist", lambda f: f)
+def test_analyze_anchor_rui_endpoints(api_app: Flask) -> None:
+    import datetime
+
+    from app.const import Strategies
+
+    client = api_app.test_client()
+
+    mock_engine = MagicMock()
+    mock_anchor_strat = MagicMock(spec=["name", "get_regime_status"])
+    mock_anchor_strat.name = Strategies.AnchorRUI
+    mock_anchor_strat.get_regime_status.return_value = {
+        "triggered": True,
+        "date": "2026-12-24",
+        "is_rebalance_day": False,
+        "market_regime": "INVEST",
+        "spy_close": 740.23,
+        "spy_sma_200": 732.85,
+        "leaders": [{"rank": 1, "symbol": "KO"}],
+        "rebalance": {
+            "active_symbols": [],
+            "entries": ["KO"],
+            "exits": [],
+            "kept": [],
+        },
+    }
+    mock_engine.get_strategy.return_value = mock_anchor_strat
+    api_app.extensions["screener_engine"] = mock_engine
+
+    res_post_default = client.post("/api/screener/anchor-rui")
+    assert res_post_default.status_code == 200
+    data_default = res_post_default.get_json()
+    assert data_default["status"] == "success"
+    assert data_default["market_regime"] == "INVEST"
+    assert data_default["rebalance"]["entries"] == ["KO"]
+    mock_anchor_strat.get_regime_status.assert_called_with(as_of_market_date=None)
+
+    res_post = client.post("/api/screener/anchor-rui?date=2026-12-24")
+    assert res_post.status_code == 200
+    mock_anchor_strat.get_regime_status.assert_called_with(
+        as_of_market_date=datetime.date(2026, 12, 24)
+    )
+
+    res_invalid = client.post("/api/screener/anchor-rui?date=not-a-date")
+    assert res_invalid.status_code == 400
+
+    res_debug = client.post("/api/screener/anchor_rui/debug?date=2026-12-24")
+    assert res_debug.status_code == 200
+    assert res_debug.get_json()["market_regime"] == "INVEST"
+
+
+@patch("app.routes.api.require_ip_whitelist", lambda f: f)
 def test_trigger_orders(api_app: Flask) -> None:
     client = api_app.test_client()
 

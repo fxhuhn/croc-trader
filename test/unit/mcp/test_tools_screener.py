@@ -167,3 +167,34 @@ def test_get_strategy_regime(screener_app: Flask) -> None:
         assert regime["summary"]["overall_signal_ready"] is True
         assert len(regime["pre_qualified_candidates"]) == 1
         mock_strategy.get_regime_status.assert_called_once()
+
+
+def test_get_strategy_regime_anchor_rui(screener_app: Flask) -> None:
+    """Verifies get_strategy_regime delegates to AnchorRUI.get_regime_status."""
+    with screener_app.app_context():
+        mock_engine = MagicMock()
+        mock_strategy = MagicMock(spec=["get_regime_status"])
+        mock_strategy.get_regime_status.return_value = {
+            "triggered": True,
+            "is_rebalance_day": False,
+            "market_regime": "INVEST",
+            "spy_close": 740.23,
+            "spy_sma_200": 732.85,
+            "leaders": [{"rank": 1, "symbol": "KO"}],
+            "rebalance": {
+                "active_symbols": [],
+                "entries": ["KO"],
+                "exits": [],
+                "kept": [],
+            },
+        }
+        mock_engine.get_strategy.return_value = mock_strategy
+        screener_app.extensions["screener_engine"] = mock_engine
+
+        regime = get_strategy_regime("anchor_rui")
+        assert regime["status"] == "success"
+        assert regime["strategy"] == "anchor_rui"
+        assert regime["market_regime"] == "INVEST"
+        assert regime["leaders"] == [{"rank": 1, "symbol": "KO"}]
+        assert regime["rebalance"]["entries"] == ["KO"]
+        mock_strategy.get_regime_status.assert_called_once()

@@ -6,6 +6,7 @@ dividend- and split-adjusted Yahoo Finance daily bars, with an optional
 SPY > SMA(200) market regime filter and dual-class deduplication.
 """
 
+import datetime
 import logging
 import math
 import sqlite3
@@ -15,7 +16,7 @@ from typing import Literal, TypedDict, override
 import numpy as np
 import pandas as pd
 
-from ....const import Strategies
+from ....const import Strategies, TradeStatus
 from ....database.repositories.market_data_provider import MarketDataProvider
 from ....database.repositories.trade import TradeRepository
 from ....services.telegram import TelegramBot
@@ -262,6 +263,51 @@ def select_anchor_rui_leaders(
     return selected
 
 
+def serialize_anchor_rui_candidate(
+    candidate: AnchorRUICandidate,
+) -> dict[str, object]:
+    """Converts a ranked Anchor RUI candidate into a JSON-serializable mapping."""
+    return {
+        "rank": candidate.rank,
+        "symbol": candidate.symbol,
+        "close_price": round(candidate.close_price, 4),
+        "daily_volatility": round(candidate.daily_volatility, 6),
+        "annualized_volatility": round(candidate.annualized_volatility, 6),
+        "volume": candidate.volume,
+        "dollar_volume": round(candidate.dollar_volume, 2),
+    }
+
+
+def compute_anchor_rui_rebalance_diff(
+    active_symbols: set[str],
+    leaders: list[AnchorRUICandidate],
+    market_regime: MarketRegime,
+) -> dict[str, list[str]]:
+    """Computes simulated month-end entries, exits, and kept positions.
+
+    In CASH regime all active positions exit and no new entries are permitted.
+    In INVEST regime entries and kept lists preserve deterministic rank order.
+    """
+    if market_regime != "INVEST":
+        return {
+            "active_symbols": sorted(active_symbols),
+            "entries": [],
+            "exits": sorted(active_symbols),
+            "kept": [],
+        }
+
+    target_symbols = [candidate.symbol for candidate in leaders]
+    target_symbol_set = set(target_symbols)
+    return {
+        "active_symbols": sorted(active_symbols),
+        "entries": [
+            symbol for symbol in target_symbols if symbol not in active_symbols
+        ],
+        "exits": sorted(active_symbols - target_symbol_set),
+        "kept": [symbol for symbol in target_symbols if symbol in active_symbols],
+    }
+
+
 def _build_signal_context(
     candidate: AnchorRUICandidate,
     market_filter: MarketFilterStatus,
@@ -437,6 +483,66 @@ class AnchorRUIScreener(BaseStrategy[AnchorRUIAnalysisResult]):
             "spy_sma_200": market_filter.spy_sma_200,
             "leaders": leaders,
             "qualified_count": len(ranked_candidates),
+        }
+
+    def get_regime_status(
+        self,
+        *,
+        as_of_market_date: datetime.date | None = None,
+        upcoming_eod_date: datetime.date | None = None,
+    ) -> dict[str, object]:
+        """Returns read-only market regime, top-15 leaders, and rebalance diff."""
+        del upcoming_eod_date
+        analysis_date = (
+            as_of_market_date.strftime("%Y-%m-%d")
+            if as_of_market_date is not None
+            else None
+        )
+        analysis = self.analyze(analysis_date=analysis_date, force_run=True)
+        active_symbols = self._load_active_symbols()
+
+        if not analysis.get("triggered"):
+            return {
+                "triggered": False,
+                "date": analysis.get("date", analysis_date),
+                "requested_date": analysis.get("requested_date", analysis_date),
+                "is_rebalance_day": bool(analysis.get("is_rebalance_day", False)),
+                "error": analysis.get("error"),
+                "leaders": [],
+                "rebalance": {
+                    "active_symbols": sorted(active_symbols),
+                    "entries": [],
+                    "exits": [],
+                    "kept": [],
+                },
+            }
+
+        market_regime: MarketRegime = analysis.get("market_regime", "CASH")
+        leaders = analysis.get("leaders", [])
+        return {
+            "triggered": True,
+            "date": analysis.get("date"),
+            "requested_date": analysis.get("requested_date"),
+            "is_rebalance_day": bool(analysis.get("is_rebalance_day", False)),
+            "market_regime": market_regime,
+            "market_filter_enabled": self.configuration.market_filter_enabled,
+            "spy_close": round(float(analysis.get("spy_close", 0.0)), 4),
+            "spy_sma_200": round(float(analysis.get("spy_sma_200", 0.0)), 4),
+            "qualified_count": int(analysis.get("qualified_count", 0)),
+            "max_positions": self.configuration.maximum_ticker_count,
+            "leaders": [serialize_anchor_rui_candidate(item) for item in leaders],
+            "rebalance": compute_anchor_rui_rebalance_diff(
+                active_symbols, leaders, market_regime
+            ),
+        }
+
+    def _load_active_symbols(self) -> set[str]:
+        """Loads currently ACTIVE Anchor RUI symbols from the trade repository."""
+        trades = self.trade_repository.get_all_by_strategy(self.name)
+        return {
+            str(trade["symbol"]).strip()
+            for trade in trades
+            if trade.get("status") == TradeStatus.ACTIVE and trade.get("symbol")
         }
 
     def _load_yahoo_universe_data(

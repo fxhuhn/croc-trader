@@ -1,5 +1,6 @@
 """REST API routes and webhook ingestion handlers."""
 
+import datetime
 import logging
 import math
 import uuid
@@ -389,42 +390,73 @@ def analyze_wounded_bull_sprint() -> ApiResponse:
     return _debug_single_symbol(Strategies.WoundedBullSprint)
 
 
-@api_blueprint.route("/screener/ndx-momentum", methods=["POST"])
+@api_blueprint.route("/screener/ndx-momentum", methods=["GET", "POST"])
 @require_ip_whitelist
 def analyze_ndx_momentum() -> ApiResponse:
-    """Returns the current market regime and top momentum leaders for NDX.
+    """Returns read-only NDX Momentum regime, ranked leaders, and rebalance diff.
+
+    Accepts optional ``date`` query parameter (YYYY-MM-DD). Does not persist trades.
 
     Returns:
-        ApiResponse: JSON with regime status and top symbols.
+        ApiResponse: JSON with regime status, top leaders, ranked scores, and
+        simulated month-end rebalance diff.
     """
     try:
-        analysis_date = request.args.get("date")
+        parsed_date, date_error = _parse_optional_iso_date(request.args.get("date"))
+        if date_error is not None:
+            return date_error
 
         strategy, err_resp = _get_active_strategy(Strategies.NDXMomentum)
         if err_resp or strategy is None:
             return err_resp or (jsonify({"status": "error"}), 500)
 
-        analysis = strategy.calculate_analysis(
-            analysis_date=analysis_date, force_run=True
-        )
-
-        return (
-            jsonify(
-                {
-                    "status": "success",
-                    "date": analysis.get("date"),
-                    "requested_date": analysis.get("requested_date"),
-                    "is_rebalance_day": analysis.get("is_rebalance_day", False),
-                    "regime": analysis.get("regime_indicators"),
-                    "top_leaders": analysis.get("top_symbols", []),
-                    "error": analysis.get("error"),
-                }
-            ),
-            200,
-        )
+        payload = strategy.get_regime_status(as_of_market_date=parsed_date)
+        return jsonify({"status": "success", **payload}), 200
 
     except Exception as error:
         return _internal_error_response("Error analyzing NDX Momentum", error)
+
+
+def _parse_optional_iso_date(
+    raw_date: str | None,
+) -> tuple[datetime.date | None, ApiResponse | None]:
+    """Parses an optional YYYY-MM-DD query parameter or returns a 400 error."""
+    if not raw_date:
+        return None, None
+    try:
+        return datetime.date.fromisoformat(raw_date.strip()), None
+    except ValueError:
+        return None, (
+            jsonify(
+                {
+                    "status": "error",
+                    "message": "Invalid 'date' format; expected YYYY-MM-DD",
+                }
+            ),
+            400,
+        )
+
+
+@api_blueprint.route("/screener/anchor-rui", methods=["POST"])
+@require_ip_whitelist
+def analyze_anchor_rui() -> ApiResponse:
+    """Returns read-only Anchor RUI market regime, top-15 leaders, and rebalance diff.
+
+    Accepts optional ``date`` query parameter (YYYY-MM-DD). Does not persist trades.
+    """
+    try:
+        parsed_date, date_error = _parse_optional_iso_date(request.args.get("date"))
+        if date_error is not None:
+            return date_error
+
+        strategy, err_resp = _get_active_strategy(Strategies.AnchorRUI)
+        if err_resp or strategy is None:
+            return err_resp or (jsonify({"status": "error"}), 500)
+
+        payload = strategy.get_regime_status(as_of_market_date=parsed_date)
+        return jsonify({"status": "success", **payload}), 200
+    except Exception as error:
+        return _internal_error_response("Error analyzing Anchor RUI", error)
 
 
 def _dispatch_strategy_debug(
@@ -459,6 +491,15 @@ def _dispatch_strategy_debug(
             analysis_date=analysis_date, force_run=True
         )
         return jsonify({"status": "success", **analysis}), 200
+
+    if getattr(strategy, "name", None) == Strategies.AnchorRUI and hasattr(
+        strategy, "get_regime_status"
+    ):
+        parsed_date, date_error = _parse_optional_iso_date(analysis_date)
+        if date_error is not None:
+            return date_error
+        payload = strategy.get_regime_status(as_of_market_date=parsed_date)
+        return jsonify({"status": "success", **payload}), 200
 
     return (
         jsonify(
