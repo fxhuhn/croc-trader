@@ -292,15 +292,25 @@ def run_cache_prewarm(app: Flask) -> None:
 
 
 def run_market_data_update(
-    db_path: Path, telegram_bot: TelegramBot | None = None
+    db_path: Path,
+    telegram_bot: TelegramBot | None = None,
+    *,
+    full_reload: bool = False,
+    provider_mode: str | None = None,
 ) -> None:
-    """Downloads market data (daily).
+    """Downloads market data (daily incremental or full provider resync).
 
     Args:
         db_path: Path to stocks database file.
         telegram_bot: Optional TelegramBot notification instance.
+        full_reload: When True, reloads full history from 2021-01-01.
+        provider_mode: Optional provider override ('auto', 'yahoo', 'tradingview').
     """
-    logger.info("⏰ Scheduler: Starting market data update...")
+    logger.info(
+        "⏰ Scheduler: Starting market data update (full=%s, provider=%s)...",
+        full_reload,
+        provider_mode or "auto",
+    )
     try:
         if telegram_bot is None:
             try:
@@ -330,7 +340,13 @@ def run_market_data_update(
 
         updater = MarketDataUpdater(session_factory, signals_session)
         try:
-            updater.run_update(full_reload=False)
+            if provider_mode is not None:
+                updater.run_update(
+                    full_reload=full_reload,
+                    provider_mode=provider_mode,
+                )
+            else:
+                updater.run_update(full_reload=full_reload)
 
             quality_service = MarketQualityService(updater, telegram_bot=telegram_bot)
             quality_service.perform_gap_check()
@@ -502,6 +518,25 @@ def run_db_maintenance(db_path: Path) -> None:
         logger.info("DB maintenance completed.")
     except Exception as error:
         logger.error("Maintenance error: %s", error)
+
+
+def run_weekend_maintenance(
+    db_path: Path, telegram_bot: TelegramBot | None = None
+) -> None:
+    """Runs weekly weekend maintenance: full Yahoo resync followed by DB VACUUM/ANALYZE.
+
+    Closes transient Yahoo data gaps (e.g. from TradingView fallbacks) and refreshes
+    split/dividend-adjusted histories before compacting stocks.db.
+    """
+    logger.info("⏰ Scheduler: Starting Weekend Maintenance (Yahoo Full-Sync + DB)...")
+    run_market_data_update(
+        db_path,
+        telegram_bot=telegram_bot,
+        full_reload=True,
+        provider_mode="yahoo",
+    )
+    run_db_maintenance(db_path)
+    logger.info("✅ Weekend Maintenance completed.")
 
 
 def run_db_backup(db_path: Path) -> None:

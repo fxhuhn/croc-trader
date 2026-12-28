@@ -28,11 +28,11 @@ from ..services.trade_manager.manager import TradeManagerDependencies
 from ..tasks import (
     run_cache_prewarm,
     run_db_backup,
-    run_db_maintenance,
     run_ignored_symbols_check,
     run_market_data_update,
     run_scheduled_morning_eod_pipeline,
     run_symbol_universe_update,
+    run_weekend_maintenance,
 )
 from ..tools.market_holidays import MarketHolidayChecker
 from ..tools.symbol_filter import SymbolFilter
@@ -276,12 +276,14 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
         replace_existing=True,
     )
 
-    # --- JOB 2: DB Maintenance (Sundays 04:00) ---
+    # --- JOB 2: Weekend Maintenance (Sundays 02:00 Berlin: Yahoo Full-Sync + DB VACUUM/ANALYZE) ---
     scheduler.add_job(
-        func=run_db_maintenance,
+        func=run_weekend_maintenance,
         args=[db_stocks],
-        trigger=CronTrigger(day_of_week="sun", hour=4, timezone=BERLIN_TIMEZONE),
-        id="db_maintenance",
+        trigger=CronTrigger(
+            day_of_week="sun", hour=2, minute=0, timezone=BERLIN_TIMEZONE
+        ),
+        id="weekend_maintenance",
         max_instances=1,
         replace_existing=True,
     )

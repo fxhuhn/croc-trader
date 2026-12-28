@@ -23,6 +23,7 @@ from app.tasks import (
     run_order_generation,
     run_scheduled_morning_eod_pipeline,
     run_symbol_universe_update,
+    run_weekend_maintenance,
 )
 
 
@@ -167,6 +168,55 @@ def test_run_db_maintenance_exception(tmp_path: Path) -> None:
     db_path = tmp_path / "non_existent.db"
     with patch("app.tasks.DatabaseSession", side_effect=RuntimeError("Connect fail")):
         run_db_maintenance(db_path)
+
+
+def test_run_weekend_maintenance_executes_yahoo_full_sync_then_db_maintenance(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "stocks.db"
+    call_order: list[str] = []
+
+    with (
+        patch(
+            "app.tasks.run_market_data_update",
+            side_effect=lambda *args, **kwargs: call_order.append("sync"),
+        ) as mock_sync,
+        patch(
+            "app.tasks.run_db_maintenance",
+            side_effect=lambda *args, **kwargs: call_order.append("db_maintenance"),
+        ) as mock_db_maint,
+    ):
+        run_weekend_maintenance(db_path)
+
+    assert call_order == ["sync", "db_maintenance"]
+    mock_sync.assert_called_once_with(
+        db_path,
+        telegram_bot=None,
+        full_reload=True,
+        provider_mode="yahoo",
+    )
+    mock_db_maint.assert_called_once_with(db_path)
+
+
+def test_run_market_data_update_forwards_full_yahoo_parameters(tmp_path: Path) -> None:
+    dummy_db = tmp_path / "stocks.db"
+
+    with (
+        patch("app.tasks.DatabaseSession", spec=DatabaseSession),
+        patch("app.tasks.MarketDataUpdater") as mock_updater_class,
+        patch("app.tasks.MarketQualityService"),
+    ):
+        run_market_data_update(
+            dummy_db,
+            telegram_bot=MagicMock(),
+            full_reload=True,
+            provider_mode="yahoo",
+        )
+
+    mock_updater_class.return_value.run_update.assert_called_once_with(
+        full_reload=True,
+        provider_mode="yahoo",
+    )
 
 
 def test_run_db_backup(tmp_path: Path) -> None:

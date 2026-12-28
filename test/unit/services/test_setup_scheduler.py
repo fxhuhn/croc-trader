@@ -59,3 +59,34 @@ def test_configure_scheduler_uses_zoneinfo_timezones() -> None:
         for job_id, trigger in triggers_by_id.items():
             if job_id != "market_data_update_ny":
                 assert trigger.timezone == ZoneInfo("Europe/Berlin")
+
+
+def test_configure_scheduler_weekend_maintenance_schedule() -> None:
+    """Verifies weekend_maintenance runs Sundays at 02:00 Berlin with max_instances=1."""
+    from app.tasks import run_weekend_maintenance
+
+    mock_app = MagicMock()
+    mock_app.extensions = {"trade_manager": MagicMock()}
+    mock_config = MagicMock()
+    mock_config.get_db_path.return_value = "data/stocks.db"
+
+    with patch("app.services.setup.BackgroundScheduler") as mock_scheduler_class:
+        mock_scheduler = MagicMock()
+        mock_scheduler_class.return_value = mock_scheduler
+
+        configure_scheduler(mock_app, mock_config)
+
+        weekend_calls = [
+            call
+            for call in mock_scheduler.add_job.call_args_list
+            if call.kwargs.get("id") == "weekend_maintenance"
+        ]
+        assert len(weekend_calls) == 1
+        assert weekend_calls[0].kwargs.get("func") is run_weekend_maintenance
+        assert weekend_calls[0].kwargs.get("max_instances") == 1
+        trigger = weekend_calls[0].kwargs.get("trigger")
+        assert trigger is not None
+        assert "sun" in str(trigger)
+        assert "hour='2'" in str(trigger)
+        assert "minute='0'" in str(trigger)
+        assert trigger.timezone == ZoneInfo("Europe/Berlin")
