@@ -4,12 +4,12 @@ Provides exhaustive Boundary Value Analysis (BVA), Hypothesis Property-Based Fuz
 and Zero Lookahead-Bias validation for the Two Percent Screener and Trade Manager strategies.
 """
 
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from app.const import Strategies, TradeStatus
@@ -298,9 +298,10 @@ def test_hypothesis_two_percent_entry_discount_invariants(close_price: float) ->
         min_value=1.0, max_value=5000.0, allow_nan=False, allow_infinity=False
     ),
 )
+@example(budget=999999.0, entry_price=1.1)
 @settings(max_examples=100, deadline=None)
 def test_hypothesis_two_percent_order_sizing(budget: float, entry_price: float) -> None:
-    """Invariant: Generated entry order quantity is non-negative integer = int(budget / price)."""
+    """Invariant: Generated entry order quantity uses Decimal ROUND_FLOOR division."""
     strategy = TwoPercentTradeStrategy()
     trade = {
         "id": 1,
@@ -310,11 +311,15 @@ def test_hypothesis_two_percent_order_sizing(budget: float, entry_price: float) 
     }
 
     order = strategy._generate_entry_order(trade, pd.DataFrame(), budget=budget)
-    expected_qty = int(budget / entry_price)
+    expected_quantity = int(
+        (Decimal(str(budget)) / Decimal(str(entry_price))).quantize(
+            Decimal("1"), rounding=ROUND_FLOOR
+        )
+    )
 
-    if expected_qty >= 1:
+    if expected_quantity >= 1:
         assert order is not None
-        assert order.quantity == expected_qty
+        assert order.quantity == expected_quantity
         assert isinstance(order.quantity, int)
     else:
         assert order is None
