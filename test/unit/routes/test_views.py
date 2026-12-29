@@ -1363,8 +1363,7 @@ def test_view_analytics_monthly_matrix_returns_correct_response(
         assert b"Frequenz-Modell (EV/M)" in response.data
         assert b"SPY (S&amp;P 500)" in response.data
         assert b"QQQ (Nasdaq 100)" in response.data
-        assert b"Silo Slots (P95)" in response.data
-        assert b"Silo Slots (P90)" in response.data
+        assert b"Allokations-Empfehlung" not in response.data
         assert b'title="Croc Setup"' not in response.data
         assert b"<span>Croc Setup</span>" not in response.data
 
@@ -1413,16 +1412,9 @@ def test_view_analytics_monthly_matrix_portfolio_models(
         assert b"Frequenz-Modell (EV/M)" in response.data
         assert b"Risikoadjustiert (Max-Sharpe)" in response.data
         assert b"Risikoadjustiert (Risk Parity)" in response.data
-
-        # Section 4: Allokations-Empfehlung rendered
-        assert b"Allokations-Empfehlung" in response.data
-        assert b"100.000 $ Portfolio" in response.data
-        assert b"Silo Budget / Trade" in response.data
-        assert b"Pool Budget / Trade" in response.data
-        assert "Σ Core-Strategien".encode() in response.data
-        assert "Σ Satellite-Strategien".encode() in response.data
-        assert "Σ Gesamt-Portfolio".encode() in response.data
-        assert b"Modell:" in response.data
+        assert "1/Active-Vol (Basis 1,0×)".encode() in response.data
+        assert "1/Active-Vol (Ziel 2,0×)".encode() in response.data
+        assert b"Allokations-Empfehlung" not in response.data
 
 
 def test_view_analytics_monthly_matrix_excludes_croc_trades(
