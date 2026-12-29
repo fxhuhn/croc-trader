@@ -34,6 +34,7 @@ TARGET_SMOKE_ROUTES: tuple[str, ...] = (
     "/trades/bounce-bandit",
     "/trades/wounded-bull-sprint",
     "/trades/ikarus-fade",
+    "/trades/anchor-rui",
     "/screener",
     "/screener/dip-buyer",
     "/screener/turnover",
@@ -44,6 +45,7 @@ TARGET_SMOKE_ROUTES: tuple[str, ...] = (
     "/screener/bounce-bandit",
     "/screener/wounded-bull-sprint",
     "/screener/ikarus-fade",
+    "/screener/anchor-rui",
 )
 
 
