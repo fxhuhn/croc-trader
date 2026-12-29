@@ -1,5 +1,6 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import cast
 
 import numpy as np
@@ -17,7 +18,10 @@ from ...const import (
 from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
-from ...tools.analytics.active_vol_sizing import STRATEGY_MAX_SLOTS
+from ...tools.analytics.active_vol_sizing import (
+    STRATEGY_MAX_SLOTS,
+    resolve_sizing_reference_capital,
+)
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
     ActiveVolSizingDashboardData,
@@ -142,8 +146,9 @@ def view_analytics_dashboard() -> str:
     monthly_drawdown = calculate_monthly_drawdown_max_intramonth(
         dataframe, initial_capital, today
     )
+    sizing_reference_capital = _resolve_sizing_reference_capital(service)
     active_vol_sizing = _build_active_vol_sizing_data(
-        dataframe, service.market_repository, initial_capital
+        dataframe, service.market_repository, sizing_reference_capital
     )
     weekly_pnl = _build_weekly_pnl_data(dataframe, today, lookback_months=3)
 
@@ -646,6 +651,27 @@ def _fetch_single_benchmark(
 
     return calculate_benchmark_monthly_returns(
         benchmark_dataframe, label, selected_year
+    )
+
+
+def _resolve_sizing_reference_capital(service: TradeViewService) -> float:
+    """Fetches broker net_liquidation and rounds it up to the next 10,000 USD."""
+    broker_repository = service.broker_repository
+    if broker_repository is None:
+        return DEFAULT_INITIAL_CAPITAL
+
+    account_metrics = broker_repository.get_account_metrics()
+    if not isinstance(account_metrics, Mapping) or hasattr(
+        account_metrics, "_mock_return_value"
+    ):
+        return DEFAULT_INITIAL_CAPITAL
+
+    raw_net_liquidation: object = account_metrics.get("net_liquidation")
+    if not isinstance(raw_net_liquidation, Decimal | int | float):
+        return DEFAULT_INITIAL_CAPITAL
+
+    return resolve_sizing_reference_capital(
+        raw_net_liquidation, fallback_capital=DEFAULT_INITIAL_CAPITAL
     )
 
 

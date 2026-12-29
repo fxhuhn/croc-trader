@@ -1843,6 +1843,139 @@ def test_view_analytics_dashboard_kelly_scaling_and_active_trades(
         assert b"Strategy Overview" in response.data
 
 
+def test_view_analytics_dashboard_uses_rounded_broker_net_liquidation_for_sizing_only(
+    test_application: Flask,
+    test_client: FlaskClient,
+) -> None:
+    """Verifies broker net_liquidation rounds up to 10k for sizing while keeping RoR at 100k."""
+    current_year = pd.Timestamp.now().year
+    mock_trades = [
+        {
+            "id": 1,
+            "symbol": "AAPL",
+            "entry_date": f"{current_year}-01-05",
+            "exit_date": f"{current_year}-01-10",
+            "entry_price": 100.0,
+            "exit_price": 110.0,
+            "initial_size": 100.0,
+            "realized_pnl": 1000.0,
+            "strategy": Strategies.DipBuyer.value,
+            "stop_loss": 95.0,
+        },
+        {
+            "id": 2,
+            "symbol": "MSFT",
+            "entry_date": f"{current_year}-01-12",
+            "exit_date": f"{current_year}-01-18",
+            "entry_price": 100.0,
+            "exit_price": 105.0,
+            "initial_size": 100.0,
+            "realized_pnl": 500.0,
+            "strategy": Strategies.DipBuyer.value,
+            "stop_loss": 95.0,
+        },
+    ]
+
+    recorded_contexts: list[dict[str, Any]] = []
+
+    def _capture_context(
+        sender: Flask, template: Any, context: dict[str, Any], **extra: Any
+    ) -> None:
+        del sender, template, extra
+        recorded_contexts.append(context)
+
+    with (
+        template_rendered.connected_to(_capture_context, test_application),
+        patch(
+            "app.routes.views.analytics._get_trade_view_service"
+        ) as mock_trade_service,
+    ):
+        mock_service = mock_trade_service.return_value
+        mock_service.get_trades.side_effect = [mock_trades, []]
+        mock_service.resolve_strategy.return_value = Strategies.DipBuyer.value
+        mock_service.market_repository.get_batch_history_raw.return_value = (
+            pd.DataFrame()
+        )
+        mock_service.broker_repository.get_account_metrics.return_value = {
+            "account_id": "U123456",
+            "net_liquidation": Decimal("123450.25"),
+            "total_cash_value": Decimal("25000.00"),
+            "available_funds": Decimal("25000.00"),
+            "maint_margin_req": Decimal("0.00"),
+            "cushion_pct": 1.0,
+            "buying_power": Decimal("50000.00"),
+        }
+
+        response = test_client.get("/analytics")
+
+    assert response.status_code == 200
+    assert b"Referenzkonto: 130.000&nbsp;$" in response.data
+    assert len(recorded_contexts) == 1
+    context = recorded_contexts[0]
+    assert context["active_vol_sizing"]["initial_capital"] == pytest.approx(130_000.0)
+    # Historical strategy RoR stays anchored to DEFAULT_INITIAL_CAPITAL (100,000 USD): 1500 / 100000 = 1.5%
+    dip_buyer_row = next(
+        row for row in context["strategies"] if row["name"] == "Dip Buyer"
+    )
+    assert dip_buyer_row["metrics"]["ror"] == "1.50%"
+
+
+@pytest.mark.parametrize("broker_metrics_state", ["no_repo", "none_metrics"])
+def test_view_analytics_dashboard_sizing_capital_falls_back_to_default(
+    test_application: Flask,
+    test_client: FlaskClient,
+    broker_metrics_state: str,
+) -> None:
+    """Verifies sizing reference capital falls back to 100,000 USD without broker metrics."""
+    current_year = pd.Timestamp.now().year
+    mock_trades = [
+        {
+            "id": 1,
+            "symbol": "AAPL",
+            "entry_date": f"{current_year}-01-05",
+            "exit_date": f"{current_year}-01-10",
+            "entry_price": 100.0,
+            "exit_price": 110.0,
+            "initial_size": 100.0,
+            "realized_pnl": 1000.0,
+            "strategy": Strategies.DipBuyer.value,
+            "stop_loss": 95.0,
+        },
+    ]
+
+    recorded_contexts: list[dict[str, Any]] = []
+
+    def _capture_context(
+        sender: Flask, template: Any, context: dict[str, Any], **extra: Any
+    ) -> None:
+        del sender, template, extra
+        recorded_contexts.append(context)
+
+    with (
+        template_rendered.connected_to(_capture_context, test_application),
+        patch(
+            "app.routes.views.analytics._get_trade_view_service"
+        ) as mock_trade_service,
+    ):
+        mock_service = mock_trade_service.return_value
+        mock_service.get_trades.side_effect = [mock_trades, []]
+        mock_service.resolve_strategy.return_value = Strategies.DipBuyer.value
+        mock_service.market_repository.get_batch_history_raw.return_value = (
+            pd.DataFrame()
+        )
+        if broker_metrics_state == "no_repo":
+            mock_service.broker_repository = None
+        else:
+            mock_service.broker_repository.get_account_metrics.return_value = None
+
+        response = test_client.get("/analytics")
+
+    assert response.status_code == 200
+    assert recorded_contexts[0]["active_vol_sizing"][
+        "initial_capital"
+    ] == pytest.approx(100_000.0)
+
+
 def test_view_analytics_monthly_matrix_year_2023_and_zero_open_prices(
     test_client: FlaskClient,
 ) -> None:

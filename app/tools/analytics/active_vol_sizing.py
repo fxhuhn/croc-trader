@@ -7,6 +7,7 @@ single-strategy concentration limits, and exogenous overnight-gap stress tests.
 
 import math
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import TypedDict
 
 import numpy as np
@@ -37,6 +38,7 @@ INDEX_GAP_SHOCK: float = 0.10
 STOCK_GAP_SHOCK: float = 0.15
 REG_T_MAINTENANCE_RATIO: float = 0.25
 SLOT_USD_ROUNDING_STEP: float = 100.0
+REFERENCE_CAPITAL_ROUNDING_STEP: Decimal = Decimal("10000")
 SCENARIO_FACTOR_15: float = 1.5
 SCENARIO_FACTOR_18: float = 1.8
 SCENARIO_FACTOR_20: float = 2.0
@@ -169,6 +171,30 @@ class ActiveVolSizingDashboardData(TypedDict):
     scenario_15: ActiveVolScenarioKpis
     scenario_18: ActiveVolScenarioKpis
     scenario_20: ActiveVolScenarioKpis
+
+
+def resolve_sizing_reference_capital(
+    net_liquidation: Decimal | float | int | None,
+    *,
+    fallback_capital: float = 100_000.0,
+) -> float:
+    """Rounds broker Net Liquidation up to the next 10,000 USD step for sizing budgets.
+
+    Falls back to ``fallback_capital`` when no valid positive broker account equity
+    is available.
+    """
+    if net_liquidation is None or isinstance(net_liquidation, bool):
+        return fallback_capital
+    try:
+        equity = Decimal(str(net_liquidation))
+    except InvalidOperation:
+        return fallback_capital
+    if not equity.is_finite() or equity <= Decimal("0"):
+        return fallback_capital
+    steps = (equity / REFERENCE_CAPITAL_ROUNDING_STEP).to_integral_value(
+        rounding=ROUND_CEILING
+    )
+    return float(steps * REFERENCE_CAPITAL_ROUNDING_STEP)
 
 
 def calculate_active_vol_sizing_dashboard(

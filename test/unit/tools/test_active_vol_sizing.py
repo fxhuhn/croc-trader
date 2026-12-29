@@ -1,5 +1,7 @@
 """Unit and boundary tests for the 1/Active-Vol portfolio sizing module."""
 
+from decimal import Decimal
+
 import pandas as pd
 import pytest
 
@@ -9,6 +11,7 @@ from app.tools.analytics.active_vol_sizing import (
     PROBATION_BASE_WEIGHT,
     calculate_active_vol_group_allocations,
     calculate_active_vol_sizing_dashboard,
+    resolve_sizing_reference_capital,
 )
 
 
@@ -345,3 +348,32 @@ def test_ikarus_fade_short_mtm_captures_adverse_rally_drawdown() -> None:
     )
     # Adverse +20% rally on a short with 8 slots & 1.5x factor -> negative MTM drawdown
     assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] < -2.0
+
+
+@pytest.mark.parametrize(
+    ("net_liquidation", "expected_capital"),
+    [
+        (Decimal("100000.00"), 100_000.0),
+        (Decimal("100000.01"), 110_000.0),
+        (Decimal("99999.99"), 100_000.0),
+        (Decimal("123456.78"), 130_000.0),
+        (Decimal("5432.10"), 10_000.0),
+        (145_000.5, 150_000.0),
+        (200_000, 200_000.0),
+        (None, 100_000.0),
+        (Decimal("0"), 100_000.0),
+        (Decimal("-5000.00"), 100_000.0),
+        (Decimal("NaN"), 100_000.0),
+        (Decimal("Infinity"), 100_000.0),
+        (float("nan"), 100_000.0),
+        (True, 100_000.0),
+        (False, 100_000.0),
+    ],
+)
+def test_resolve_sizing_reference_capital_rounds_up_to_10k_and_falls_back(
+    net_liquidation: Decimal | float | int | None,
+    expected_capital: float,
+) -> None:
+    assert resolve_sizing_reference_capital(net_liquidation) == pytest.approx(
+        expected_capital
+    )
