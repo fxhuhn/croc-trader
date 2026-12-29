@@ -163,19 +163,9 @@ def _build_portfolio_models_matrix_rows(
     av_20_pcts: list[float] = []
 
     for month_idx in range(12):
-        if month_idx == 0:
-            evm_pcts.append(raw_standard_monthly[0])
-            ms_pcts.append(raw_standard_monthly[0])
-            rp_pcts.append(raw_standard_monthly[0])
-            av_10_pcts.append(raw_standard_monthly[0])
-            av_20_pcts.append(2.0 * raw_standard_monthly[0])
-            continue
-
-        prior_month_end = pd.Timestamp(
-            year=selected_year, month=month_idx, day=1
-        ) + pd.offsets.MonthEnd(0)
+        month_start = pd.Timestamp(year=selected_year, month=month_idx + 1, day=1)
         slice_df = (
-            dataframe[dataframe["exit_date_dt"] <= prior_month_end]
+            dataframe[dataframe["exit_date_dt"] < month_start]
             if not dataframe.empty
             else pd.DataFrame()
         )

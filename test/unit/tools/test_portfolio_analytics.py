@@ -984,3 +984,285 @@ def test_calculate_monthly_matrix_data_include_models_false_matches_portfolio_ro
     assert fast_portfolio == full_portfolio
     assert len(full_models) > 0
     assert fast_models == []
+
+
+def test_monthly_matrix_january_uses_prior_year_walk_forward_weights() -> None:
+    """January of a subsequent year must weight models using prior-year history."""
+    rows = [
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2026-03-02",
+            "exit_date": "2026-03-10",
+            "exit_date_dt": pd.Timestamp("2026-03-10"),
+            "realized_pnl": 150.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "dip_buyer",
+            "symbol": "MSFT",
+            "entry_date": "2026-09-01",
+            "exit_date": "2026-09-10",
+            "exit_date_dt": pd.Timestamp("2026-09-10"),
+            "realized_pnl": 120.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "turnover_timing_0.5",
+            "symbol": "NVDA",
+            "entry_date": "2026-04-01",
+            "exit_date": "2026-04-10",
+            "exit_date_dt": pd.Timestamp("2026-04-10"),
+            "realized_pnl": -80.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "turnover_timing_0.5",
+            "symbol": "META",
+            "entry_date": "2026-10-01",
+            "exit_date": "2026-10-10",
+            "exit_date_dt": pd.Timestamp("2026-10-10"),
+            "realized_pnl": -60.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        # January 2027 realized returns: Dip Buyer +10.0%, Turnover -2.0%
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2027-01-04",
+            "exit_date": "2027-01-12",
+            "exit_date_dt": pd.Timestamp("2027-01-12"),
+            "realized_pnl": 100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "turnover_timing_0.5",
+            "symbol": "NVDA",
+            "entry_date": "2027-01-05",
+            "exit_date": "2027-01-15",
+            "exit_date_dt": pd.Timestamp("2027-01-15"),
+            "realized_pnl": -20.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+    trades_dataframe = pd.DataFrame(rows)
+    groups = {
+        "Dip Buyer": ["dip_buyer"],
+        "Turnover": ["turnover_timing_0.5"],
+    }
+
+    _, _, model_rows = calculate_monthly_matrix_data(
+        trades_dataframe, selected_year=2027, strategy_groups=groups
+    )
+    models_by_key = {row["key"]: row for row in model_rows}
+
+    # Equal Weight: (10.0 + (-2.0)) / 2 = +4.0%
+    assert models_by_key["standard"]["months"][0] == pytest.approx(4.0)
+    # EV/M assigns 100% weight to Dip Buyer (positive EV in 2026) -> +10.0%
+    assert models_by_key["evm"]["months"][0] == pytest.approx(10.0)
+    assert models_by_key["evm"]["gesamt"] == pytest.approx(10.0)
+    # Max-Sharpe favors positive-mean Dip Buyer over negative-mean Turnover
+    assert (
+        models_by_key["max_sharpe"]["months"][0]
+        > models_by_key["standard"]["months"][0]
+    )
+
+
+def test_monthly_matrix_january_includes_year_end_intraday_timestamp_and_blocks_lookahead() -> (
+    None
+):
+    """Dec 31 intraday timestamps belong to Jan walk-forward; future 2027 trades must not."""
+    base_rows = [
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2026-12-20",
+            "exit_date": "2026-12-31 16:00:00",
+            "exit_date_dt": pd.Timestamp("2026-12-31 16:00:00"),
+            "realized_pnl": 200.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "turnover_timing_0.5",
+            "symbol": "NVDA",
+            "entry_date": "2026-12-20",
+            "exit_date": "2026-12-31 16:00:00",
+            "exit_date_dt": pd.Timestamp("2026-12-31 16:00:00"),
+            "realized_pnl": -100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2027-01-04",
+            "exit_date": "2027-01-12",
+            "exit_date_dt": pd.Timestamp("2027-01-12"),
+            "realized_pnl": 100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "turnover_timing_0.5",
+            "symbol": "NVDA",
+            "entry_date": "2027-01-04",
+            "exit_date": "2027-01-12",
+            "exit_date_dt": pd.Timestamp("2027-01-12"),
+            "realized_pnl": -20.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+    future_row = {
+        "strategy": "turnover_timing_0.5",
+        "symbol": "NVDA",
+        "entry_date": "2027-02-01",
+        "exit_date": "2027-02-10",
+        "exit_date_dt": pd.Timestamp("2027-02-10"),
+        "realized_pnl": 50000.0,
+        "entry_price": 100.0,
+        "initial_size": 10.0,
+    }
+    groups = {
+        "Dip Buyer": ["dip_buyer"],
+        "Turnover": ["turnover_timing_0.5"],
+    }
+
+    _, _, baseline_models = calculate_monthly_matrix_data(
+        pd.DataFrame(base_rows), selected_year=2027, strategy_groups=groups
+    )
+    _, _, perturbed_models = calculate_monthly_matrix_data(
+        pd.DataFrame([*base_rows, future_row]),
+        selected_year=2027,
+        strategy_groups=groups,
+    )
+
+    baseline_by_key = {row["key"]: row for row in baseline_models}
+    perturbed_by_key = {row["key"]: row for row in perturbed_models}
+
+    # Dec 31 16:00 trade must be included -> EV/M gives 100% to Dip Buyer (+10.0%)
+    assert baseline_by_key["evm"]["months"][0] == pytest.approx(10.0)
+    # Future Feb 2027 outlier must not alter any model's January 2027 return
+    for key in (
+        "standard",
+        "evm",
+        "max_sharpe",
+        "risk_parity",
+        "active_vol_10",
+        "active_vol_20",
+    ):
+        assert perturbed_by_key[key]["months"][0] == pytest.approx(
+            baseline_by_key[key]["months"][0]
+        )
+
+
+def test_monthly_matrix_january_falls_back_to_equal_weight_without_prior_history() -> (
+    None
+):
+    """When no prior-year trades exist, all January models fall back to Equal Weight."""
+    rows = [
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2027-01-04",
+            "exit_date": "2027-01-12",
+            "exit_date_dt": pd.Timestamp("2027-01-12"),
+            "realized_pnl": 100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "turnover_timing_0.5",
+            "symbol": "NVDA",
+            "entry_date": "2027-01-05",
+            "exit_date": "2027-01-15",
+            "exit_date_dt": pd.Timestamp("2027-01-15"),
+            "realized_pnl": -20.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+    groups = {
+        "Dip Buyer": ["dip_buyer"],
+        "Turnover": ["turnover_timing_0.5"],
+    }
+
+    _, _, model_rows = calculate_monthly_matrix_data(
+        pd.DataFrame(rows), selected_year=2027, strategy_groups=groups
+    )
+    models_by_key = {row["key"]: row for row in model_rows}
+
+    assert models_by_key["standard"]["months"][0] == pytest.approx(4.0)
+    for key in ("evm", "max_sharpe", "risk_parity", "active_vol_10"):
+        assert models_by_key[key]["months"][0] == pytest.approx(4.0)
+    assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(8.0)
+
+
+def test_monthly_matrix_january_unseen_strategy_gets_zero_weight_without_lookahead() -> (
+    None
+):
+    """A strategy with 0 trades in 2026 must receive 0% walk-forward weight in Jan 2027."""
+    rows = [
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2026-06-01",
+            "exit_date": "2026-06-10",
+            "exit_date_dt": pd.Timestamp("2026-06-10"),
+            "realized_pnl": 100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "dip_buyer",
+            "symbol": "MSFT",
+            "entry_date": "2026-09-01",
+            "exit_date": "2026-09-10",
+            "exit_date_dt": pd.Timestamp("2026-09-10"),
+            "realized_pnl": 80.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        # Jan 2027: Dip Buyer +10.0%, brand-new Anchor RUI -6.0%
+        {
+            "strategy": "dip_buyer",
+            "symbol": "AAPL",
+            "entry_date": "2027-01-04",
+            "exit_date": "2027-01-12",
+            "exit_date_dt": pd.Timestamp("2027-01-12"),
+            "realized_pnl": 100.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+        {
+            "strategy": "anchor_rui",
+            "symbol": "JNJ",
+            "entry_date": "2027-01-04",
+            "exit_date": "2027-01-20",
+            "exit_date_dt": pd.Timestamp("2027-01-20"),
+            "realized_pnl": -60.0,
+            "entry_price": 100.0,
+            "initial_size": 10.0,
+        },
+    ]
+    groups = {
+        "Dip Buyer": ["dip_buyer"],
+        "Anchor RUI": ["anchor_rui"],
+    }
+
+    _, _, model_rows = calculate_monthly_matrix_data(
+        pd.DataFrame(rows), selected_year=2027, strategy_groups=groups
+    )
+    models_by_key = {row["key"]: row for row in model_rows}
+
+    assert models_by_key["standard"]["months"][0] == pytest.approx(2.0)
+    for key in ("evm", "max_sharpe", "risk_parity", "active_vol_10"):
+        assert models_by_key[key]["months"][0] == pytest.approx(10.0)
+    assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(20.0)
