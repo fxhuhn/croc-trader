@@ -1417,6 +1417,31 @@ def test_view_analytics_monthly_matrix_portfolio_models(
         assert b"Allokations-Empfehlung" not in response.data
 
 
+def test_view_analytics_monthly_matrix_keeps_current_year_2027_when_viewing_2026(
+    test_client: FlaskClient,
+) -> None:
+    """Verifies that 2027 stays in available_years in 2027 even when viewing ?year=2026."""
+    import datetime as dt
+
+    import pandas as pd
+
+    with (
+        patch(
+            "app.routes.views.analytics.get_current_us_trading_date",
+            return_value=dt.date(2027, 1, 4),
+        ),
+        patch("app.routes.views.analytics._get_trade_view_service") as mock_svc,
+    ):
+        mock_svc.return_value.get_trades.return_value = []
+        mock_svc.return_value.market_repository.get_symbol_history_raw.return_value = (
+            pd.DataFrame()
+        )
+        response = test_client.get("/analytics/monthly-matrix?year=2026")
+        assert response.status_code == 200
+        assert b'value="2027"' in response.data
+        assert b'value="2026"' in response.data
+
+
 def test_view_analytics_monthly_matrix_excludes_croc_trades(
     test_client: FlaskClient,
 ) -> None:

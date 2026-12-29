@@ -571,10 +571,7 @@ def view_analytics_monthly_matrix() -> str:
     current_year = get_current_us_trading_date().year
     selected_year = parse_clamped_int_param("year", current_year)
 
-    available_years = [2024, 2025, 2026]
-    if selected_year not in available_years:
-        available_years.append(selected_year)
-        available_years.sort()
+    available_years = sorted({*range(2024, max(2026, current_year) + 1), selected_year})
 
     month_names = [
         "Jan",
