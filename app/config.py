@@ -339,9 +339,14 @@ def _extract_strategy_configs(
 def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
     """Parses portfolio strategy budgets from raw dictionary."""
     if not portfolio_data or "strategies" not in portfolio_data:
+        logger.warning(
+            "No 'portfolio.strategies' section in settings.yaml; "
+            "using default sizing for all strategies."
+        )
         return PortfolioConfig()
 
     strat_configs = _extract_strategy_configs(portfolio_data["strategies"])
+    consumed_keys: set[str] = set()
 
     def get_strat_config(
         name: str,
@@ -349,16 +354,25 @@ def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
         default_risk: Decimal = _ZERO_DECIMAL,
     ) -> PortfolioStrategyConfig:
         if name in strat_configs:
+            consumed_keys.add(name)
             return strat_configs[name]
+        if default_budget > _ZERO_DECIMAL:
+            logger.warning(
+                "Portfolio sizing for '%s' not found in settings.yaml; "
+                "using default budget=%s USD.",
+                name,
+                default_budget,
+            )
         return PortfolioStrategyConfig(budget=default_budget, risk_amount=default_risk)
 
     def get_optional_strat_config(*names: str) -> PortfolioStrategyConfig | None:
         for name in names:
             if name in strat_configs:
+                consumed_keys.add(name)
                 return strat_configs[name]
         return None
 
-    return PortfolioConfig(
+    portfolio_config = PortfolioConfig(
         dip_buyer=get_strat_config("dip_buyer", default_budget=Decimal("2500")),
         turnover_timing=get_strat_config(
             "turnover_timing", default_budget=Decimal("2500")
@@ -385,6 +399,14 @@ def _parse_portfolio_config(portfolio_data: dict[str, Any]) -> PortfolioConfig:
         ikarus_fade=get_strat_config("ikarus_fade", default_budget=Decimal("10000")),
         anchor_rui=get_strat_config("anchor_rui", default_budget=Decimal("6666.67")),
     )
+
+    for unknown_key in sorted(set(strat_configs) - consumed_keys):
+        logger.warning(
+            "Unknown portfolio strategy key '%s' in settings.yaml (ignored).",
+            unknown_key,
+        )
+
+    return portfolio_config
 
 
 def _parse_order_overrides(

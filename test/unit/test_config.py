@@ -306,3 +306,23 @@ def test_default_yaml_omits_unset_turnover_variant_fields(tmp_path: Path) -> Non
     portfolio_section = raw_yaml["portfolio"]
     assert "turnover_timing_0_5" not in portfolio_section
     assert "turnover_timing_1_0" not in portfolio_section
+
+
+def test_parse_portfolio_config_logs_warning_on_default_fallback_and_unknown_key(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Verifies startup warnings when a strategy falls back to default or has a typo."""
+    with caplog.at_level("WARNING", logger="Config"):
+        _parse_portfolio_config(
+            {
+                "strategies": {
+                    "BounceBandit": {"budget": 20000.0},
+                }
+            }
+        )
+
+    assert "Unknown portfolio strategy key 'BounceBandit'" in caplog.text
+    assert (
+        "Portfolio sizing for 'bounce_bandit' not found in settings.yaml; "
+        "using default budget=10000 USD." in caplog.text
+    )
