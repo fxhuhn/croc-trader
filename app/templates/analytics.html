@@ -507,14 +507,14 @@
 
     <!-- Section 7: Portfolio-Sizing & Budget-Empfehlung (1/Active-Vol) -->
     {% if active_vol_sizing and active_vol_sizing.has_data %}
-    {% set s15 = active_vol_sizing.scenario_15 %}
+    {% set default_sc = active_vol_sizing.scenario_20 %}
     <section class="mb-8 md:mb-12">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             {{ render_section_header("Portfolio-Sizing & Budget-Empfehlung (1/Active-Vol)", icon="shield") }}
             <!-- Budget Multiplier Toggle -->
             <div class="inline-flex p-1 bg-slate-200/80 rounded-xl self-start sm:self-auto text-xs font-medium">
                 <button type="button" id="toggle-sizing-15" onclick="switchSizingFactor('1.5')"
-                    class="px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold">
+                    class="px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900">
                     1,5&times; Defensiv
                 </button>
                 <button type="button" id="toggle-sizing-18" onclick="switchSizingFactor('1.8')"
@@ -522,7 +522,7 @@
                     1,8&times; Ausgewogen
                 </button>
                 <button type="button" id="toggle-sizing-20" onclick="switchSizingFactor('2.0')"
-                    class="px-3 py-1.5 rounded-lg transition-all duration-200 text-slate-600 hover:text-slate-900">
+                    class="px-3 py-1.5 rounded-lg transition-all duration-200 bg-white text-indigo-600 shadow-sm font-bold">
                     2,0&times; Ziel
                 </button>
             </div>
@@ -534,8 +534,8 @@
                 <div class="text-slate-600 text-xs uppercase font-bold tracking-wider mb-1">
                     {{ 'MTM Max Drawdown' if active_vol_sizing.is_mtm else 'Closed Max Drawdown' }}
                 </div>
-                <div id="sizing-kpi-dd" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums {{ 'text-rose-600' if s15.mtm_max_drawdown_pct < 0 else 'text-slate-500' }}">
-                    {{ s15.mtm_max_drawdown_pct | de_number(2) }}&nbsp;%
+                <div id="sizing-kpi-dd" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums {{ 'text-rose-600' if default_sc.mtm_max_drawdown_pct < 0 else 'text-slate-500' }}">
+                    {{ default_sc.mtm_max_drawdown_pct | de_number(2) }}&nbsp;%
                 </div>
             </article>
 
@@ -543,8 +543,8 @@
                 <div class="text-slate-600 text-xs uppercase font-bold tracking-wider mb-1">
                     Exposure P90
                 </div>
-                <div id="sizing-kpi-p90" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums {{ 'text-emerald-600' if s15.p90_within_limit else 'text-rose-600' }}">
-                    {{ s15.exposure_p90_pct | de_number(1) }}&nbsp;%
+                <div id="sizing-kpi-p90" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums {{ 'text-emerald-600' if default_sc.p90_within_limit else 'text-rose-600' }}">
+                    {{ default_sc.exposure_p90_pct | de_number(1) }}&nbsp;%
                 </div>
             </article>
 
@@ -553,7 +553,7 @@
                     Exposure Peak
                 </div>
                 <div id="sizing-kpi-peak" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums text-slate-900">
-                    {{ s15.exposure_peak_pct | de_number(1) }}&nbsp;%
+                    {{ default_sc.exposure_peak_pct | de_number(1) }}&nbsp;%
                 </div>
             </article>
 
@@ -561,8 +561,8 @@
                 <div class="text-slate-600 text-xs uppercase font-bold tracking-wider mb-1">
                     Gap-Puffer (Reg-T)
                 </div>
-                <div id="sizing-kpi-buffer" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums {{ 'text-emerald-600' if s15.gap_buffer_reg_t_pct > 0 else 'text-rose-600' }}">
-                    {{ s15.gap_buffer_reg_t_pct | de_number(1, prefix_plus=True) }}&nbsp;%
+                <div id="sizing-kpi-buffer" class="text-2xl md:text-3xl font-bold leading-none font-sans tabular-nums {{ 'text-emerald-600' if default_sc.gap_buffer_reg_t_pct > 0 else 'text-rose-600' }}">
+                    {{ default_sc.gap_buffer_reg_t_pct | de_number(1, prefix_plus=True) }}&nbsp;%
                 </div>
             </article>
         </div>
@@ -634,13 +634,13 @@
                             <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-700">{{ strat.trade_count }}</td>
                             <td class="py-2 px-2.5 text-right font-sans font-normal tabular-nums text-slate-600">{{ strat.active_vol_pct | de_number(2) }}&nbsp;%</td>
                             <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900">{{ strat.base_weight_pct | de_number(1) }}&nbsp;%</td>
-                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-indigo-600 val-sizing-budget">{{ strat.budget_pct_15 | de_number(1) }}&nbsp;%</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-indigo-600 val-sizing-budget">{{ strat.budget_pct_20 | de_number(1) }}&nbsp;%</td>
                             <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-700">{{ strat.max_slots }}</td>
-                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-pct">{{ strat.slot_budget_pct_15 | de_number(2) }}&nbsp;%</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-pct">{{ strat.slot_budget_pct_20 | de_number(2) }}&nbsp;%</td>
                             <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-500">
                                 {% if strat.configured_slot_budget_usd is not none %}{{ strat.configured_slot_budget_usd | de_number(0) }}&nbsp;${% else %}&mdash;{% endif %}
                             </td>
-                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-usd">{{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-usd">{{ strat.slot_budget_usd_20 | de_number(0) }}&nbsp;$</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -662,10 +662,10 @@
                     </div>
                     <div class="text-right">
                         <div class="text-sm font-bold font-sans tabular-nums text-indigo-600 val-mobile-slot-pct">
-                            {{ strat.slot_budget_pct_15 | de_number(2) }}&nbsp;% / Slot
+                            {{ strat.slot_budget_pct_20 | de_number(2) }}&nbsp;% / Slot
                         </div>
                         <div class="text-xs font-medium font-sans tabular-nums text-slate-600">
-                            Soll: <span class="font-bold text-slate-900 val-mobile-slot-usd">{{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$</span>{% if strat.configured_slot_budget_usd is not none %} &middot; Ist: {{ strat.configured_slot_budget_usd | de_number(0) }}&nbsp;${% endif %}
+                            Soll: <span class="font-bold text-slate-900 val-mobile-slot-usd">{{ strat.slot_budget_usd_20 | de_number(0) }}&nbsp;$</span>{% if strat.configured_slot_budget_usd is not none %} &middot; Ist: {{ strat.configured_slot_budget_usd | de_number(0) }}&nbsp;${% endif %}
                         </div>
                     </div>
                 </div>
