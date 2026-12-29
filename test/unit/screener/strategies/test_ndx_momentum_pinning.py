@@ -332,3 +332,35 @@ def test_screener_configuration_parameters_customizable() -> None:
     assert screener.configuration.breadth_slow_sma_window == 30
     assert screener.configuration.roc_windows == (10, 30)
     assert screener.configuration.history_fetch_days == 300
+
+
+@pytest.mark.parametrize(
+    ("raw_mode", "expected_mode"),
+    [
+        ("combined", "combined"),
+        ("qqq_only", "qqq_only"),
+        ("breadth_only", "breadth_only"),
+        ("none", "none"),
+        (" QQQ_ONLY ", "qqq_only"),
+        ("invalid_mode", "combined"),
+        (None, "combined"),
+    ],
+)
+def test_portfolio_config_parses_ndx_momentum_regime_mode(
+    raw_mode: object, expected_mode: str
+) -> None:
+    """Verifies portfolio.strategies.ndx_momentum.regime_mode parsing and safe fallback."""
+    from app.config import _parse_portfolio_config
+
+    portfolio = _parse_portfolio_config(
+        {
+            "strategies": {
+                "ndx_momentum": {
+                    "budget": 10000.0,
+                    "regime_mode": raw_mode,
+                }
+            }
+        }
+    )
+
+    assert portfolio.ndx_momentum.regime_mode == expected_mode

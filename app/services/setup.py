@@ -47,7 +47,10 @@ from .screener.strategies.bounce_bandit import BounceBanditStrategy
 from .screener.strategies.bridge_scout import BridgeScoutStrategy
 from .screener.strategies.dip_buyer import DipBuyerStrategy
 from .screener.strategies.ikarus_fade import IkarusFadeStrategy
-from .screener.strategies.ndx_momentum import NDXMomentumScreener
+from .screener.strategies.ndx_momentum import (
+    NDXMomentumConfiguration,
+    NDXMomentumScreener,
+)
 from .screener.strategies.tgim import TGIMStrategy
 from .screener.strategies.turnover_timing import TurnoverTimingStrategy
 from .screener.strategies.two_percent_strategy import TwoPercentStrategy
@@ -139,6 +142,9 @@ def register_services(app: "Flask", config: "ConfigManager") -> None:
             trade_repository=trade_repository,
             market_data_provider=md_provider,
             telegram_bot=telegram,
+            configuration=NDXMomentumConfiguration(
+                regime_mode=config.app.portfolio.ndx_momentum.regime_mode,
+            ),
         ),
         TGIMStrategy(
             trade_repository=trade_repository,

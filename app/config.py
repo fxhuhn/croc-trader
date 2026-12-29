@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict, cast
 
 import yaml
 from dotenv import load_dotenv
@@ -120,6 +120,25 @@ def _to_config_decimal(value: object, default: Decimal = _ZERO_DECIMAL) -> Decim
     return parsed if parsed.is_finite() else default
 
 
+type RegimeModeSetting = Literal["qqq_only", "combined", "breadth_only", "none"]
+_VALID_REGIME_MODES: frozenset[str] = frozenset(
+    {"qqq_only", "combined", "breadth_only", "none"}
+)
+
+
+def _normalize_regime_mode(value: object) -> RegimeModeSetting:
+    """Normalizes and validates a regime_mode setting with safe fallback to 'combined'."""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _VALID_REGIME_MODES:
+            return cast(RegimeModeSetting, normalized)
+    logger.warning(
+        "Invalid regime_mode '%s' in configuration; falling back to 'combined'.",
+        value,
+    )
+    return "combined"
+
+
 @dataclass(frozen=True)
 class PortfolioStrategyConfig:
     """Sizing and optional regime-filter parameters for a single strategy."""
@@ -127,12 +146,16 @@ class PortfolioStrategyConfig:
     budget: Decimal = _ZERO_DECIMAL
     risk_amount: Decimal = _ZERO_DECIMAL
     market_filter_enabled: bool = True
+    regime_mode: RegimeModeSetting = "combined"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "budget", _to_config_decimal(self.budget))
         object.__setattr__(self, "risk_amount", _to_config_decimal(self.risk_amount))
         object.__setattr__(
             self, "market_filter_enabled", bool(self.market_filter_enabled)
+        )
+        object.__setattr__(
+            self, "regime_mode", _normalize_regime_mode(self.regime_mode)
         )
 
 
@@ -270,12 +293,14 @@ def _extract_strategy_config_from_dict(data: dict[str, Any]) -> PortfolioStrateg
     raw_budget = data.get("budget", data.get("quantity", _ZERO_DECIMAL))
     raw_risk = data.get("risk_amount", _ZERO_DECIMAL)
     raw_market_filter = data.get("market_filter_enabled", True)
+    raw_regime_mode = data.get("regime_mode", "combined")
     budget = _to_config_decimal(raw_budget)
     risk = _to_config_decimal(raw_risk)
     return PortfolioStrategyConfig(
         budget=budget,
         risk_amount=risk,
         market_filter_enabled=bool(raw_market_filter),
+        regime_mode=_normalize_regime_mode(raw_regime_mode),
     )
 
 

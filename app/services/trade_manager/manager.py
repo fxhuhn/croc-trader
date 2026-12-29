@@ -195,7 +195,11 @@ class TradeManager:
             Strategies.HoldTarget: HoldTargetStrategy(),
             Strategies.SplitTarget: HoldTargetStrategy(),  # Fallback for old trades
             Strategies.TwoPercent: TwoPercentStrategy(),
-            Strategies.NDXMomentum: NDXMomentumTradeStrategy(),
+            Strategies.NDXMomentum: NDXMomentumTradeStrategy(
+                configuration=NDXMomentumConfiguration(
+                    regime_mode=settings.app.portfolio.ndx_momentum.regime_mode,
+                )
+            ),
             Strategies.TGIM: TGIMTradeStrategy(holiday_checker=self.holiday_checker),
             Strategies.BridgeScout: BridgeScoutTradeStrategy(
                 holiday_checker=self.holiday_checker
