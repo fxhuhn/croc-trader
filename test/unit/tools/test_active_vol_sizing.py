@@ -71,14 +71,13 @@ def test_empty_dataframe_returns_empty_payload() -> None:
 
 def test_only_excluded_strategies_returns_empty_eligible_with_reasons() -> None:
     trades = [
-        _make_trade(Strategies.TurnOverTiming_05, "AAPL", "2026-01-05", "2026-01-06"),
         _make_trade(Strategies.HoldTarget, "MSFT", "2026-01-05", "2026-01-06"),
         _make_trade(Strategies.SplitTarget, "NVDA", "2026-01-05", "2026-01-06"),
     ]
     result = calculate_active_vol_sizing_dashboard(pd.DataFrame(trades))
     assert result["has_data"] is False
     excluded_names = {row["display_name"] for row in result["excluded"]}
-    assert "Turnover 0.5" in excluded_names
+    assert "Croc Setup" in excluded_names
 
 
 def test_probation_cap_core_cap_and_ndx_five_slots() -> None:
@@ -293,3 +292,51 @@ def test_dynamic_core_cap_tightens_automatically_with_more_core_strategies() -> 
             val = float(row[key])
             assert val > 0.0
             assert val % 100.0 == 0.0
+
+
+def test_turnover_family_selects_stronger_variant_automatically() -> None:
+    # Make Turnover 0.5 clearly stronger than Turnover 1.0 -> 0.5 must win
+    tt05_strong = _make_series_of_trades(
+        Strategies.TurnOverTiming_05, "AAPL", 16, pnl_steps=[4.0, 3.0, 2.5]
+    )
+    tt10_weak = _make_series_of_trades(
+        Strategies.TurnOverTiming_10, "MSFT", 16, pnl_steps=[-3.0, 1.0, -2.0]
+    )
+    result = calculate_active_vol_sizing_dashboard(
+        pd.DataFrame(tt05_strong + tt10_weak)
+    )
+    active_keys = {row["strategy_key"] for row in result["strategies"]}
+    excluded_names = {row["display_name"] for row in result["excluded"]}
+
+    assert Strategies.TurnOverTiming_05.value in active_keys
+    assert Strategies.TurnOverTiming_10.value not in active_keys
+    assert "Turnover 1.0" in excluded_names
+
+
+def test_ikarus_fade_short_mtm_captures_adverse_rally_drawdown() -> None:
+    # Short entry at 100 on Mon, rallies adversely to 120 on Tue, covers profitably at 90 on Thu
+    short_trade = {
+        "strategy": Strategies.IkarusFade.value,
+        "symbol": "NVDA",
+        "entry_date": "2026-01-05",
+        "exit_date": "2026-01-08",
+        "entry_price": 100.0,
+        "exit_price": 90.0,
+        "initial_size": 10.0,
+        "realized_pnl": 100.0,
+    }
+    price_history = pd.DataFrame(
+        [
+            {"symbol": "NVDA", "date": "2026-01-05", "close": 105.0},
+            {"symbol": "NVDA", "date": "2026-01-06", "close": 120.0},
+            {"symbol": "NVDA", "date": "2026-01-07", "close": 110.0},
+            {"symbol": "NVDA", "date": "2026-01-08", "close": 90.0},
+        ]
+    )
+    with_mtm = calculate_active_vol_sizing_dashboard(
+        pd.DataFrame([short_trade]), price_history=price_history
+    )
+    assert with_mtm["has_data"] is True
+    assert with_mtm["is_mtm"] is True
+    # Adverse +20% rally on a short with 8 slots & 1.5x factor -> negative MTM drawdown
+    assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] < -2.0

@@ -18,7 +18,7 @@ from ...const import (
     get_strategy_variant_display_name,
     resolve_strategy_enum,
 )
-from .models import StrategyGroups
+from .models import CALC_EPSILON, StrategyGroups
 
 ANNUALIZATION_FACTOR: float = float(np.sqrt(252.0))
 MIN_ACTIVE_TRADES_FOR_CORE: int = 15
@@ -49,10 +49,18 @@ STRATEGY_MAX_SLOTS: dict[Strategies, int] = {
     Strategies.IkarusFade: 8,
     Strategies.NDXMomentum: 5,
     Strategies.TGIM: 1,
+    Strategies.TurnOverTiming_05: 5,
     Strategies.TurnOverTiming_10: 4,
     Strategies.TwoPercent: 2,
     Strategies.WoundedBullSprint: 5,
 }
+
+SHORT_STRATEGIES: frozenset[Strategies] = frozenset({Strategies.IkarusFade})
+
+TURNOVER_FAMILY: tuple[Strategies, Strategies] = (
+    Strategies.TurnOverTiming_05,
+    Strategies.TurnOverTiming_10,
+)
 
 INDEX_CLUSTER_STRATEGIES: frozenset[Strategies] = frozenset(
     {
@@ -64,9 +72,6 @@ INDEX_CLUSTER_STRATEGIES: frozenset[Strategies] = frozenset(
 )
 
 EXCLUDED_STRATEGY_REASONS: dict[Strategies, str] = {
-    Strategies.TurnOverTiming_05: (
-        "Hohe Stress-Korrelation (0,79) zu Turnover 1.0 bei tieferem MTM-Drawdown"
-    ),
     Strategies.HoldTarget: "Deprecated / negativer Netto-Erwartungswert",
     Strategies.SplitTarget: "Deprecated / negativer Netto-Erwartungswert",
     Strategies.CrocSetup: "Deprecated",
@@ -94,6 +99,7 @@ class _TradeMtmRecord:
     exit_price: float
     cost_return: float
     net_return: float
+    direction_sign: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -205,6 +211,12 @@ def calculate_active_vol_sizing_dashboard(
     daily_returns, overnight_exposure = _build_daily_mtm_and_exposure(
         eligible, strategies_present, calendar, price_pivot
     )
+    strategies_present, turnover_excluded = _select_best_turnover_variant(
+        eligible, strategies_present, daily_returns
+    )
+    if turnover_excluded is not None:
+        excluded_rows.insert(0, turnover_excluded)
+
     sizing_metrics = _compute_active_vol_weights(
         eligible, strategies_present, daily_returns, overnight_exposure
     )
@@ -385,9 +397,13 @@ def _prepare_trade_records(dataframe: pd.DataFrame) -> pd.DataFrame:
         records["realized_pnl_num"] - records["cost_usd"]
     ) / records["notional"]
     records["cost_return"] = records["cost_usd"] / records["notional"]
+    records["direction_sign"] = records["strategy_enum"].map(
+        lambda item: -1.0 if item in SHORT_STRATEGIES else 1.0
+    )
     records["exit_price_resolved"] = records["exit_price_num"].fillna(
         records["entry_price_num"]
-        + (records["realized_pnl_num"] / records["initial_size_num"])
+        + records["direction_sign"]
+        * (records["realized_pnl_num"] / records["initial_size_num"])
     )
     return records
 
@@ -510,6 +526,7 @@ def _build_daily_mtm_and_exposure(
                 "exit_price_resolved",
                 "cost_return",
                 "net_return",
+                "direction_sign",
             ]
         ]
         for (
@@ -520,6 +537,7 @@ def _build_daily_mtm_and_exposure(
             exit_price,
             cost_return,
             net_return,
+            direction_sign,
         ) in trade_slice.itertuples(index=False, name=None):
             record = _TradeMtmRecord(
                 entry_dt=entry_dt,
@@ -529,10 +547,47 @@ def _build_daily_mtm_and_exposure(
                 exit_price=float(exit_price),
                 cost_return=float(cost_return),
                 net_return=float(net_return),
+                direction_sign=float(direction_sign),
             )
             _accumulate_trade_daily_returns(record, col_index, slot_cap, context)
 
     return daily_returns, overnight_exposure
+
+
+def _select_best_turnover_variant(
+    eligible: pd.DataFrame,
+    strategies: list[Strategies],
+    daily_returns: pd.DataFrame,
+) -> tuple[list[Strategies], ExcludedStrategyRow | None]:
+    """Keeps the stronger Turnover variant by MTM Sharpe when both are active."""
+    variant_a, variant_b = TURNOVER_FAMILY
+    if variant_a not in strategies or variant_b not in strategies:
+        return strategies, None
+
+    sharpe_a = _compute_series_sharpe(daily_returns[variant_a.value].values)
+    sharpe_b = _compute_series_sharpe(daily_returns[variant_b.value].values)
+    winner, loser = (
+        (variant_a, variant_b) if sharpe_a > sharpe_b else (variant_b, variant_a)
+    )
+    filtered = [item for item in strategies if item != loser]
+    loser_count = int((eligible["strategy_enum"] == loser).sum())
+    winner_label = get_strategy_variant_display_name(winner)
+    excluded_entry: ExcludedStrategyRow = {
+        "display_name": get_strategy_variant_display_name(loser),
+        "trade_count": loser_count,
+        "reason": f"Redundante Turnover-Variante (schwächerer MTM-Sharpe vs. {winner_label})",
+    }
+    return filtered, excluded_entry
+
+
+def _compute_series_sharpe(returns: np.ndarray) -> float:
+    """Computes annualized Sharpe ratio for variant comparison."""
+    if len(returns) < MIN_STD_SAMPLE_SIZE:
+        return 0.0
+    std = float(np.std(returns, ddof=1))
+    if std <= CALC_EPSILON:
+        return 0.0
+    return float(np.mean(returns)) / std * ANNUALIZATION_FACTOR
 
 
 def _accumulate_trade_daily_returns(
@@ -553,16 +608,17 @@ def _accumulate_trade_daily_returns(
 
     symbol_col = int(context.price_pivot.columns.get_loc(trade_record.symbol))
     previous_price = trade_record.entry_price
+    sign = trade_record.direction_sign
     for day_idx in range(entry_idx, exit_idx):
         close_price = float(context.price_pivot.iat[day_idx, symbol_col])
         if np.isfinite(close_price) and close_price > 0.0:
             context.daily_returns.iat[day_idx, col_index] += (
-                (close_price - previous_price) / trade_record.entry_price
+                sign * ((close_price - previous_price) / trade_record.entry_price)
             ) / slot_cap
             previous_price = close_price
 
     context.daily_returns.iat[exit_idx, col_index] += (
-        ((trade_record.exit_price - previous_price) / trade_record.entry_price)
+        sign * ((trade_record.exit_price - previous_price) / trade_record.entry_price)
         - trade_record.cost_return
     ) / slot_cap
 
