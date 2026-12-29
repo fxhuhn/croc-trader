@@ -134,6 +134,7 @@ class ActiveVolStrategyRow(TypedDict):
     budget_pct_20: float
     slot_budget_pct_20: float
     slot_budget_usd_20: float
+    configured_slot_budget_usd: float | None
 
 
 class ActiveVolScenarioKpis(TypedDict):
@@ -174,6 +175,8 @@ def calculate_active_vol_sizing_dashboard(
     closed_trades_dataframe: pd.DataFrame,
     price_history: pd.DataFrame | None = None,
     initial_capital: float = 100_000.0,
+    *,
+    configured_slot_budgets: dict[Strategies, float] | None = None,
 ) -> ActiveVolSizingDashboardData:
     """Computes the formula-based 1/Active-Vol sizing recommendation and MTM KPIs.
 
@@ -222,7 +225,10 @@ def calculate_active_vol_sizing_dashboard(
     )
 
     strategy_rows = _build_strategy_rows(
-        strategies_present, sizing_metrics, initial_capital=initial_capital
+        strategies_present,
+        sizing_metrics,
+        initial_capital=initial_capital,
+        configured_slot_budgets=configured_slot_budgets,
     )
     scenario_15 = _evaluate_scenario_kpis(
         strategies_present,
@@ -780,6 +786,7 @@ def _build_strategy_rows(
     sizing_metrics: _StrategySizingMetrics,
     *,
     initial_capital: float,
+    configured_slot_budgets: dict[Strategies, float] | None = None,
 ) -> list[ActiveVolStrategyRow]:
     """Formats sorted strategy sizing rows for UI rendering."""
     ordered = sorted(
@@ -810,6 +817,17 @@ def _build_strategy_rows(
             base_weight, slots, initial_capital, SCENARIO_FACTOR_20
         )
 
+        raw_configured = (
+            configured_slot_budgets.get(strategy_enum)
+            if configured_slot_budgets is not None
+            else None
+        )
+        configured_usd = (
+            float(raw_configured)
+            if raw_configured is not None and raw_configured > 0.0
+            else None
+        )
+
         rows.append(
             {
                 "strategy_key": strategy_enum.value,
@@ -831,6 +849,7 @@ def _build_strategy_rows(
                 "budget_pct_20": budget_pct_20,
                 "slot_budget_pct_20": slot_pct_20,
                 "slot_budget_usd_20": slot_usd_20,
+                "configured_slot_budget_usd": configured_usd,
             }
         )
     return rows

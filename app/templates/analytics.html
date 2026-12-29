@@ -607,7 +607,8 @@
                             <th class="py-2 px-2.5 text-right">Ziel-Budget</th>
                             <th class="py-2 px-2.5 text-right">Max. Slots</th>
                             <th class="py-2 px-2.5 text-right">Budget / Slot</th>
-                            <th class="py-2 px-2.5 text-right">Slot ($)</th>
+                            <th class="py-2 px-2.5 text-right">Ist / Slot ($)</th>
+                            <th class="py-2 px-2.5 text-right">Soll / Slot ($)</th>
                         </tr>
                     </thead>
                     <tbody id="active-vol-sizing-body" class="divide-y divide-slate-100 text-xs">
@@ -636,7 +637,10 @@
                             <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-indigo-600 val-sizing-budget">{{ strat.budget_pct_15 | de_number(1) }}&nbsp;%</td>
                             <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-700">{{ strat.max_slots }}</td>
                             <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-pct">{{ strat.slot_budget_pct_15 | de_number(2) }}&nbsp;%</td>
-                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-700 val-sizing-slot-usd">{{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$</td>
+                            <td class="py-2 px-2.5 text-right font-sans font-medium tabular-nums text-slate-500">
+                                {% if strat.configured_slot_budget_usd is not none %}{{ strat.configured_slot_budget_usd | de_number(0) }}&nbsp;${% else %}&mdash;{% endif %}
+                            </td>
+                            <td class="py-2 px-2.5 text-right font-sans font-bold tabular-nums text-slate-900 val-sizing-slot-usd">{{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$</td>
                         </tr>
                         {% endfor %}
                     </tbody>
@@ -660,8 +664,8 @@
                         <div class="text-sm font-bold font-sans tabular-nums text-indigo-600 val-mobile-slot-pct">
                             {{ strat.slot_budget_pct_15 | de_number(2) }}&nbsp;% / Slot
                         </div>
-                        <div class="text-xs font-medium font-sans tabular-nums text-slate-600 val-mobile-slot-usd">
-                            {{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$
+                        <div class="text-xs font-medium font-sans tabular-nums text-slate-600">
+                            Soll: <span class="font-bold text-slate-900 val-mobile-slot-usd">{{ strat.slot_budget_usd_15 | de_number(0) }}&nbsp;$</span>{% if strat.configured_slot_budget_usd is not none %} &middot; Ist: {{ strat.configured_slot_budget_usd | de_number(0) }}&nbsp;${% endif %}
                         </div>
                     </div>
                 </div>

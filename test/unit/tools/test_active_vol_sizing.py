@@ -334,9 +334,14 @@ def test_ikarus_fade_short_mtm_captures_adverse_rally_drawdown() -> None:
         ]
     )
     with_mtm = calculate_active_vol_sizing_dashboard(
-        pd.DataFrame([short_trade]), price_history=price_history
+        pd.DataFrame([short_trade]),
+        price_history=price_history,
+        configured_slot_budgets={Strategies.IkarusFade: 10_000.0},
     )
     assert with_mtm["has_data"] is True
     assert with_mtm["is_mtm"] is True
+    assert with_mtm["strategies"][0]["configured_slot_budget_usd"] == pytest.approx(
+        10_000.0
+    )
     # Adverse +20% rally on a short with 8 slots & 1.5x factor -> negative MTM drawdown
     assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] < -2.0

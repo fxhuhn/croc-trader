@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 from flask import render_template
 
+from ...config import settings
 from ...const import (
     ExitReason,
     Strategies,
@@ -16,6 +17,7 @@ from ...const import (
 from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
+from ...tools.analytics.active_vol_sizing import STRATEGY_MAX_SLOTS
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
     ActiveVolSizingDashboardData,
@@ -679,6 +681,13 @@ def _build_active_vol_sizing_data(
                 fetch_error,
             )
 
+    configured_slot_budgets = {
+        strategy_enum: float(settings.app.portfolio.get_budget(strategy_enum.value))
+        for strategy_enum in STRATEGY_MAX_SLOTS
+    }
     return calculate_active_vol_sizing_dashboard(
-        dataframe, price_history=price_history, initial_capital=initial_capital
+        dataframe,
+        price_history=price_history,
+        initial_capital=initial_capital,
+        configured_slot_budgets=configured_slot_budgets,
     )
