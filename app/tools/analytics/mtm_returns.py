@@ -16,6 +16,9 @@ from .models import StrategyGroups, resolve_strategy_name
 
 DEFAULT_COMMISSION_ROUND_TRIP_USD: float = 4.00
 DEFAULT_SLIPPAGE_ROUND_TRIP_BPS: float = 5.0
+SPLIT_MISMATCH_TOLERANCE: float = 0.25
+SPLIT_CONSISTENCY_TOLERANCE: float = 0.15
+MIN_POSITIVE_NAV: float = 1e-6
 
 STRATEGY_MAX_SLOTS: dict[Strategies, int] = {
     Strategies.AnchorRUI: 15,
@@ -44,12 +47,25 @@ SHORT_STRATEGY_KEYS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class _MtmAccumulationContext:
-    """Immutable lookup context for booking trade MTM returns into a matrix."""
+    """Immutable lookup context for simulating daily MTM NAV returns."""
 
     calendar_positions: dict[pd.Timestamp, int]
     price_pivot: pd.DataFrame
     available_symbols: frozenset[str]
-    daily_returns: pd.DataFrame
+
+
+@dataclass
+class _OpenMtmPosition:
+    """Mutable per-trade state tracked during a single strategy's NAV simulation."""
+
+    exit_idx: int
+    symbol_col: int
+    price_scale: float | None
+    entry_price: float
+    notional: float
+    net_return: float
+    direction_sign: float
+    last_value: float
 
 
 @dataclass(frozen=True)
@@ -248,7 +264,7 @@ def build_daily_mtm_and_exposure(
     *,
     slot_caps: Mapping[str, float] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Computes synchronized daily MTM returns and overnight exposure matrices."""
+    """Computes synchronized daily MTM NAV returns and overnight exposure matrices."""
     columns = list(strategy_keys)
     daily_returns = pd.DataFrame(0.0, index=calendar, columns=columns)
     overnight_exposure = pd.DataFrame(0.0, index=calendar, columns=columns)
@@ -258,12 +274,11 @@ def build_daily_mtm_and_exposure(
         available_symbols=(
             frozenset(price_pivot.columns) if not price_pivot.empty else frozenset()
         ),
-        daily_returns=daily_returns,
     )
     calendar_values = calendar.values[:, None]
     caps_lookup = slot_caps if slot_caps is not None else SLOT_CAPS_BY_KEY
 
-    for col_index, strategy_key in enumerate(columns):
+    for strategy_key in columns:
         group = records[records["strategy_key"] == strategy_key]
         if group.empty:
             continue
@@ -273,75 +288,179 @@ def build_daily_mtm_and_exposure(
             group["exit_dt"].values > calendar_values
         )
         overnight_exposure[strategy_key] = active_overnight.sum(axis=1) / slot_cap
-
-        trade_slice = group[
-            [
-                "entry_dt",
-                "exit_dt",
-                "symbol",
-                "entry_price_num",
-                "exit_price_resolved",
-                "cost_return",
-                "net_return",
-                "direction_sign",
-            ]
-        ]
-        for (
-            entry_dt,
-            exit_dt,
-            symbol,
-            entry_price,
-            exit_price,
-            cost_return,
-            net_return,
-            direction_sign,
-        ) in trade_slice.itertuples(index=False, name=None):
-            record = _TradeMtmRecord(
-                entry_dt=entry_dt,
-                exit_dt=exit_dt,
-                symbol=str(symbol),
-                entry_price=float(entry_price),
-                exit_price=float(exit_price),
-                cost_return=float(cost_return),
-                net_return=float(net_return),
-                direction_sign=float(direction_sign),
-            )
-            _accumulate_trade_daily_returns(record, col_index, slot_cap, context)
+        daily_returns[strategy_key] = _simulate_strategy_nav_returns(
+            group, slot_cap, len(calendar), context
+        )
 
     return daily_returns, overnight_exposure
 
 
-def _accumulate_trade_daily_returns(
+def _resolve_trade_price_scale(
     trade_record: _TradeMtmRecord,
-    col_index: int,
-    slot_cap: float,
+    entry_idx: int,
+    exit_idx: int,
     context: _MtmAccumulationContext,
-) -> None:
-    """Books a single trade's daily MTM path (or closed-trade fallback) into the matrix."""
-    entry_idx = context.calendar_positions[trade_record.entry_dt]
-    exit_idx = context.calendar_positions[trade_record.exit_dt]
-
-    if entry_idx == exit_idx or trade_record.symbol not in context.available_symbols:
-        context.daily_returns.iat[exit_idx, col_index] += (
-            trade_record.net_return / slot_cap
-        )
-        return
+) -> tuple[int, float | None]:
+    """Resolves a split-normalized price scale or returns None for closed-trade fallback."""
+    if entry_idx >= exit_idx or trade_record.symbol not in context.available_symbols:
+        return -1, None
 
     symbol_col = int(context.price_pivot.columns.get_loc(trade_record.symbol))
-    previous_price = trade_record.entry_price
-    sign = trade_record.direction_sign
-    for day_idx in range(entry_idx, exit_idx):
-        close_price = float(context.price_pivot.iat[day_idx, symbol_col])
-        if np.isfinite(close_price) and close_price > 0.0:
-            context.daily_returns.iat[day_idx, col_index] += (
-                sign * ((close_price - previous_price) / trade_record.entry_price)
-            ) / slot_cap
-            previous_price = close_price
+    close_at_entry = float(context.price_pivot.iat[entry_idx, symbol_col])
+    close_at_exit = float(context.price_pivot.iat[exit_idx, symbol_col])
+    if (
+        not np.isfinite(close_at_entry)
+        or close_at_entry <= 0.0
+        or not np.isfinite(close_at_exit)
+        or close_at_exit <= 0.0
+        or trade_record.exit_price <= 0.0
+    ):
+        return -1, None
 
-    context.daily_returns.iat[exit_idx, col_index] += (
-        sign * ((trade_record.exit_price - previous_price) / trade_record.entry_price)
-        - trade_record.cost_return
-    ) / slot_cap
+    entry_ratio = close_at_entry / trade_record.entry_price
+    exit_ratio = close_at_exit / trade_record.exit_price
+    if (
+        abs(entry_ratio - 1.0) <= SPLIT_MISMATCH_TOLERANCE
+        and abs(exit_ratio - 1.0) <= SPLIT_MISMATCH_TOLERANCE
+    ):
+        return symbol_col, 1.0
+
+    if (
+        exit_ratio > 0.0
+        and abs((entry_ratio / exit_ratio) - 1.0) <= SPLIT_CONSISTENCY_TOLERANCE
+    ):
+        return symbol_col, trade_record.exit_price / close_at_exit
+
+    return -1, None
+
+
+def _group_trade_entries_by_day(
+    group: pd.DataFrame,
+    context: _MtmAccumulationContext,
+) -> dict[int, list[tuple[int, int, int, float | None, _TradeMtmRecord]]]:
+    """Indexes trade records by entry calendar index with pre-resolved split scales."""
+    entries_by_day: dict[
+        int, list[tuple[int, int, int, float | None, _TradeMtmRecord]]
+    ] = {}
+    trade_slice = group[
+        [
+            "entry_dt",
+            "exit_dt",
+            "symbol",
+            "entry_price_num",
+            "exit_price_resolved",
+            "cost_return",
+            "net_return",
+            "direction_sign",
+        ]
+    ]
+    for (
+        entry_dt,
+        exit_dt,
+        symbol,
+        entry_price,
+        exit_price,
+        cost_return,
+        net_return,
+        direction_sign,
+    ) in trade_slice.itertuples(index=False, name=None):
+        record = _TradeMtmRecord(
+            entry_dt=entry_dt,
+            exit_dt=exit_dt,
+            symbol=str(symbol),
+            entry_price=float(entry_price),
+            exit_price=float(exit_price),
+            cost_return=float(cost_return),
+            net_return=float(net_return),
+            direction_sign=float(direction_sign),
+        )
+        entry_idx = context.calendar_positions[record.entry_dt]
+        exit_idx = context.calendar_positions[record.exit_dt]
+        symbol_col, price_scale = _resolve_trade_price_scale(
+            record, entry_idx, exit_idx, context
+        )
+        entries_by_day.setdefault(entry_idx, []).append(
+            (entry_idx, exit_idx, symbol_col, price_scale, record)
+        )
+    return entries_by_day
+
+
+def _mark_and_close_positions(
+    open_positions: list[_OpenMtmPosition],
+    day_idx: int,
+    price_pivot: pd.DataFrame,
+) -> tuple[list[_OpenMtmPosition], float, float]:
+    """Marks surviving positions to market and settles positions exiting on day_idx."""
+    surviving: list[_OpenMtmPosition] = []
+    open_value = 0.0
+    settled_cash = 0.0
+    for position in open_positions:
+        if day_idx >= position.exit_idx:
+            settled_cash += position.notional * (1.0 + position.net_return)
+            continue
+        if position.price_scale is not None:
+            raw_close = float(price_pivot.iat[day_idx, position.symbol_col])
+            if np.isfinite(raw_close) and raw_close > 0.0:
+                scaled_price = raw_close * position.price_scale
+                price_return = (
+                    position.direction_sign
+                    * (scaled_price - position.entry_price)
+                    / position.entry_price
+                )
+                position.last_value = position.notional * (1.0 + price_return)
+        open_value += position.last_value
+        surviving.append(position)
+    return surviving, open_value, settled_cash
+
+
+def _simulate_strategy_nav_returns(
+    group: pd.DataFrame,
+    slot_cap: float,
+    calendar_length: int,
+    context: _MtmAccumulationContext,
+) -> np.ndarray:
+    """Simulates daily Cash + Open-Positions NAV returns for a single strategy."""
+    entries_by_day = _group_trade_entries_by_day(group, context)
+    cash = 1.0
+    previous_nav = 1.0
+    open_positions: list[_OpenMtmPosition] = []
+    daily_returns = np.zeros(calendar_length, dtype=float)
+
+    for day_idx in range(calendar_length):
+        for entry_idx, exit_idx, symbol_col, price_scale, record in entries_by_day.get(
+            day_idx, ()
+        ):
+            notional = max(previous_nav, 0.0) / slot_cap
+            if entry_idx == exit_idx:
+                cash += notional * record.net_return
+            else:
+                cash -= notional
+                open_positions.append(
+                    _OpenMtmPosition(
+                        exit_idx=exit_idx,
+                        symbol_col=symbol_col,
+                        price_scale=price_scale,
+                        entry_price=record.entry_price,
+                        notional=notional,
+                        net_return=record.net_return,
+                        direction_sign=record.direction_sign,
+                        last_value=notional,
+                    )
+                )
+
+        open_positions, open_value, settled_cash = _mark_and_close_positions(
+            open_positions, day_idx, context.price_pivot
+        )
+        cash += settled_cash
+        current_nav = cash + open_value
+        daily_returns[day_idx] = (
+            (current_nav - previous_nav) / previous_nav
+            if previous_nav > MIN_POSITIVE_NAV
+            else 0.0
+        )
+        previous_nav = current_nav
+
+    return daily_returns
 
 
 def build_group_daily_mtm_returns(

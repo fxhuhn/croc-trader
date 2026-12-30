@@ -56,11 +56,11 @@ def test_gross_mtm_preserves_telescoping_return_for_long_and_short() -> None:
         trades, groups, precomputed_price_pivot=pivot, include_costs=False
     )
 
-    # Bounce Bandit (1 slot): +4%, -2%, +8% -> linear sum = +10%
-    assert daily["Bounce Bandit"].sum() == pytest.approx(0.10)
-    # Ikarus Fade (8 slots, Short): (-8%, +16%, +8%) / 8 -> linear sum = +16% / 8 = +2%
-    assert daily["Ikarus Fade"].sum() == pytest.approx(0.02)
-    # Adverse short rally on Day 1 is negative
+    # Bounce Bandit (1 slot): NAV 1.00 -> 1.04 -> 1.02 -> 1.10 => compounded return = +10.0%
+    assert compound_daily_returns_pct(daily["Bounce Bandit"]) == pytest.approx(10.0)
+    # Ikarus Fade (8 slots, Short): NAV 1.00 -> 0.99 -> 1.01 -> 1.02 => compounded return = +2.0%
+    assert compound_daily_returns_pct(daily["Ikarus Fade"]) == pytest.approx(2.0)
+    # Adverse short rally on Day 1 is negative (-8% / 8 = -1%)
     assert daily.loc[pd.Timestamp("2026-01-05"), "Ikarus Fade"] == pytest.approx(-0.01)
 
 
@@ -171,3 +171,89 @@ def test_configured_max_slots_from_portfolio_config_overrides_default_slot_cap()
     assert daily_custom.loc[pd.Timestamp("2026-01-05"), "Dip Buyer"] == pytest.approx(
         0.02
     )
+
+
+def test_mtm_nav_prevents_volatility_drag_on_mega_winner_pullback() -> None:
+    """Mega-winner (+300% peak, exits +200%) telescopes cleanly to exact +40% on 5 slots."""
+    trades = pd.DataFrame(
+        [
+            {
+                "strategy": Strategies.NDXMomentum.value,  # 5 slots
+                "symbol": "STX",
+                "entry_date": "2026-01-05",
+                "exit_date": "2026-01-08",
+                "entry_price": 100.0,
+                "exit_price": 300.0,
+                "initial_size": 10.0,
+                "realized_pnl": 2000.0,  # +200% ROI -> +40% on 5 slots
+            }
+        ]
+    )
+    prices = pd.DataFrame(
+        [
+            {"symbol": "STX", "date": "2026-01-05", "close": 250.0},
+            {"symbol": "STX", "date": "2026-01-06", "close": 400.0},  # +300% peak
+            {"symbol": "STX", "date": "2026-01-07", "close": 320.0},  # pullback
+            {"symbol": "STX", "date": "2026-01-08", "close": 300.0},
+        ]
+    )
+    pivot = pivot_raw_price_history(prices)
+    daily = build_group_daily_mtm_returns(
+        trades,
+        {"NDX Momentum": [Strategies.NDXMomentum]},
+        precomputed_price_pivot=pivot,
+    )
+    assert compound_daily_returns_pct(daily["NDX Momentum"]) == pytest.approx(40.0)
+
+
+def test_mtm_split_normalization_and_corrupt_quote_fallback() -> None:
+    """Consistent 5:1 split scales MTM cleanly; inconsistent quote falls back to exit-day."""
+    trades = pd.DataFrame(
+        [
+            {
+                "strategy": Strategies.DipBuyer.value,  # 8 slots
+                "symbol": "CVNA",
+                "entry_date": "2026-01-05",
+                "exit_date": "2026-01-07",
+                "entry_price": 400.0,
+                "exit_price": 420.0,
+                "initial_size": 10.0,
+                "realized_pnl": 200.0,  # +5% ROI -> +0.625% on 8 slots
+            },
+            {
+                "strategy": Strategies.TGIM.value,  # 1 slot
+                "symbol": "BADQ",
+                "entry_date": "2026-01-05",
+                "exit_date": "2026-01-07",
+                "entry_price": 100.0,
+                "exit_price": 105.0,
+                "initial_size": 10.0,
+                "realized_pnl": 50.0,  # +5% ROI -> +5% on 1 slot
+            },
+        ]
+    )
+    prices = pd.DataFrame(
+        [
+            # Consistent 5:1 split (close = unadjusted / 5)
+            {"symbol": "CVNA", "date": "2026-01-05", "close": 82.0},
+            {"symbol": "CVNA", "date": "2026-01-06", "close": 83.0},
+            {"symbol": "CVNA", "date": "2026-01-07", "close": 84.0},
+            # Inconsistent / corrupt quote (ratio 0.5 at entry, 2.0 at exit)
+            {"symbol": "BADQ", "date": "2026-01-05", "close": 50.0},
+            {"symbol": "BADQ", "date": "2026-01-06", "close": 300.0},
+            {"symbol": "BADQ", "date": "2026-01-07", "close": 210.0},
+        ]
+    )
+    pivot = pivot_raw_price_history(prices)
+    daily = build_group_daily_mtm_returns(
+        trades,
+        {"Dip Buyer": [Strategies.DipBuyer], "TGIM": [Strategies.TGIM]},
+        precomputed_price_pivot=pivot,
+    )
+    # CVNA: smooth positive MTM without any phantom -80%/+80% spike
+    assert daily["Dip Buyer"].abs().max() < 0.02
+    assert compound_daily_returns_pct(daily["Dip Buyer"]) == pytest.approx(0.625)
+    # BADQ: falls back cleanly to exit-day +5.0% with 0.0 on intermediate days
+    assert daily.loc[pd.Timestamp("2026-01-05"), "TGIM"] == pytest.approx(0.0)
+    assert daily.loc[pd.Timestamp("2026-01-06"), "TGIM"] == pytest.approx(0.0)
+    assert compound_daily_returns_pct(daily["TGIM"]) == pytest.approx(5.0)

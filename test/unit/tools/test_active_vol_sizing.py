@@ -207,9 +207,9 @@ def test_mtm_reconstruction_captures_intratrade_drawdown() -> None:
     assert closed_only["is_mtm"] is False
     assert with_mtm["is_mtm"] is True
     assert closed_only["scenario_15"]["mtm_max_drawdown_pct"] == pytest.approx(0.0)
-    # Day 1 (-5% * 1.5x = -7.5%) -> Day 2 (-10% * 1.5x = -15%) => 0.925 * 0.85 - 1 = -21.375%
+    # Day 1: -5% * 1.5x = -7.5% (NAV=0.95); Day 2: (-10/95) * 1.5x = -15.789% => 0.925 * 0.842105 - 1 = -22.105%
     assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] == pytest.approx(
-        -21.375, abs=0.05
+        -22.1053, abs=0.05
     )
     # Higher budget factors have strictly tighter Reg-T buffer (2.0x < 1.8x < 1.5x)
     assert (
