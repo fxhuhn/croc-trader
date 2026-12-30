@@ -1,9 +1,11 @@
 """Pure Functional Core calculations for monthly matrices, benchmarks, trends, drawdowns, and rolling 3M metrics."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pandas as pd
 
+from ...const import Strategies
 from .. import metrics
 from ..trading_calendar import get_current_us_trading_timestamp
 from .active_vol_sizing import calculate_active_vol_group_allocations
@@ -29,6 +31,16 @@ from .mtm_returns import (
 
 
 @dataclass(frozen=True)
+class MtmAnalyticsOptions:
+    """Bundled optional MTM price pivot and configured slot caps for analytics functions."""
+
+    price_history: pd.DataFrame | None = None
+    precomputed_price_pivot: pd.DataFrame | None = None
+    slot_caps: Mapping[str, float] | None = None
+    configured_max_slots: Mapping[Strategies, int] | None = None
+
+
+@dataclass(frozen=True)
 class _MonthlyModelsContext:
     """Bundled inputs for walk-forward monthly portfolio model comparisons."""
 
@@ -38,6 +50,7 @@ class _MonthlyModelsContext:
     raw_strategy_months: dict[str, list[float]]
     raw_standard_monthly: list[float]
     price_pivot: pd.DataFrame | None = None
+    configured_max_slots: Mapping[Strategies, int] | None = None
 
 
 def _compound_monthly_pcts(monthly_pcts: list[float]) -> float:
@@ -73,6 +86,25 @@ def calculate_monthly_matrix_data(
     price_history: pd.DataFrame | None = None,
 ) -> tuple[list[MonthlyMatrixRow], MonthlyMatrixRow, list[PortfolioModelMatrixRow]]:
     """Calculates all matrix rows, portfolio rows, and optional model comparison rows for a year."""
+    return calculate_monthly_matrix_data_with_options(
+        dataframe,
+        selected_year,
+        strategy_groups,
+        options=MtmAnalyticsOptions(price_history=price_history),
+        include_models=include_models,
+    )
+
+
+def calculate_monthly_matrix_data_with_options(
+    dataframe: pd.DataFrame,
+    selected_year: int,
+    strategy_groups: StrategyGroups,
+    *,
+    options: MtmAnalyticsOptions | None = None,
+    include_models: bool = True,
+) -> tuple[list[MonthlyMatrixRow], MonthlyMatrixRow, list[PortfolioModelMatrixRow]]:
+    """Calculates monthly matrix rows with optional pre-pivoted MTM prices and slot caps."""
+    resolved_options = options if options is not None else MtmAnalyticsOptions()
     year_df = (
         dataframe[dataframe["exit_date_dt"].dt.year == selected_year].copy()
         if not dataframe.empty
@@ -87,14 +119,21 @@ def calculate_monthly_matrix_data(
         year_df, resolved_strategies, strategy_groups
     )
 
-    precomputed_pivot = (
-        pivot_raw_price_history(price_history) if price_history is not None else None
-    )
+    if resolved_options.precomputed_price_pivot is not None:
+        precomputed_pivot: pd.DataFrame | None = (
+            resolved_options.precomputed_price_pivot
+        )
+    elif resolved_options.price_history is not None:
+        precomputed_pivot = pivot_raw_price_history(resolved_options.price_history)
+    else:
+        precomputed_pivot = None
+
     group_daily_returns = build_group_daily_mtm_returns(
         dataframe,
         effective_groups,
         precomputed_price_pivot=precomputed_pivot,
         include_costs=False,
+        slot_caps=resolved_options.slot_caps,
     )
     year_daily_returns = (
         group_daily_returns[group_daily_returns.index.year == selected_year]
@@ -118,6 +157,7 @@ def calculate_monthly_matrix_data(
         raw_strategy_months=raw_strategy_months,
         raw_standard_monthly=raw_portfolio_months,
         price_pivot=precomputed_pivot,
+        configured_max_slots=resolved_options.configured_max_slots,
     )
     portfolio_models_rows = _build_portfolio_models_matrix_rows(models_context)
     return matrix_rows, portfolio_row, portfolio_models_rows
@@ -214,7 +254,10 @@ def _build_portfolio_models_matrix_rows(
             slice_df, strategy_groups, model_type="risk_parity"
         )
         av_w = calculate_active_vol_group_allocations(
-            slice_df, strategy_groups, precomputed_price_pivot=price_pivot
+            slice_df,
+            strategy_groups,
+            precomputed_price_pivot=price_pivot,
+            configured_max_slots=context.configured_max_slots,
         )
 
         evm_pcts.append(
@@ -255,7 +298,10 @@ def _build_portfolio_models_matrix_rows(
         dataframe, strategy_groups, model_type="risk_parity"
     )
     current_av_weights = calculate_active_vol_group_allocations(
-        dataframe, strategy_groups, precomputed_price_pivot=price_pivot
+        dataframe,
+        strategy_groups,
+        precomputed_price_pivot=price_pivot,
+        configured_max_slots=context.configured_max_slots,
     )
 
     return [
@@ -567,7 +613,7 @@ def _build_window_portfolio_daily_returns(
     window: tuple[pd.Timestamp, pd.Timestamp],
     *,
     strategy_groups: StrategyGroups | None = None,
-    precomputed_price_pivot: pd.DataFrame | None = None,
+    mtm_options: MtmAnalyticsOptions | None = None,
 ) -> pd.Series:
     """Builds equal-weighted daily Gross MTM portfolio returns over [start_date, current_date]."""
     start_date, current_date = window
@@ -591,11 +637,13 @@ def _build_window_portfolio_daily_returns(
     else:
         effective_groups = {"Portfolio": ["__portfolio__"]}
 
+    resolved_options = mtm_options if mtm_options is not None else MtmAnalyticsOptions()
     group_daily = build_group_daily_mtm_returns(
         dataframe,
         effective_groups,
-        precomputed_price_pivot=precomputed_price_pivot,
+        precomputed_price_pivot=resolved_options.precomputed_price_pivot,
         include_costs=False,
+        slot_caps=resolved_options.slot_caps,
     )
     if group_daily.empty:
         return pd.Series(dtype=float)
@@ -616,7 +664,7 @@ def calculate_rolling_3m_metrics(
     as_of_date: pd.Timestamp | None = None,
     strategy_groups: StrategyGroups | None = None,
     *,
-    precomputed_price_pivot: pd.DataFrame | None = None,
+    mtm_options: MtmAnalyticsOptions | None = None,
 ) -> dict[str, object]:
     """Calculates summary performance KPIs for the rolling 3-month period."""
     del initial_capital
@@ -660,7 +708,7 @@ def calculate_rolling_3m_metrics(
         period_df,
         (start_date, current_date),
         strategy_groups=strategy_groups,
-        precomputed_price_pivot=precomputed_price_pivot,
+        mtm_options=mtm_options,
     )
     return_pct = round(compound_daily_returns_pct(portfolio_daily), 2)
 

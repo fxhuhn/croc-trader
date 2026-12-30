@@ -6,6 +6,7 @@ single-strategy concentration limits, and exogenous overnight-gap stress tests.
 """
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import TypedDict
@@ -170,16 +171,18 @@ def calculate_active_vol_sizing_dashboard(
     initial_capital: float = 100_000.0,
     *,
     configured_slot_budgets: dict[Strategies, float] | None = None,
-    precomputed_price_pivot: pd.DataFrame | None = None,
+    configured_max_slots: Mapping[Strategies, int] | None = None,
 ) -> ActiveVolSizingDashboardData:
     """Computes the formula-based 1/Active-Vol sizing recommendation and MTM KPIs.
 
     Args:
         closed_trades_dataframe: DataFrame of closed trades with strategy, symbol,
             entry/exit dates, entry/exit prices, initial_size, and realized_pnl.
-        price_history: Optional daily close price DataFrame with columns
-            ``symbol``, ``date``, and ``close`` for mark-to-market reconstruction.
+        price_history: Optional raw or pre-pivoted daily close price DataFrame
+            for mark-to-market reconstruction.
         initial_capital: Reference account equity in USD for slot dollar budgets.
+        configured_slot_budgets: Optional currently configured per-slot USD budgets.
+        configured_max_slots: Optional per-strategy max slot counts from settings.yaml.
 
     Returns:
         Structured dictionary ready for Jinja template rendering.
@@ -191,6 +194,14 @@ def calculate_active_vol_sizing_dashboard(
     if prepared.empty:
         return _build_empty_dashboard(initial_capital)
 
+    effective_max_slots: dict[Strategies, int] = {
+        **STRATEGY_MAX_SLOTS,
+        **(dict(configured_max_slots) if configured_max_slots is not None else {}),
+    }
+    effective_slot_caps: dict[str, float] = {
+        strategy.value: float(slots) for strategy, slots in effective_max_slots.items()
+    }
+
     excluded_rows = _collect_excluded_strategies(prepared)
     eligible = prepared[prepared["strategy_enum"].isin(STRATEGY_MAX_SLOTS)].copy()
     if eligible.empty:
@@ -199,9 +210,7 @@ def calculate_active_vol_sizing_dashboard(
         return empty_payload
 
     calendar = build_trading_calendar(eligible)
-    price_pivot = align_price_pivot(
-        price_history, calendar, precomputed_price_pivot=precomputed_price_pivot
-    )
+    price_pivot = align_price_pivot(price_history, calendar)
     is_mtm = not price_pivot.empty
 
     strategies_present = sorted(
@@ -212,6 +221,7 @@ def calculate_active_vol_sizing_dashboard(
         [item.value for item in strategies_present],
         calendar,
         price_pivot,
+        slot_caps=effective_slot_caps,
     )
     strategies_present, turnover_excluded = _select_best_turnover_variant(
         eligible, strategies_present, daily_returns
@@ -228,6 +238,7 @@ def calculate_active_vol_sizing_dashboard(
         sizing_metrics,
         initial_capital=initial_capital,
         configured_slot_budgets=configured_slot_budgets,
+        max_slots_by_strategy=effective_max_slots,
     )
     scenario_15 = _evaluate_scenario_kpis(
         strategies_present,
@@ -276,6 +287,7 @@ def calculate_active_vol_group_allocations(
     strategy_groups: StrategyGroups,
     *,
     precomputed_price_pivot: pd.DataFrame | None = None,
+    configured_max_slots: Mapping[Strategies, int] | None = None,
 ) -> dict[str, float]:
     """Computes normalized 1/Active-Vol weights mapped to UI strategy_groups keys.
 
@@ -288,6 +300,7 @@ def calculate_active_vol_group_allocations(
         strategy_groups: Mapping of group display names to strategy enum filters.
         precomputed_price_pivot: Optional pre-pivoted daily close price matrix
             to avoid repeated pivot_table calls inside walk-forward loops.
+        configured_max_slots: Optional per-strategy max slot counts from settings.yaml.
 
     Returns:
         Dictionary mapping every strategy group name to a weight summing to 1.0.
@@ -300,8 +313,8 @@ def calculate_active_vol_group_allocations(
 
     dashboard = calculate_active_vol_sizing_dashboard(
         closed_trades_dataframe,
-        price_history=None,
-        precomputed_price_pivot=precomputed_price_pivot,
+        price_history=precomputed_price_pivot,
+        configured_max_slots=configured_max_slots,
     )
     if not dashboard["has_data"]:
         return equal_fallback
@@ -603,6 +616,7 @@ def _build_strategy_rows(
     *,
     initial_capital: float,
     configured_slot_budgets: dict[Strategies, float] | None = None,
+    max_slots_by_strategy: Mapping[Strategies, int] | None = None,
 ) -> list[ActiveVolStrategyRow]:
     """Formats sorted strategy sizing rows for UI rendering."""
     ordered = sorted(
@@ -613,10 +627,15 @@ def _build_strategy_rows(
             item.value,
         ),
     )
+    slot_lookup = (
+        max_slots_by_strategy
+        if max_slots_by_strategy is not None
+        else STRATEGY_MAX_SLOTS
+    )
     rows: list[ActiveVolStrategyRow] = []
     for strategy_enum in ordered:
         base_weight = sizing_metrics.base_weights[strategy_enum]
-        slots = STRATEGY_MAX_SLOTS.get(strategy_enum, 1)
+        slots = slot_lookup.get(strategy_enum, 1)
         is_probation = (
             sizing_metrics.trade_counts[strategy_enum] < MIN_ACTIVE_TRADES_FOR_CORE
         )

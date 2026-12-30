@@ -123,3 +123,51 @@ def test_gross_mtm_averages_multiple_active_variants_in_combined_turnover_group(
         include_costs=False,
     )
     assert daily.loc[pd.Timestamp("2026-01-05"), "Turnover"] == pytest.approx(0.02)
+
+
+def test_configured_max_slots_from_portfolio_config_overrides_default_slot_cap() -> (
+    None
+):
+    """Configured max_slots in PortfolioConfig overrides the fallback slot cap."""
+    from app.config import _parse_portfolio_config
+
+    portfolio = _parse_portfolio_config(
+        {
+            "strategies": {
+                "dip_buyer": {"budget": 6000.0, "max_slots": 4},
+                "turnover_timing": {"budget": 3000.0, "max_slots": 5},
+                "turnover_timing_0.5": {"budget": 1500.0, "max_slots": 3},
+                "tgim": {"budget": 10000.0, "max_slots": 0},
+            }
+        }
+    )
+    assert portfolio.get_max_slots("dip_buyer", default=8) == 4
+    assert portfolio.get_max_slots("turnover_timing_0.5", default=5) == 3
+    # Non-positive max_slots falls back to default
+    assert portfolio.get_max_slots("tgim", default=1) == 1
+    # Unconfigured strategy falls back to default
+    assert portfolio.get_max_slots("anchor_rui", default=15) == 15
+
+    trades = pd.DataFrame(
+        [
+            {
+                "strategy": Strategies.DipBuyer.value,
+                "symbol": "AAPL",
+                "entry_date": "2026-01-05",
+                "exit_date": "2026-01-05",
+                "entry_price": 100.0,
+                "exit_price": 108.0,
+                "initial_size": 10.0,
+                "realized_pnl": 80.0,  # +8% trade ROI
+            }
+        ]
+    )
+    daily_custom = build_group_daily_mtm_returns(
+        trades,
+        {"Dip Buyer": [Strategies.DipBuyer]},
+        slot_caps={Strategies.DipBuyer.value: 4.0},
+    )
+    # With 4 slots: +8% / 4 = +2% (instead of +1% with default 8 slots)
+    assert daily_custom.loc[pd.Timestamp("2026-01-05"), "Dip Buyer"] == pytest.approx(
+        0.02
+    )

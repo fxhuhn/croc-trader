@@ -107,6 +107,14 @@ def align_price_pivot(
     """Aligns a raw or pre-pivoted close-price matrix onto the target trading calendar."""
     if precomputed_price_pivot is not None and not precomputed_price_pivot.empty:
         return precomputed_price_pivot.reindex(calendar).ffill()
+    if price_history is None or price_history.empty:
+        return pd.DataFrame()
+    if isinstance(price_history.index, pd.DatetimeIndex) and not {
+        "symbol",
+        "date",
+        "close",
+    }.issubset(price_history.columns):
+        return price_history.reindex(calendar).ffill()
     pivoted = pivot_raw_price_history(price_history)
     if pivoted.empty:
         return pivoted
@@ -340,9 +348,9 @@ def build_group_daily_mtm_returns(
     dataframe: pd.DataFrame,
     strategy_groups: StrategyGroups,
     *,
-    price_history: pd.DataFrame | None = None,
     precomputed_price_pivot: pd.DataFrame | None = None,
     include_costs: bool = False,
+    slot_caps: Mapping[str, float] | None = None,
 ) -> pd.DataFrame:
     """Builds daily slot-normalized MTM returns aggregated by UI strategy group."""
     group_names = list(strategy_groups.keys())
@@ -358,10 +366,10 @@ def build_group_daily_mtm_returns(
 
     calendar = build_trading_calendar(records)
     price_pivot = align_price_pivot(
-        price_history, calendar, precomputed_price_pivot=precomputed_price_pivot
+        None, calendar, precomputed_price_pivot=precomputed_price_pivot
     )
     daily_by_key, _ = build_daily_mtm_and_exposure(
-        records, strategy_keys, calendar, price_pivot
+        records, strategy_keys, calendar, price_pivot, slot_caps=slot_caps
     )
 
     group_columns: dict[str, pd.Series] = {}

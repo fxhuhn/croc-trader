@@ -21,6 +21,10 @@ from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
 from ...tools.analytics.active_vol_sizing import resolve_sizing_reference_capital
+from ...tools.analytics.monthly import (
+    MtmAnalyticsOptions,
+    calculate_monthly_matrix_data_with_options,
+)
 from ...tools.analytics.mtm_returns import STRATEGY_MAX_SLOTS
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
@@ -31,7 +35,6 @@ from ...tools.portfolio_analytics import (
     calculate_benchmark_monthly_returns,
     calculate_concurrent_exposure,
     calculate_monthly_drawdown_max_intramonth,
-    calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
     calculate_rolling_3m_metrics,
     calculate_win_loss_rois,
@@ -123,6 +126,26 @@ class _StrategyDashboardContext:
     initial_capital: float
     as_of_date: pd.Timestamp | None = None
     precomputed_price_pivot: pd.DataFrame | None = None
+    slot_caps: Mapping[str, float] | None = None
+
+
+def _resolve_configured_slot_caps() -> tuple[dict[Strategies, int], dict[str, float]]:
+    """Reads per-strategy max_slots from settings.yaml with fallback to defaults."""
+    portfolio_config = settings.app.portfolio
+    configured_max_slots: dict[Strategies, int] = {
+        strategy_enum: portfolio_config.get_max_slots(
+            strategy_enum.value, default=default_slots
+        )
+        for strategy_enum, default_slots in STRATEGY_MAX_SLOTS.items()
+    }
+    slot_caps: dict[str, float] = {
+        strategy_enum.value: float(slots)
+        for strategy_enum, slots in configured_max_slots.items()
+    }
+    slot_caps[Strategies.TurnOverTiming.value] = float(
+        portfolio_config.get_max_slots(Strategies.TurnOverTiming.value, default=5)
+    )
+    return configured_max_slots, slot_caps
 
 
 _filter_non_croc_trades = filter_non_croc_trades
@@ -150,21 +173,26 @@ def view_analytics_dashboard() -> str:
     dataframe = _prepare_closed_trades_dataframe(closed_trades)
     price_history = _load_mtm_price_history(dataframe, service.market_repository)
     precomputed_price_pivot = pivot_raw_price_history(price_history)
+    configured_max_slots, slot_caps = _resolve_configured_slot_caps()
+    mtm_options = MtmAnalyticsOptions(
+        precomputed_price_pivot=precomputed_price_pivot,
+        slot_caps=slot_caps,
+        configured_max_slots=configured_max_slots,
+    )
 
     initial_capital = DEFAULT_INITIAL_CAPITAL
     summary = _calculate_summary_metrics(
         dataframe,
         initial_capital,
         today,
-        price_history=price_history,
-        precomputed_price_pivot=precomputed_price_pivot,
+        mtm_options=mtm_options,
     )
     rolling_3m = calculate_rolling_3m_metrics(
         dataframe,
         initial_capital,
         today,
         strategy_groups=STRATEGY_GROUPS,
-        precomputed_price_pivot=precomputed_price_pivot,
+        mtm_options=mtm_options,
     )
 
     dashboard_context = _StrategyDashboardContext(
@@ -174,6 +202,7 @@ def view_analytics_dashboard() -> str:
         initial_capital=initial_capital,
         as_of_date=today,
         precomputed_price_pivot=precomputed_price_pivot,
+        slot_caps=slot_caps,
     )
     strategies_data = _build_strategies_dashboard_for_context(dashboard_context)
     strategy_breakdown = _build_strategy_breakdown_for_context(
@@ -188,7 +217,7 @@ def view_analytics_dashboard() -> str:
         dataframe,
         service.market_repository,
         sizing_reference_capital,
-        precomputed_price_pivot=precomputed_price_pivot,
+        mtm_options=mtm_options,
     )
     weekly_pnl = _build_weekly_pnl_data(dataframe, today, lookback_months=3)
 
@@ -305,8 +334,7 @@ def _calculate_summary_metrics(
     initial_capital: float,
     as_of_date: pd.Timestamp | None = None,
     *,
-    price_history: pd.DataFrame | None = None,
-    precomputed_price_pivot: pd.DataFrame | None = None,
+    mtm_options: MtmAnalyticsOptions | None = None,
 ) -> dict[str, object]:
     """Calculates top-level summary metrics scoped to YTD on daily Gross MTM returns."""
     current_date = (
@@ -335,13 +363,14 @@ def _calculate_summary_metrics(
     pnl_series = pd.to_numeric(ytd_dataframe["realized_pnl"], errors="coerce").fillna(
         0.0
     )
+    resolved_options = mtm_options if mtm_options is not None else MtmAnalyticsOptions()
 
-    _, portfolio_row, _ = calculate_monthly_matrix_data(
+    _, portfolio_row, _ = calculate_monthly_matrix_data_with_options(
         dataframe,
         current_date.year,
         STRATEGY_GROUPS,
+        options=resolved_options,
         include_models=False,
-        price_history=price_history,
     )
     return_ytd_pct = float(portfolio_row.get("gesamt", 0.0))
 
@@ -362,9 +391,9 @@ def _calculate_summary_metrics(
     group_daily = build_group_daily_mtm_returns(
         dataframe,
         active_ytd_groups or STRATEGY_GROUPS,
-        price_history=price_history if precomputed_price_pivot is None else None,
-        precomputed_price_pivot=precomputed_price_pivot,
+        precomputed_price_pivot=resolved_options.precomputed_price_pivot,
         include_costs=False,
+        slot_caps=resolved_options.slot_caps,
     )
     if group_daily.empty:
         portfolio_ytd_daily = pd.Series(dtype=float)
@@ -416,6 +445,7 @@ def _compute_strategy_items(
             strategy_groups,
             precomputed_price_pivot=context.precomputed_price_pivot,
             include_costs=False,
+            slot_caps=context.slot_caps,
         )
         if not dataframe.empty
         else pd.DataFrame()
@@ -753,8 +783,16 @@ def view_analytics_monthly_matrix() -> str:
     dataframe = _prepare_closed_trades_dataframe(closed_trades)
 
     price_history = _load_mtm_price_history(dataframe, service.market_repository)
-    matrix_rows, portfolio_row, portfolio_models_rows = calculate_monthly_matrix_data(
-        dataframe, selected_year, STRATEGY_GROUPS, price_history=price_history
+    configured_max_slots, slot_caps = _resolve_configured_slot_caps()
+    matrix_options = MtmAnalyticsOptions(
+        price_history=price_history,
+        slot_caps=slot_caps,
+        configured_max_slots=configured_max_slots,
+    )
+    matrix_rows, portfolio_row, portfolio_models_rows = (
+        calculate_monthly_matrix_data_with_options(
+            dataframe, selected_year, STRATEGY_GROUPS, options=matrix_options
+        )
     )
     benchmark_rows = _fetch_benchmark_rows(service.market_repository, selected_year)
 
@@ -864,7 +902,7 @@ def _build_active_vol_sizing_data(
     market_repository: MarketRepository,
     initial_capital: float,
     *,
-    precomputed_price_pivot: pd.DataFrame | None = None,
+    mtm_options: MtmAnalyticsOptions | None = None,
 ) -> ActiveVolSizingDashboardData:
     """Loads daily market prices for MTM reconstruction and delegates sizing logic."""
     if dataframe.empty or "symbol" not in dataframe.columns:
@@ -872,9 +910,10 @@ def _build_active_vol_sizing_data(
             dataframe, price_history=None, initial_capital=initial_capital
         )
 
-    price_history = (
-        None
-        if precomputed_price_pivot is not None
+    resolved_options = mtm_options if mtm_options is not None else MtmAnalyticsOptions()
+    price_input = (
+        resolved_options.precomputed_price_pivot
+        if resolved_options.precomputed_price_pivot is not None
         else _load_mtm_price_history(dataframe, market_repository)
     )
 
@@ -884,8 +923,8 @@ def _build_active_vol_sizing_data(
     }
     return calculate_active_vol_sizing_dashboard(
         dataframe,
-        price_history=price_history,
+        price_history=price_input,
         initial_capital=initial_capital,
         configured_slot_budgets=configured_slot_budgets,
-        precomputed_price_pivot=precomputed_price_pivot,
+        configured_max_slots=resolved_options.configured_max_slots,
     )

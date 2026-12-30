@@ -139,6 +139,27 @@ def _normalize_regime_mode(value: object) -> RegimeModeSetting:
     return "combined"
 
 
+def _normalize_max_slots(value: Any) -> int | None:
+    """Validates an optional positive integer max_slots setting."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            "Invalid max_slots value '%s' in settings.yaml; falling back to default.",
+            value,
+        )
+        return None
+    if parsed <= 0:
+        logger.warning(
+            "Non-positive max_slots value '%s' in settings.yaml; falling back to default.",
+            value,
+        )
+        return None
+    return parsed
+
+
 @dataclass(frozen=True)
 class PortfolioStrategyConfig:
     """Sizing and optional regime-filter parameters for a single strategy."""
@@ -147,6 +168,7 @@ class PortfolioStrategyConfig:
     risk_amount: Decimal = _ZERO_DECIMAL
     market_filter_enabled: bool = True
     regime_mode: RegimeModeSetting = "combined"
+    max_slots: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "budget", _to_config_decimal(self.budget))
@@ -157,6 +179,7 @@ class PortfolioStrategyConfig:
         object.__setattr__(
             self, "regime_mode", _normalize_regime_mode(self.regime_mode)
         )
+        object.__setattr__(self, "max_slots", _normalize_max_slots(self.max_slots))
 
 
 @dataclass(frozen=True)
@@ -255,6 +278,24 @@ class PortfolioConfig:
         config = getattr(self, str(target_name), None)
         return config.risk_amount if config else _ZERO_DECIMAL
 
+    def get_max_slots(self, strategy_key: str, default: int = 1) -> int:
+        """Returns configured max_slots for a strategy, falling back to default."""
+        normalized_key = strategy_key.replace(".", "_").lower()
+        turnover_config = self._resolve_turnover_config(strategy_key, normalized_key)
+        if turnover_config is not None:
+            return (
+                turnover_config.max_slots
+                if turnover_config.max_slots is not None
+                else default
+            )
+
+        canonical = STRATEGY_ALIASES.get(normalized_key)
+        target_name = canonical.value if canonical is not None else normalized_key
+        config = getattr(self, str(target_name), None)
+        if config is not None and config.max_slots is not None:
+            return int(config.max_slots)
+        return default
+
 
 class SymbolOverride(TypedDict, total=False):
     """Optional contract definition overrides for a specific symbol in order generation."""
@@ -289,11 +330,12 @@ def _parse_database_config(db_data: dict[str, Any]) -> DatabaseConfig:
 
 
 def _extract_strategy_config_from_dict(data: dict[str, Any]) -> PortfolioStrategyConfig:
-    """Extracts budget, risk, and optional market filter flag from a strategy mapping."""
+    """Extracts budget, risk, max_slots, and optional filter flags from a strategy mapping."""
     raw_budget = data.get("budget", data.get("quantity", _ZERO_DECIMAL))
     raw_risk = data.get("risk_amount", _ZERO_DECIMAL)
     raw_market_filter = data.get("market_filter_enabled", True)
     raw_regime_mode = data.get("regime_mode", "combined")
+    raw_max_slots = data.get("max_slots")
     budget = _to_config_decimal(raw_budget)
     risk = _to_config_decimal(raw_risk)
     return PortfolioStrategyConfig(
@@ -301,6 +343,7 @@ def _extract_strategy_config_from_dict(data: dict[str, Any]) -> PortfolioStrateg
         risk_amount=risk,
         market_filter_enabled=bool(raw_market_filter),
         regime_mode=_normalize_regime_mode(raw_regime_mode),
+        max_slots=_normalize_max_slots(raw_max_slots),
     )
 
 

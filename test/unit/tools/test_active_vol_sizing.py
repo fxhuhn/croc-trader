@@ -452,3 +452,19 @@ def test_active_vol_group_allocations_accepts_precomputed_price_pivot() -> None:
     assert sum(weights.values()) == pytest.approx(1.0)
     assert weights["Dip Buyer"] > 0.0
     assert weights["Turnover"] > 0.0
+
+
+def test_active_vol_sizing_respects_configured_max_slots_override() -> None:
+    """configured_max_slots overrides STRATEGY_MAX_SLOTS for row display and slot budgets."""
+    trades = _make_series_of_trades(
+        Strategies.DipBuyer, "AAPL", 16, pnl_steps=[2.0, -1.0]
+    )
+    result = calculate_active_vol_sizing_dashboard(
+        pd.DataFrame(trades),
+        initial_capital=100_000.0,
+        configured_max_slots={Strategies.DipBuyer: 4},
+    )
+    row = result["strategies"][0]
+    assert row["max_slots"] == 4
+    # 100% weight * 2.0x = 200% budget / 4 slots = 50% per slot
+    assert row["slot_budget_pct_20"] == pytest.approx(50.0)
