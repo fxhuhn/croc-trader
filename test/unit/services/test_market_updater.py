@@ -9,7 +9,10 @@ from app.database.repositories.market import MarketRepository
 from app.database.session import DatabaseSession
 from app.services.market.provider import ProviderInfrastructureError, YahooDataProvider
 from app.services.market.tv_provider import TradingViewDataProvider
-from app.services.market.updater import MarketDataUpdater
+from app.services.market.updater import (
+    MarketDataUpdater,
+    _TradingViewFallbackContext,
+)
 from app.tools.trading_calendar import get_last_completed_us_trading_date
 
 
@@ -235,7 +238,10 @@ def test_fallback_to_tradingview_batches_persistence_and_isolates_symbol_error()
     updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
 
     def fake_tv_history(
-        symbol: str, number_of_bars: int = 15
+        symbol: str,
+        number_of_bars: int = 15,
+        *,
+        allow_yahoo_discovery: bool = True,
     ) -> list[dict[str, object]]:
         if symbol == "BROKEN":
             raise RuntimeError("Malformed websocket frame")
@@ -400,10 +406,12 @@ def test_market_updater_drops_unclosed_us_bars_for_equities_and_keeps_futures() 
     ]
     tv_prices = updater._collect_tradingview_symbol_prices(
         "AAPL",
-        number_of_bars=5,
-        ignore_today=False,
-        today_str="2026-12-18",
-        max_completed_date="2026-12-17",
+        _TradingViewFallbackContext(
+            number_of_bars=5,
+            ignore_today=False,
+            today_str="2026-12-18",
+            max_completed_date="2026-12-17",
+        ),
     )
     assert [p.date for p in tv_prices] == ["2026-12-17"]
 
@@ -439,3 +447,86 @@ def test_market_updater_resets_reconcile_eod_after_run_update() -> None:
 
     updater.run_update(specific_symbols=["AAPL"], reconcile_eod=True)
     assert updater._reconcile_eod is False
+
+
+@pytest.mark.tier1
+def test_process_batch_splits_equities_and_futures_with_repair_flags() -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.provider = MagicMock(spec=YahooDataProvider)
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+    updater.tv_provider.fetch_symbol_history.return_value = []
+
+    updater.provider.fetch_batch_raw.return_value = (pd.DataFrame(), [])
+
+    updater._process_batch(
+        ["AAPL", "MNQ=F", "MSFT", "MES=F"],
+        "2026-12-20",
+        full_reload=False,
+        provider_mode="auto",
+    )
+
+    assert updater.provider.fetch_batch_raw.call_count == 2
+    first_call = updater.provider.fetch_batch_raw.call_args_list[0]
+    second_call = updater.provider.fetch_batch_raw.call_args_list[1]
+    assert first_call.args == (["AAPL", "MSFT"], "2026-12-20")
+    assert first_call.kwargs == {"repair": True}
+    assert second_call.args == (["MNQ=F", "MES=F"], "2026-12-20")
+    assert second_call.kwargs == {"repair": False}
+    for tv_call in updater.tv_provider.fetch_symbol_history.call_args_list:
+        assert tv_call.kwargs.get("allow_yahoo_discovery") is False
+
+
+@pytest.mark.tier1
+def test_run_update_specific_symbols_does_not_enable_reconcile_eod_implicitly() -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.repo.get_ignored_symbols.return_value = set()
+    updater.provider = MagicMock(spec=YahooDataProvider)
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+
+    sample_df = pd.DataFrame(
+        {
+            "open": [100.0],
+            "high": [105.0],
+            "low": [99.0],
+            "close": [104.0],
+            "volume": [1000],
+        },
+        index=pd.to_datetime(["2026-12-29"]),
+    )
+    updater.provider.fetch_batch_raw.return_value = (sample_df, [])
+    updater.provider.extract_symbol_data.return_value = sample_df
+
+    updater.run_update(specific_symbols=["AAPL"])
+
+    updater.provider.reconcile_eod_candle.assert_not_called()
+    assert updater._reconcile_eod is False
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize("provider_mode", ["auto", "yahoo"])
+def test_blacklist_protects_futures_and_traded_symbols_in_full_reload(
+    provider_mode: str,
+) -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.trade_repository = MagicMock()
+    updater.trade_repository.get_all_traded_symbols.return_value = ["ACTIVE_POS"]
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+    updater.tv_provider.fetch_symbol_history.return_value = []
+
+    updater._handle_batch_failures(
+        ["MNQ=F", "MES=F", "ACTIVE_POS", "DEAD_STOCK"],
+        provider_mode=provider_mode,
+        full_reload=True,
+        ignore_today=False,
+    )
+
+    ignored_symbols = [
+        call.args[0] for call in updater.repo.ignore_symbol.call_args_list
+    ]
+    assert ignored_symbols == ["DEAD_STOCK"]

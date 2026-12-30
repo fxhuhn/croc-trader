@@ -11,6 +11,7 @@ from typing import TypedDict, cast
 import pandas as pd
 from tvDatafeed import Interval, TvDatafeed
 
+from app.const import TV_CONTINUOUS_FUTURES_MAPPING
 from app.mapping import ExchangeMapper, mapper
 
 logger = logging.getLogger(__name__)
@@ -84,32 +85,23 @@ class TradingViewDataProvider(TradingViewClientBase):
         self,
         symbol: str,
         number_of_bars: int = 100,
+        *,
+        allow_yahoo_discovery: bool = True,
     ) -> list[TradingViewBarRecord]:
         """Fetches historical daily price records for a single symbol from TradingView.
 
         Args:
-            symbol: Equity symbol in standard Yahoo format (e.g., 'BRK-B').
+            symbol: Equity or continuous futures symbol in Yahoo format (e.g., 'BRK-B', 'MNQ=F').
             number_of_bars: Number of daily bars to retrieve.
+            allow_yahoo_discovery: Whether to fall back to Yahoo fast_info for unmapped exchanges.
 
         Returns:
             List of typed dictionary records ready for MarketPrice parsing.
         """
         standard_symbol = symbol.strip().upper()
-        # Remove Yahoo's exchange suffix (e.g., .DE) if present
-        base_symbol = standard_symbol.split(".")[0]
-        # Convert Yahoo's share class dash to TradingView's dot (e.g., BRK-B -> BRK.B)
-        # and remove Yahoo's index caret prefix (e.g., ^VIX -> VIX)
-        tv_symbol = base_symbol.replace("-", ".").lstrip("^")
-        exchange_name = self._exchange_mapper.get_exchange(standard_symbol)
-        if not exchange_name and hasattr(
-            self._exchange_mapper, "auto_discover_exchange"
-        ):
-            exchange_name = self._exchange_mapper.auto_discover_exchange(
-                standard_symbol
-            )
-
-        exchanges_to_try = (
-            [exchange_name] if exchange_name else ["NASDAQ", "NYSE", "AMEX"]
+        tv_symbol, exchanges_to_try = self._resolve_tv_symbol_and_exchanges(
+            standard_symbol,
+            allow_yahoo_discovery=allow_yahoo_discovery,
         )
 
         history_dataframe = self._query_historical_dataframe(
@@ -135,6 +127,39 @@ class TradingViewDataProvider(TradingViewClientBase):
         # Rate limiting delay to respect TradingView anonymous query limits
         time.sleep(0.5)
         return cleaned_records
+
+    def _resolve_tv_symbol_and_exchanges(
+        self,
+        standard_symbol: str,
+        *,
+        allow_yahoo_discovery: bool = True,
+    ) -> tuple[str, list[str]]:
+        """Resolves a Yahoo-formatted symbol into TradingView ticker and candidate exchanges."""
+        if standard_symbol in TV_CONTINUOUS_FUTURES_MAPPING:
+            futures_tv_symbol, futures_exchange = TV_CONTINUOUS_FUTURES_MAPPING[
+                standard_symbol
+            ]
+            return futures_tv_symbol, [futures_exchange]
+
+        # Remove Yahoo's exchange suffix (e.g., .DE) if present
+        base_symbol = standard_symbol.split(".", maxsplit=1)[0]
+        # Convert Yahoo's share class dash to TradingView's dot (e.g., BRK-B -> BRK.B)
+        # and remove Yahoo's index caret prefix (e.g., ^VIX -> VIX)
+        tv_symbol = base_symbol.replace("-", ".").lstrip("^")
+        exchange_name = self._exchange_mapper.get_exchange(standard_symbol)
+        if (
+            not exchange_name
+            and allow_yahoo_discovery
+            and hasattr(self._exchange_mapper, "auto_discover_exchange")
+        ):
+            exchange_name = self._exchange_mapper.auto_discover_exchange(
+                standard_symbol
+            )
+
+        exchanges_to_try = (
+            [exchange_name] if exchange_name else ["NASDAQ", "NYSE", "AMEX"]
+        )
+        return tv_symbol, exchanges_to_try
 
     def _query_historical_dataframe(
         self,

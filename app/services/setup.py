@@ -252,14 +252,14 @@ def configure_scheduler(app: "Flask", config: "ConfigManager") -> None:
     )
 
     # --- JOB 1: Market Data Update (Twice daily) ---
-    # a) 17:00 NY Time (EOD US, Mon-Fri)
+    # a) 18:05 NY Time (00:05 CET: after US equity close & CME futures maintenance break, Mon-Fri)
     scheduler.add_job(
         func=run_market_data_update,
         args=[db_stocks],
         trigger=CronTrigger(
             day_of_week="mon-fri",
-            hour=17,
-            minute=0,
+            hour=18,
+            minute=5,
             timezone=NEW_YORK_TIMEZONE,
         ),
         id="market_data_update_ny",

@@ -198,8 +198,10 @@ def test_updater_process_batch_triggers_tradingview_on_integrity_error() -> None
 
         # Flawed Yahoo prices must NOT be saved to DB directly
         mock_save.assert_not_called()
-        # TradingView fallback must be triggered for PAYX
-        mock_fallback.assert_called_once_with(["PAYX"], False, ignore_today=False)
+        # TradingView fallback must be triggered for PAYX without Yahoo discovery
+        mock_fallback.assert_called_once_with(
+            ["PAYX"], False, ignore_today=False, allow_yahoo_discovery=False
+        )
         assert saved_count == 30
 
 

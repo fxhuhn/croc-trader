@@ -2,6 +2,7 @@ import gc
 import logging
 import sqlite3
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 
 import pandas as pd
@@ -27,6 +28,34 @@ from app.tools.trading_calendar import (
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
+
+
+@dataclass(frozen=True)
+class _YahooSubbatchContext:
+    """Immutable context for processing a Yahoo sub-batch."""
+
+    start_date: str
+    provider_mode: str
+    ignore_today: bool
+    today_str: str
+    target_trading_day: str
+
+
+@dataclass(frozen=True)
+class _TradingViewFallbackContext:
+    """Immutable context for TradingView symbol price collection."""
+
+    number_of_bars: int
+    ignore_today: bool
+    today_str: str
+    max_completed_date: str | None
+    allow_yahoo_discovery: bool = False
+
+
+def _is_protected_from_blacklist(symbol: str, traded_symbols: set[str]) -> bool:
+    """Returns True when a symbol must never be auto-blacklisted in ignored_symbols."""
+    normalized = symbol.strip().upper()
+    return normalized in CONTINUOUS_FUTURES_SYMBOLS or normalized in traded_symbols
 
 
 class MarketDataUpdater:
@@ -87,7 +116,7 @@ class MarketDataUpdater:
             logger.warning("No symbols to process.")
             return
 
-        self._reconcile_eod = reconcile_eod or (specific_symbols is not None)
+        self._reconcile_eod = reconcile_eod
 
         logger.info(
             "Starting update for %d symbols (Full=%s, Provider=%s, IgnoreToday=%s, Reconcile=%s)...",
@@ -253,6 +282,34 @@ class MarketDataUpdater:
 
         return symbol_prices, symbol_max_date, has_integrity_error
 
+    def _get_protected_traded_symbols(self) -> set[str]:
+        """Returns uppercase traded symbols that must not be auto-blacklisted."""
+        if self.trade_repository is None:
+            return set()
+        return {
+            str(symbol).strip().upper()
+            for symbol in self.trade_repository.get_all_traded_symbols()
+            if symbol
+        }
+
+    def _ignore_unprotected_symbols(
+        self,
+        symbols: list[str],
+        reason: str,
+    ) -> None:
+        """Blacklists symbols unless protected (continuous futures or traded symbols)."""
+        protected_traded = self._get_protected_traded_symbols()
+        for symbol in symbols:
+            if _is_protected_from_blacklist(symbol, protected_traded):
+                logger.warning(
+                    "Skipping blacklist for protected symbol %s (%s)",
+                    symbol,
+                    reason,
+                )
+                continue
+            self.repo.ignore_symbol(symbol, reason)
+            logger.warning("Ignoring symbol %s (%s)", symbol, reason)
+
     def _handle_batch_failures(
         self,
         failures: list[str],
@@ -265,11 +322,13 @@ class MarketDataUpdater:
             return 0
         if provider_mode == "auto":
             return self._fallback_to_tradingview(
-                failures, full_reload, ignore_today=ignore_today
+                failures,
+                full_reload,
+                ignore_today=ignore_today,
+                allow_yahoo_discovery=False,
             )
         if provider_mode == "yahoo" and full_reload:
-            for symbol in failures:
-                self.repo.ignore_symbol(symbol, "No Data (Full Reload)")
+            self._ignore_unprotected_symbols(failures, "No Data (Full Reload)")
             return 0
         return 0
 
@@ -299,6 +358,73 @@ class MarketDataUpdater:
         )
         return False
 
+    def _process_yahoo_subbatch(
+        self,
+        sub_batch: list[str],
+        context: _YahooSubbatchContext,
+        *,
+        repair: bool,
+    ) -> tuple[list[MarketPrice], list[str]]:
+        """Downloads and validates a single Yahoo sub-batch with an explicit repair flag."""
+        if not sub_batch:
+            return [], []
+
+        df_batch, raw_failures = self.provider.fetch_batch_raw(
+            sub_batch,
+            context.start_date,
+            repair=repair,
+        )
+        failures = list(raw_failures)
+
+        if df_batch.empty:
+            empty_failures = (
+                list(sub_batch) if context.provider_mode != "yahoo" else failures
+            )
+            return [], empty_failures
+
+        bulk_data: list[MarketPrice] = []
+        for symbol in sub_batch:
+            if symbol in raw_failures:
+                continue
+
+            df_sym = self.provider.extract_symbol_data(df_batch, symbol)
+            if df_sym.empty:
+                failures.append(symbol)
+                continue
+
+            symbol_prices, symbol_max_date, has_integrity_error = (
+                self._extract_symbol_market_prices(
+                    df_sym,
+                    symbol,
+                    context.ignore_today,
+                    context.today_str,
+                    max_completed_date=context.target_trading_day,
+                )
+            )
+            if self._should_skip_symbol_after_extraction(
+                symbol, symbol_prices, has_integrity_error, context.provider_mode
+            ):
+                failures.append(symbol)
+                continue
+
+            bulk_data.extend(symbol_prices)
+
+            if (
+                context.provider_mode == "auto"
+                and symbol_max_date
+                and symbol_max_date < context.target_trading_day
+                and symbol not in failures
+            ):
+                logger.debug(
+                    "Yahoo recency gap for %s (latest=%s < target=%s), queuing for TradingView fallback.",
+                    symbol,
+                    symbol_max_date,
+                    context.target_trading_day,
+                )
+                failures.append(symbol)
+
+        return bulk_data, failures
+
     def _process_batch(
         self,
         batch: list[str],
@@ -312,65 +438,39 @@ class MarketDataUpdater:
 
         if provider_mode == "tradingview":
             return self._fallback_to_tradingview(
-                batch, full_reload, ignore_today=ignore_today
-            )
-
-        df_batch, raw_failures = self.provider.fetch_batch_raw(batch, start_date)
-        failures = list(raw_failures)
-
-        if df_batch.empty:
-            return self._handle_batch_failures(
-                batch if provider_mode != "yahoo" else failures,
-                provider_mode,
+                batch,
                 full_reload,
-                ignore_today,
+                ignore_today=ignore_today,
+                allow_yahoo_discovery=True,
             )
 
         target_trading_day = get_last_completed_us_trading_date(
             holiday_checker=MarketHolidayChecker()
         ).strftime("%Y-%m-%d")
+        context = _YahooSubbatchContext(
+            start_date=start_date,
+            provider_mode=provider_mode,
+            ignore_today=ignore_today,
+            today_str=today_str,
+            target_trading_day=target_trading_day,
+        )
 
-        bulk_data: list[MarketPrice] = []
+        equity_symbols = [
+            symbol for symbol in batch if symbol not in CONTINUOUS_FUTURES_SYMBOLS
+        ]
+        futures_symbols = [
+            symbol for symbol in batch if symbol in CONTINUOUS_FUTURES_SYMBOLS
+        ]
 
-        for symbol in batch:
-            if symbol in raw_failures:
-                continue
+        equity_prices, equity_failures = self._process_yahoo_subbatch(
+            equity_symbols, context, repair=True
+        )
+        futures_prices, futures_failures = self._process_yahoo_subbatch(
+            futures_symbols, context, repair=False
+        )
 
-            df_sym = self.provider.extract_symbol_data(df_batch, symbol)
-            if df_sym.empty:
-                failures.append(symbol)
-                continue
-
-            symbol_prices, symbol_max_date, has_integrity_error = (
-                self._extract_symbol_market_prices(
-                    df_sym,
-                    symbol,
-                    ignore_today,
-                    today_str,
-                    max_completed_date=target_trading_day,
-                )
-            )
-            if self._should_skip_symbol_after_extraction(
-                symbol, symbol_prices, has_integrity_error, provider_mode
-            ):
-                failures.append(symbol)
-                continue
-
-            bulk_data.extend(symbol_prices)
-
-            if (
-                provider_mode == "auto"
-                and symbol_max_date
-                and symbol_max_date < target_trading_day
-                and symbol not in failures
-            ):
-                logger.debug(
-                    "Yahoo recency gap for %s (latest=%s < target=%s), queuing for TradingView fallback.",
-                    symbol,
-                    symbol_max_date,
-                    target_trading_day,
-                )
-                failures.append(symbol)
+        bulk_data = equity_prices + futures_prices
+        failures = equity_failures + futures_failures
 
         if bulk_data:
             self.repo.save_bulk_prices(bulk_data)
@@ -383,15 +483,13 @@ class MarketDataUpdater:
     def _collect_tradingview_symbol_prices(
         self,
         symbol: str,
-        number_of_bars: int,
-        *,
-        ignore_today: bool,
-        today_str: str,
-        max_completed_date: str | None = None,
+        context: _TradingViewFallbackContext,
     ) -> list[MarketPrice]:
         """Fetches and parses historical daily bars for a single symbol via TradingView."""
         records = self.tv_provider.fetch_symbol_history(
-            symbol, number_of_bars=number_of_bars
+            symbol,
+            number_of_bars=context.number_of_bars,
+            allow_yahoo_discovery=context.allow_yahoo_discovery,
         )
         if not records:
             logger.warning(
@@ -403,22 +501,22 @@ class MarketDataUpdater:
         for row in records:
             try:
                 price_model = MarketPrice.from_tradingview(symbol, row)
-                if ignore_today and price_model.date == today_str:
+                if context.ignore_today and price_model.date == context.today_str:
                     logger.debug(
                         "Skipping current day TradingView record for %s due to ignore_today flag",
                         symbol,
                     )
                     continue
                 if (
-                    max_completed_date is not None
+                    context.max_completed_date is not None
                     and symbol not in CONTINUOUS_FUTURES_SYMBOLS
-                    and price_model.date > max_completed_date
+                    and price_model.date > context.max_completed_date
                 ):
                     logger.debug(
                         "Skipping unclosed US session TradingView record for %s on %s (cutoff=%s)",
                         symbol,
                         price_model.date,
-                        max_completed_date,
+                        context.max_completed_date,
                     )
                     continue
                 parsed_prices.append(price_model)
@@ -437,11 +535,9 @@ class MarketDataUpdater:
     ) -> int:
         """Persists collected TradingView fallback prices and blacklist updates in batch."""
         if full_reload:
-            for symbol in symbols_without_data:
-                self.repo.ignore_symbol(symbol, "No Data (Yahoo & TradingView)")
-                logger.warning(
-                    "Ignoring symbol %s (No Data from Yahoo or TradingView)", symbol
-                )
+            self._ignore_unprotected_symbols(
+                symbols_without_data, "No Data (Yahoo & TradingView)"
+            )
 
         if not collected_prices:
             return 0
@@ -463,6 +559,8 @@ class MarketDataUpdater:
         failed_symbols: list[str],
         full_reload: bool,
         ignore_today: bool = False,
+        *,
+        allow_yahoo_discovery: bool = False,
     ) -> int:
         """Fetches failed symbols via TradingView with per-symbol isolation and batch persistence."""
         if not failed_symbols:
@@ -481,6 +579,14 @@ class MarketDataUpdater:
         collected_prices: list[MarketPrice] = []
         symbols_without_data: list[str] = []
 
+        fallback_context = _TradingViewFallbackContext(
+            number_of_bars=number_of_bars,
+            ignore_today=ignore_today,
+            today_str=today_str,
+            max_completed_date=max_completed_date,
+            allow_yahoo_discovery=allow_yahoo_discovery,
+        )
+
         for index, symbol in enumerate(failed_symbols, start=1):
             if index % 25 == 1 or index == total_symbols:
                 logger.info(
@@ -491,10 +597,7 @@ class MarketDataUpdater:
             try:
                 symbol_prices = self._collect_tradingview_symbol_prices(
                     symbol,
-                    number_of_bars,
-                    ignore_today=ignore_today,
-                    today_str=today_str,
-                    max_completed_date=max_completed_date,
+                    fallback_context,
                 )
             except (MemoryError, sqlite3.OperationalError):
                 raise

@@ -147,6 +147,8 @@ class ExchangeMapper:
     def auto_discover_exchange(self, symbol: str) -> str | None:
         """Attempts to discover and cache a symbol's exchange via yfinance metadata."""
         symbol_upper = symbol.upper().strip()
+        if symbol_upper.endswith("=F") or symbol_upper.startswith("^"):
+            return None
         try:
             ticker = yf.Ticker(symbol_upper)
             fast_info = getattr(ticker, "fast_info", None)

@@ -76,10 +76,16 @@ def test_quality_service_repair_candidates(
 
     service.perform_gap_check()
 
-    mock_updater.run_update.assert_called_once()
-    assert set(mock_updater.run_update.call_args[1]["specific_symbols"]) == {
-        "AAPL",
-        "MSFT",
+    assert mock_updater.run_update.call_count == 2
+    assert mock_updater.run_update.call_args_list[0].kwargs == {
+        "full_reload": False,
+        "specific_symbols": ["AAPL"],
+        "reconcile_eod": False,
+    }
+    assert mock_updater.run_update.call_args_list[1].kwargs == {
+        "full_reload": True,
+        "specific_symbols": ["MSFT"],
+        "reconcile_eod": False,
     }
 
 

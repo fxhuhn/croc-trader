@@ -418,3 +418,62 @@ def test_tv_provider_auto_learns_unmapped_exchange_on_success(
         provider.fetch_symbol_history("UNMAPPED", number_of_bars=5)
 
     mock_mapper.register_exchange.assert_called_once_with("UNMAPPED", "NYSE")
+
+
+@pytest.mark.parametrize(
+    ("yahoo_symbol", "expected_tv_symbol"),
+    [("MNQ=F", "MNQ1!"), ("MES=F", "MES1!")],
+)
+@patch("app.services.market.tv_provider.mapper")
+@patch("app.services.market.tv_provider.time.sleep")
+def test_tv_provider_continuous_futures_maps_to_cme_mini_without_mapper(
+    mock_sleep: MagicMock,
+    mock_mapper: MagicMock,
+    yahoo_symbol: str,
+    expected_tv_symbol: str,
+) -> None:
+    dummy_df = pd.DataFrame(
+        {
+            "open": [28000.0],
+            "high": [28200.0],
+            "low": [27900.0],
+            "close": [28150.0],
+            "volume": [1000],
+        },
+        index=pd.DatetimeIndex(["2026-12-30"]),
+    )
+    mock_tv = MagicMock()
+    mock_tv.get_hist.return_value = dummy_df
+
+    provider = TradingViewDataProvider()
+    with patch.object(provider, "_get_instance", return_value=mock_tv):
+        records = provider.fetch_symbol_history(yahoo_symbol, number_of_bars=5)
+
+    assert len(records) == 1
+    assert records[0]["symbol"] == yahoo_symbol
+    mock_mapper.get_exchange.assert_not_called()
+    mock_mapper.auto_discover_exchange.assert_not_called()
+    mock_tv.get_hist.assert_called_once()
+    call_kwargs = mock_tv.get_hist.call_args.kwargs
+    assert call_kwargs["symbol"] == expected_tv_symbol
+    assert call_kwargs["exchange"] == "CME_MINI"
+
+
+@patch("app.services.market.tv_provider.mapper")
+@patch("app.services.market.tv_provider.time.sleep")
+def test_tv_provider_skips_yahoo_discovery_when_disabled(
+    mock_sleep: MagicMock, mock_mapper: MagicMock
+) -> None:
+    mock_mapper.get_exchange.return_value = None
+    mock_tv = MagicMock()
+    mock_tv.get_hist.return_value = None
+
+    provider = TradingViewDataProvider()
+    with patch.object(provider, "_get_instance", return_value=mock_tv):
+        records = provider.fetch_symbol_history(
+            "EA", number_of_bars=5, allow_yahoo_discovery=False
+        )
+
+    assert records == []
+    mock_mapper.auto_discover_exchange.assert_not_called()
+    assert mock_tv.get_hist.call_count == 3

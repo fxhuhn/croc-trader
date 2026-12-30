@@ -219,6 +219,13 @@ FUTURES_CONTINUOUS_MAPPING: dict[str, str] = {
 
 CONTINUOUS_FUTURES_SYMBOLS: tuple[str, ...] = ("MNQ=F", "MES=F")
 
+TV_CONTINUOUS_FUTURES_MAPPING: dict[str, tuple[str, str]] = {
+    "MNQ=F": ("MNQ1!", "CME_MINI"),
+    "MES=F": ("MES1!", "CME_MINI"),
+    "NQ=F": ("NQ1!", "CME_MINI"),
+    "ES=F": ("ES1!", "CME_MINI"),
+}
+
 
 def resolve_strategy_enum(strategy_name: str) -> Strategies | None:
     """Resolves a raw strategy name or alias into a canonical Strategies enum member."""

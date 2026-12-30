@@ -143,22 +143,35 @@ class MarketRepository(BaseRepository):
         return [row["symbol"] for row in rows]
 
     def get_symbols_with_missing_history(
-        self, cutoff_date: str = "2020-01-01"
+        self,
+        cutoff_date: str = "2020-01-01",
+        *,
+        max_bar_count: int | None = None,
     ) -> list[str]:
         """Finds symbols whose historical price data starts after the cutoff date.
 
         Args:
             cutoff_date: Required earliest date string (YYYY-MM-DD). Defaults to '2020-01-01'.
+            max_bar_count: Optional upper bound on total stored bars (exclusive) to
+                distinguish newly added index symbols from established recent IPOs.
 
         Returns:
             List of ticker symbols with insufficient historical depth.
         """
-        sql_query = """
-            SELECT symbol FROM market_prices
-            WHERE symbol NOT IN (SELECT symbol FROM ignored_symbols)
-            GROUP BY symbol HAVING MIN(date) > ?
-        """
-        rows = self.fetch_all(sql_query, (cutoff_date,))
+        if max_bar_count is not None:
+            sql_query = """
+                SELECT symbol FROM market_prices
+                WHERE symbol NOT IN (SELECT symbol FROM ignored_symbols)
+                GROUP BY symbol HAVING MIN(date) > ? AND COUNT(*) < ?
+            """
+            rows = self.fetch_all(sql_query, (cutoff_date, max_bar_count))
+        else:
+            sql_query = """
+                SELECT symbol FROM market_prices
+                WHERE symbol NOT IN (SELECT symbol FROM ignored_symbols)
+                GROUP BY symbol HAVING MIN(date) > ?
+            """
+            rows = self.fetch_all(sql_query, (cutoff_date,))
         return [row["symbol"] for row in rows]
 
     # --- Data Access Logic (Single Value) ---

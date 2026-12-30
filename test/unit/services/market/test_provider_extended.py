@@ -78,6 +78,27 @@ def test_fetch_batch_raw_single_index() -> None:
         assert kwargs.get("threads") is False
 
 
+def test_fetch_batch_raw_passes_repair_false_when_requested() -> None:
+    provider = YahooDataProvider()
+    dummy_df = pd.DataFrame({"Close": [28000.0]})
+    with patch("yfinance.download", return_value=dummy_df) as mock_download:
+        df, failed = provider.fetch_batch_raw(["MNQ=F"], "2026-12-20", repair=False)
+        assert not df.empty
+        assert failed == []
+        _, kwargs = mock_download.call_args
+        assert kwargs.get("repair") is False
+
+
+def test_extract_symbol_data_single_index_case_insensitive_close() -> None:
+    provider = YahooDataProvider()
+    capitalized_df = pd.DataFrame(
+        {"Open": [28000.0], "High": [28100.0], "Low": [27900.0], "Close": [28050.0]}
+    )
+    extracted = provider.extract_symbol_data(capitalized_df, "MNQ=F")
+    assert not extracted.empty
+    assert list(extracted["Close"]) == [28050.0]
+
+
 @pytest.mark.parametrize(
     "fatal_error",
     [

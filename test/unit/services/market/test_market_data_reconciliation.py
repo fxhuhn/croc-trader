@@ -83,6 +83,19 @@ def test_reconcile_eod_candle_handles_exceptions_gracefully() -> None:
         assert reconciled.iloc[-1]["close"] == 223.76
 
 
+def test_reconcile_eod_candle_skips_continuous_futures() -> None:
+    provider = YahooDataProvider()
+    symbol_dataframe = pd.DataFrame(
+        {"close": [28050.0]}, index=pd.to_datetime(["2026-12-30"])
+    )
+
+    with patch("yfinance.Ticker") as mock_ticker_class:
+        for futures_symbol in ("MNQ=F", "MES=F"):
+            reconciled = provider.reconcile_eod_candle(futures_symbol, symbol_dataframe)
+            assert reconciled.iloc[-1]["close"] == 28050.0
+        mock_ticker_class.assert_not_called()
+
+
 def test_run_active_positions_market_sync_updates_symbols(tmp_path: Path) -> None:
     """Verifies that run_active_positions_market_sync correctly queries active trades and calls updater."""
     fake_stocks_db = tmp_path / "stocks.db"

@@ -7,6 +7,7 @@ import pytest
 from app.const import TradeStatus
 from app.services.market.quality import MarketQualityService
 from app.services.market.updater import MarketDataUpdater
+from app.tools.trading_calendar import get_current_us_trading_date
 
 
 def _build_service(
@@ -56,18 +57,27 @@ def test_perform_gap_check_repairs_outdated_and_shallow_and_rechecks_persistent(
 
     service.perform_gap_check()
 
-    mock_updater.run_update.assert_called_once()
-    call_kwargs = mock_updater.run_update.call_args.kwargs
-    assert call_kwargs["full_reload"] is True
-    assert set(call_kwargs["specific_symbols"]) == {"AAPL", "IPO1", "MSFT"}
+    assert mock_updater.run_update.call_count == 2
+    first_call_kwargs = mock_updater.run_update.call_args_list[0].kwargs
+    second_call_kwargs = mock_updater.run_update.call_args_list[1].kwargs
+    assert first_call_kwargs == {
+        "full_reload": False,
+        "specific_symbols": ["AAPL"],
+        "reconcile_eod": False,
+    }
+    assert second_call_kwargs["full_reload"] is True
+    assert second_call_kwargs["reconcile_eod"] is False
+    assert set(second_call_kwargs["specific_symbols"]) == {"IPO1", "MSFT"}
     assert mock_repo.get_symbols_with_missing_history.call_count == 2
-    first_thresh = mock_repo.get_symbols_with_missing_history.call_args_list[0][0][0]
-    second_thresh = mock_repo.get_symbols_with_missing_history.call_args_list[1][0][0]
-    assert first_thresh == second_thresh
+    first_call = mock_repo.get_symbols_with_missing_history.call_args_list[0]
+    second_call = mock_repo.get_symbols_with_missing_history.call_args_list[1]
+    assert first_call.args[0] == second_call.args[0]
+    assert first_call.kwargs == {"max_bar_count": service.DEFAULT_SHALLOW_MAX_BARS}
+    assert second_call.kwargs == {"max_bar_count": service.DEFAULT_SHALLOW_MAX_BARS}
     expected_history_date = (
-        datetime.datetime.now() - datetime.timedelta(days=300)
+        get_current_us_trading_date() - datetime.timedelta(days=300)
     ).strftime("%Y-%m-%d")
-    assert first_thresh == expected_history_date
+    assert first_call.args[0] == expected_history_date
 
 
 def test_perform_gap_check_outdated_only_skips_post_repair_shallow_check() -> None:
@@ -78,7 +88,7 @@ def test_perform_gap_check_outdated_only_skips_post_repair_shallow_check() -> No
     service.perform_gap_check()
 
     mock_updater.run_update.assert_called_once_with(
-        full_reload=True, specific_symbols=["NVDA"]
+        full_reload=False, specific_symbols=["NVDA"], reconcile_eod=False
     )
     assert mock_repo.get_symbols_with_missing_history.call_count == 1
 

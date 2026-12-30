@@ -80,3 +80,14 @@ def test_exchange_mapper_auto_discover_exchange(mock_ticker_cls: MagicMock) -> N
 
         assert discovered == "NYSE"
         mock_register.assert_called_once_with("DISCOVER_ME", "NYSE", persist=True)
+
+
+@patch("yfinance.Ticker")
+def test_exchange_mapper_auto_discover_skips_futures_and_indices(
+    mock_ticker_cls: MagicMock,
+) -> None:
+    mapper = ExchangeMapper()
+    assert mapper.auto_discover_exchange("MNQ=F") is None
+    assert mapper.auto_discover_exchange("MES=F") is None
+    assert mapper.auto_discover_exchange("^VIX") is None
+    mock_ticker_cls.assert_not_called()

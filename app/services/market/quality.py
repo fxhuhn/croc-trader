@@ -22,6 +22,7 @@ class MarketQualityService:
     """
 
     DEFAULT_CRITICAL_SYMBOLS: tuple[str, ...] = ("QQQ", "SPY")
+    DEFAULT_SHALLOW_MAX_BARS: int = 30
 
     def __init__(
         self,
@@ -55,44 +56,56 @@ class MarketQualityService:
 
         try:
             outdated = self.repo.get_outdated_symbols(thresh_recency, provider=None)
-            shallow = self.repo.get_symbols_with_missing_history(thresh_history)
+            shallow = self.repo.get_symbols_with_missing_history(
+                thresh_history, max_bar_count=self.DEFAULT_SHALLOW_MAX_BARS
+            )
 
-            # Combine unique symbols needing repair
-            repair_candidates = set(outdated) | set(shallow)
-
-            if repair_candidates:
-                logger.warning(
-                    "Repair Check: %d outdated, %d shallow history.",
-                    len(outdated),
-                    len(shallow),
-                )
-                logger.warning(
-                    "Starting repair for %d symbols.", len(repair_candidates)
-                )
-
-                # Trigger Update for these specific symbols (Full Reload necessary to fix history)
-                self.updater.run_update(
-                    full_reload=True, specific_symbols=list(repair_candidates)
-                )
-
-                # Post-Repair Validation
-                if shallow:
-                    still_shallow = self.repo.get_symbols_with_missing_history(
-                        thresh_history
-                    )
-                    persistent = set(shallow) & set(still_shallow)
-                    if persistent:
-                        sym_list = ", ".join(sorted(persistent))
-                        logger.info(
-                            "ℹ️ %d symbols remain incomplete (< %s) [IPO/Listing]: %s",
-                            len(persistent),
-                            thresh_history,
-                            sym_list,
-                        )
-            else:
+            if not outdated and not shallow:
                 logger.info(
                     "Gap Check: Everything up to date and history is sufficient."
                 )
+                return
+
+            logger.warning(
+                "Repair Check: %d outdated, %d shallow history (< %d bars).",
+                len(outdated),
+                len(shallow),
+                self.DEFAULT_SHALLOW_MAX_BARS,
+            )
+
+            if outdated:
+                logger.warning(
+                    "Starting incremental repair for %d outdated symbols.",
+                    len(outdated),
+                )
+                self.updater.run_update(
+                    full_reload=False,
+                    specific_symbols=list(outdated),
+                    reconcile_eod=False,
+                )
+
+            if shallow:
+                logger.warning(
+                    "Starting full history backfill for %d shallow symbols.",
+                    len(shallow),
+                )
+                self.updater.run_update(
+                    full_reload=True,
+                    specific_symbols=list(shallow),
+                    reconcile_eod=False,
+                )
+                still_shallow = self.repo.get_symbols_with_missing_history(
+                    thresh_history, max_bar_count=self.DEFAULT_SHALLOW_MAX_BARS
+                )
+                persistent = set(shallow) & set(still_shallow)
+                if persistent:
+                    sym_list = ", ".join(sorted(persistent))
+                    logger.info(
+                        "ℹ️ %d symbols remain incomplete (< %s) [IPO/Listing]: %s",
+                        len(persistent),
+                        thresh_history,
+                        sym_list,
+                    )
 
         except Exception as e:
             logger.error("Gap Check Error: %s", e, exc_info=True)

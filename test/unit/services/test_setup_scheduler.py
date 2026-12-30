@@ -90,3 +90,30 @@ def test_configure_scheduler_weekend_maintenance_schedule() -> None:
         assert "hour='2'" in str(trigger)
         assert "minute='0'" in str(trigger)
         assert trigger.timezone == ZoneInfo("Europe/Berlin")
+
+
+def test_configure_scheduler_ny_market_update_runs_at_1805_ny() -> None:
+    mock_app = MagicMock()
+    mock_app.extensions = {"trade_manager": MagicMock()}
+    mock_config = MagicMock()
+    mock_config.get_db_path.return_value = "data/stocks.db"
+
+    with patch("app.services.setup.BackgroundScheduler") as mock_scheduler_class:
+        mock_scheduler = MagicMock()
+        mock_scheduler_class.return_value = mock_scheduler
+
+        configure_scheduler(mock_app, mock_config)
+
+        ny_calls = [
+            call
+            for call in mock_scheduler.add_job.call_args_list
+            if call.kwargs.get("id") == "market_data_update_ny"
+        ]
+        assert len(ny_calls) == 1
+        assert ny_calls[0].kwargs.get("max_instances") == 1
+        trigger = ny_calls[0].kwargs.get("trigger")
+        assert trigger is not None
+        assert "mon-fri" in str(trigger)
+        assert "hour='18'" in str(trigger)
+        assert "minute='5'" in str(trigger)
+        assert trigger.timezone == ZoneInfo("America/New_York")

@@ -120,6 +120,36 @@ def test_get_symbols_with_missing_history(
     assert missing_symbols == ["NEW"]
 
 
+def test_get_symbols_with_missing_history_filters_by_max_bar_count(
+    repository_session: tuple[DatabaseSession, MarketRepository],
+) -> None:
+    _, repository = repository_session
+
+    new_constituent = [
+        MarketPrice(
+            "NEW_ADD", f"2026-12-{day:02d}", 10.0, 11.0, 9.0, 10.5, 100, "yahoo"
+        )
+        for day in range(1, 6)
+    ]
+    established_ipo = [
+        MarketPrice(
+            "EST_IPO", f"2026-08-{day:02d}", 20.0, 21.0, 19.0, 20.5, 100, "yahoo"
+        )
+        for day in range(1, 32)
+    ]
+    repository.save_bulk_prices(new_constituent + established_ipo)
+
+    # With max_bar_count=30: only NEW_ADD (5 bars) is returned, not EST_IPO (31 bars)
+    filtered = repository.get_symbols_with_missing_history(
+        cutoff_date="2026-01-01", max_bar_count=30
+    )
+    assert filtered == ["NEW_ADD"]
+
+    # Without max_bar_count: both symbols starting after cutoff are returned
+    unfiltered = repository.get_symbols_with_missing_history(cutoff_date="2026-01-01")
+    assert set(unfiltered) == {"NEW_ADD", "EST_IPO"}
+
+
 def test_get_latest_updated_at_variations(
     repository_session: tuple[DatabaseSession, MarketRepository],
 ) -> None:

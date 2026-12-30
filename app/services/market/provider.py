@@ -9,6 +9,8 @@ from typing import ParamSpec, TypeVar
 import pandas as pd
 import yfinance as yf
 
+from app.const import CONTINUOUS_FUTURES_SYMBOLS
+
 logger = logging.getLogger(__name__)
 
 # Constants
@@ -75,7 +77,11 @@ class YahooDataProvider:
     """
 
     def fetch_batch_raw(
-        self, symbols: list[str], start_date: str
+        self,
+        symbols: list[str],
+        start_date: str,
+        *,
+        repair: bool = True,
     ) -> tuple[pd.DataFrame, list[str]]:
         """
         Downloads data for a list of symbols.
@@ -94,7 +100,7 @@ class YahooDataProvider:
                 start=start_date,
                 group_by="ticker",
                 auto_adjust=True,
-                repair=True,
+                repair=repair,
                 progress=False,
                 threads=False,
                 timeout=REQUEST_TIMEOUT,
@@ -143,7 +149,7 @@ class YahooDataProvider:
 
         # Case 2: Single Index (Single Symbol Download)
         # Verify if columns match expectations (open, close, etc.)
-        if "close" in df.columns:
+        if any(str(column).lower() == "close" for column in df.columns):
             # If we downloaded 1 symbol, yfinance gives a flat DF.
             # We assume it matches the requested symbol.
             return df.copy()
@@ -172,6 +178,8 @@ class YahooDataProvider:
             pd.DataFrame: Reconciled DataFrame.
         """
         if symbol_dataframe.empty:
+            return symbol_dataframe
+        if symbol.strip().upper() in CONTINUOUS_FUTURES_SYMBOLS:
             return symbol_dataframe
 
         close_column = next(
