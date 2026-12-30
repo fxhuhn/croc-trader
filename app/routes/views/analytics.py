@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import cast
 
@@ -11,6 +12,7 @@ from ...config import settings
 from ...const import (
     ExitReason,
     Strategies,
+    get_strategy_bg_color_map,
     get_strategy_groups,
     get_strategy_hex_colors,
     get_strategy_variant_display_name,
@@ -26,12 +28,10 @@ from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
     ActiveVolSizingDashboardData,
     MonthlyMatrixRow,
-    apply_depot_and_ev_allocations,
     calculate_active_months,
     calculate_active_vol_sizing_dashboard,
     calculate_benchmark_monthly_returns,
     calculate_concurrent_exposure,
-    calculate_kelly_metrics,
     calculate_monthly_drawdown_max_intramonth,
     calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
@@ -107,6 +107,24 @@ STRATEGY_COLORS: dict[str, str] = {
     get_strategy_variant_display_name(Strategies.TurnOverTiming_10): "#d97706",
 }
 
+STRATEGY_BG_COLORS: dict[str, str] = {
+    **get_strategy_bg_color_map(),
+    get_strategy_variant_display_name(Strategies.TurnOverTiming_05): "bg-amber-400",
+    get_strategy_variant_display_name(Strategies.TurnOverTiming_10): "bg-amber-600",
+}
+
+
+@dataclass(frozen=True)
+class _StrategyDashboardContext:
+    """Bundled inputs for building per-strategy analytics items."""
+
+    dataframe: pd.DataFrame
+    active_trades: Sequence[TradeData | dict[str, object]]
+    service: TradeViewService
+    initial_capital: float
+    as_of_date: pd.Timestamp | None = None
+
+
 _filter_non_croc_trades = filter_non_croc_trades
 
 
@@ -136,11 +154,18 @@ def view_analytics_dashboard() -> str:
         dataframe, initial_capital, today, strategy_groups=STRATEGY_GROUPS
     )
 
-    strategies_data = _build_strategies_dashboard(
-        dataframe, active_trades, service, initial_capital
+    dashboard_context = _StrategyDashboardContext(
+        dataframe=dataframe,
+        active_trades=active_trades,
+        service=service,
+        initial_capital=initial_capital,
+        as_of_date=today,
     )
-    strategy_breakdown = _build_strategy_breakdown(
-        strategies_data, dataframe, active_trades, service, initial_capital
+    strategies_data = _build_strategies_dashboard(
+        dataframe, active_trades, service, initial_capital, as_of_date=today
+    )
+    strategy_breakdown = _build_strategy_breakdown_for_context(
+        strategies_data, dashboard_context
     )
     monthly_trend = calculate_monthly_trend_data(dataframe, STRATEGY_GROUPS, today)
     monthly_drawdown = calculate_monthly_drawdown_max_intramonth(
@@ -162,6 +187,8 @@ def view_analytics_dashboard() -> str:
         monthly_drawdown=monthly_drawdown,
         weekly_pnl=weekly_pnl,
         active_vol_sizing=active_vol_sizing,
+        strategy_colors=STRATEGY_BG_COLORS,
+        strategy_hex_colors=STRATEGY_COLORS,
         current_month_name=current_month_name,
         active_page="analytics",
     )
@@ -222,6 +249,8 @@ def _render_empty_dashboard(current_month_name: str) -> str:
         active_vol_sizing=calculate_active_vol_sizing_dashboard(
             pd.DataFrame(), initial_capital=DEFAULT_INITIAL_CAPITAL
         ),
+        strategy_colors=STRATEGY_BG_COLORS,
+        strategy_hex_colors=STRATEGY_COLORS,
         current_month_name=current_month_name,
         active_page="analytics",
     )
@@ -250,9 +279,9 @@ def _prepare_closed_trades_dataframe(
 
     exit_dates = pd.to_datetime(dataframe["exit_date"], errors="coerce")
     if hasattr(exit_dates.dt, "tz") and exit_dates.dt.tz is not None:
-        dataframe["exit_date_dt"] = exit_dates.dt.tz_localize(None)
+        dataframe["exit_date_dt"] = exit_dates.dt.tz_localize(None).dt.normalize()
     else:
-        dataframe["exit_date_dt"] = exit_dates
+        dataframe["exit_date_dt"] = exit_dates.dt.normalize()
     return dataframe.sort_values("exit_date_dt")
 
 
@@ -294,7 +323,10 @@ def _calculate_summary_metrics(
     )
     return_ytd_pct = float(portfolio_row.get("gesamt", 0.0))
 
-    cumulative_pnl = pnl_series.cumsum()
+    daily_pnl = pnl_series.groupby(
+        ytd_dataframe["exit_date_dt"].dt.normalize(), sort=True
+    ).sum()
+    cumulative_pnl = daily_pnl.cumsum()
 
     equity_curve = initial_capital + cumulative_pnl
     max_drawdown = metrics.calculate_max_drawdown(equity_curve, initial_capital)
@@ -327,13 +359,11 @@ def _calculate_summary_metrics(
 
 
 def _compute_strategy_items(
-    dataframe: pd.DataFrame,
-    active_trades: Sequence[TradeData | dict[str, object]],
-    service: TradeViewService,
-    initial_capital: float,
+    context: _StrategyDashboardContext,
     strategy_groups: dict[str, list[Strategies | str]],
 ) -> list[dict[str, object]]:
     """Computes raw per-strategy metric items for the given strategy groups."""
+    dataframe = context.dataframe
     strategies_data: list[dict[str, object]] = []
     resolved_strategies = (
         resolve_strategy_series(dataframe["strategy"])
@@ -349,15 +379,20 @@ def _compute_strategy_items(
         )
         strategy_active_trades = [
             cast(dict[str, object], trade)
-            for trade in active_trades
-            if service.resolve_strategy(cast(dict[str, object], trade)) in filters
+            for trade in context.active_trades
+            if context.service.resolve_strategy(cast(dict[str, object], trade))
+            in filters
             or trade.get("strategy") in filters
         ]
         if strategy_dataframe.empty and not strategy_active_trades:
             continue
 
         item = _compute_strategy_item(
-            name, strategy_dataframe, strategy_active_trades, initial_capital
+            name,
+            strategy_dataframe,
+            strategy_active_trades,
+            context.initial_capital,
+            as_of_date=context.as_of_date,
         )
         strategies_data.append(item)
 
@@ -369,14 +404,37 @@ def _build_strategies_dashboard(
     active_trades: Sequence[TradeData | dict[str, object]],
     service: TradeViewService,
     initial_capital: float,
+    *,
+    as_of_date: pd.Timestamp | None = None,
 ) -> list[dict[str, object]]:
-    """Builds per-strategy performance metrics and applies portfolio allocation weighting."""
-    strategies_data = _compute_strategy_items(
-        dataframe, active_trades, service, initial_capital, STRATEGY_GROUPS
+    """Builds per-strategy performance metrics sorted by realized PnL."""
+    context = _StrategyDashboardContext(
+        dataframe=dataframe,
+        active_trades=active_trades,
+        service=service,
+        initial_capital=initial_capital,
+        as_of_date=as_of_date,
     )
-    strategies_data = apply_depot_and_ev_allocations(strategies_data, initial_capital)
+    strategies_data = _compute_strategy_items(context, STRATEGY_GROUPS)
     strategies_data.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
     return strategies_data
+
+
+def _build_strategy_breakdown_for_context(
+    strategies_data: Sequence[dict[str, object]],
+    context: _StrategyDashboardContext,
+) -> list[dict[str, object]]:
+    """Builds the Strategies breakdown by replacing combined Turnover with 0.5/1.0 variants."""
+    non_turnover_items = [
+        item for item in strategies_data if item.get("name") != TURNOVER_GROUP_NAME
+    ]
+    turnover_variant_items = _compute_strategy_items(
+        context,
+        TURNOVER_BREAKDOWN_GROUPS,
+    )
+    breakdown = [*non_turnover_items, *turnover_variant_items]
+    breakdown.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
+    return breakdown
 
 
 def _build_strategy_breakdown(
@@ -387,19 +445,14 @@ def _build_strategy_breakdown(
     initial_capital: float,
 ) -> list[dict[str, object]]:
     """Builds the Strategies breakdown by replacing combined Turnover with 0.5/1.0 variants."""
-    non_turnover_items = [
-        item for item in strategies_data if item.get("name") != TURNOVER_GROUP_NAME
-    ]
-    turnover_variant_items = _compute_strategy_items(
-        dataframe,
-        active_trades,
-        service,
-        initial_capital,
-        TURNOVER_BREAKDOWN_GROUPS,
+    context = _StrategyDashboardContext(
+        dataframe=dataframe,
+        active_trades=active_trades,
+        service=service,
+        initial_capital=initial_capital,
+        as_of_date=None,
     )
-    breakdown = [*non_turnover_items, *turnover_variant_items]
-    breakdown.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
-    return breakdown
+    return _build_strategy_breakdown_for_context(strategies_data, context)
 
 
 def _compute_strategy_item(
@@ -407,8 +460,10 @@ def _compute_strategy_item(
     strategy_dataframe: pd.DataFrame,
     strategy_active_trades: Sequence[dict[str, object]],
     initial_capital: float,
+    *,
+    as_of_date: pd.Timestamp | None = None,
 ) -> dict[str, object]:
-    """Calculates all metrics for a single strategy."""
+    """Calculates all displayed metrics for a single strategy."""
     open_pnl = sum(
         float(str(trade.get("unrealized_pnl") or 0.0))
         for trade in strategy_active_trades
@@ -416,14 +471,11 @@ def _compute_strategy_item(
     roi_series = extract_roi_series(strategy_dataframe)
     average_roi = float(roi_series.mean()) if not roi_series.empty else 0.0
     active_months = calculate_active_months(strategy_dataframe)
-
-    trades_per_month = len(strategy_dataframe) / active_months
     trades_per_year = (
         (len(roi_series) / active_months) * 12.0 if active_months > 0.0 else 0.0
     )
-    expected_value_per_month = trades_per_month * average_roi
     max_concurrent, percentile_95, percentile_90 = calculate_concurrent_exposure(
-        strategy_dataframe, strategy_active_trades
+        strategy_dataframe, strategy_active_trades, as_of_date=as_of_date
     )
 
     closed_win_rate = (
@@ -438,9 +490,6 @@ def _compute_strategy_item(
     )
     sharpe_ratio = metrics.calculate_sharpe_ratio_from_roi(
         roi_series, trades_per_year=trades_per_year
-    )
-    win_rate, risk_reward_ratio, kelly_criterion = calculate_kelly_metrics(
-        roi_series, strategy_active_trades
     )
     average_win_roi, average_loss_roi = calculate_win_loss_rois(strategy_dataframe)
 
@@ -486,12 +535,6 @@ def _compute_strategy_item(
             "percentile_90": percentile_90,
             "avg_roi": f"{average_roi * 100.0:.2f}%",
             "sharpe": sharpe_ratio,
-            "win_rate": win_rate,
-            "risk_reward_ratio": risk_reward_ratio,
-            "kelly_criterion": kelly_criterion,
-            "trades_per_month": trades_per_month,
-            "ev_per_trade_roi": average_roi,
-            "ev_per_month": expected_value_per_month,
         },
     }
 
@@ -602,8 +645,9 @@ def view_analytics_monthly_matrix() -> str:
     closed_trades = _filter_non_croc_trades(closed_trades, service)
     dataframe = _prepare_closed_trades_dataframe(closed_trades)
 
+    price_history = _load_mtm_price_history(dataframe, service.market_repository)
     matrix_rows, portfolio_row, portfolio_models_rows = calculate_monthly_matrix_data(
-        dataframe, selected_year, STRATEGY_GROUPS
+        dataframe, selected_year, STRATEGY_GROUPS, price_history=price_history
     )
     benchmark_rows = _fetch_benchmark_rows(service.market_repository, selected_year)
 
@@ -616,6 +660,7 @@ def view_analytics_monthly_matrix() -> str:
         portfolio_row=portfolio_row,
         portfolio_models_rows=portfolio_models_rows,
         benchmark_rows=benchmark_rows,
+        strategy_color_pills=STRATEGY_BG_COLORS,
         active_page="analytics",
         active_subpage="monthly_matrix",
     )
@@ -675,6 +720,38 @@ def _resolve_sizing_reference_capital(service: TradeViewService) -> float:
     )
 
 
+def _load_mtm_price_history(
+    dataframe: pd.DataFrame,
+    market_repository: MarketRepository,
+) -> pd.DataFrame:
+    """Loads daily market close history for all symbols present in dataframe."""
+    if dataframe.empty or "symbol" not in dataframe.columns:
+        return pd.DataFrame()
+
+    symbols = sorted(
+        {str(symbol) for symbol in dataframe["symbol"].dropna().unique() if symbol}
+    )
+    if not symbols:
+        return pd.DataFrame()
+
+    entry_dates = pd.to_datetime(dataframe["entry_date"], errors="coerce").dropna()
+    start_str = (
+        (entry_dates.min() - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
+        if not entry_dates.empty
+        else "2020-01-01"
+    )
+    try:
+        return market_repository.get_batch_history_raw(
+            symbols=symbols, start_date=start_str
+        )
+    except Exception as fetch_error:
+        logger.warning(
+            "Failed to load market history for Active-Vol sizing MTM: %s",
+            fetch_error,
+        )
+        return pd.DataFrame()
+
+
 def _build_active_vol_sizing_data(
     dataframe: pd.DataFrame,
     market_repository: MarketRepository,
@@ -686,26 +763,7 @@ def _build_active_vol_sizing_data(
             dataframe, price_history=None, initial_capital=initial_capital
         )
 
-    symbols = sorted(
-        {str(symbol) for symbol in dataframe["symbol"].dropna().unique() if symbol}
-    )
-    price_history = pd.DataFrame()
-    if symbols:
-        entry_dates = pd.to_datetime(dataframe["entry_date"], errors="coerce").dropna()
-        start_str = (
-            (entry_dates.min() - pd.Timedelta(days=10)).strftime("%Y-%m-%d")
-            if not entry_dates.empty
-            else "2020-01-01"
-        )
-        try:
-            price_history = market_repository.get_batch_history_raw(
-                symbols=symbols, start_date=start_str
-            )
-        except Exception as fetch_error:
-            logger.warning(
-                "Failed to load market history for Active-Vol sizing MTM: %s",
-                fetch_error,
-            )
+    price_history = _load_mtm_price_history(dataframe, market_repository)
 
     configured_slot_budgets = {
         strategy_enum: float(settings.app.portfolio.get_budget(strategy_enum.value))

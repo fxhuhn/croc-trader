@@ -1,22 +1,15 @@
-from typing import Any
-
 import pandas as pd
 import pytest
 
 from app.const import Strategies
 from app.tools.portfolio_analytics import (
-    AllocationRecommendationContext,
     _calculate_concurrency_percentiles,
     _collect_trade_events,
-    apply_depot_and_ev_allocations,
     calculate_active_months,
-    calculate_allocation_recommendation,
     calculate_benchmark_monthly_returns,
     calculate_concurrent_exposure,
     calculate_evm_allocations,
-    calculate_kelly_metrics,
     calculate_mean_variance_allocations,
-    calculate_mean_variance_dashboard_data,
     calculate_monthly_drawdown_max_intramonth,
     calculate_monthly_matrix_data,
     calculate_monthly_trend_data,
@@ -167,53 +160,6 @@ def test_calculate_mean_variance_allocations(
     assert pytest.approx(sum(rp_alloc.values()), abs=1e-5) == 1.0
 
 
-def test_calculate_mean_variance_dashboard_data(
-    sample_trade_dataframe: pd.DataFrame, strategy_groups: dict[str, list[object]]
-) -> None:
-    empty_data = calculate_mean_variance_dashboard_data(pd.DataFrame(), strategy_groups)
-    assert empty_data["has_low_data"] is True
-    assert len(empty_data["strategies"]) == 3
-
-    data = calculate_mean_variance_dashboard_data(
-        sample_trade_dataframe, strategy_groups
-    )
-    assert len(data["strategies"]) == 3
-    assert "mu" in data["strategies"][0]
-    assert "weight_max_sharpe" in data["strategies"][0]
-
-
-@pytest.mark.tier1
-def test_mean_variance_dashboard_timescale_consistency(
-    sample_trade_dataframe: pd.DataFrame, strategy_groups: dict[str, list[object]]
-) -> None:
-    """Regression W3_tools-04: Dashboard Max-Sharpe weights match daily allocator and monthly Sharpe."""
-    import math
-
-    dashboard = calculate_mean_variance_dashboard_data(
-        sample_trade_dataframe, strategy_groups
-    )
-    alloc = calculate_mean_variance_allocations(
-        sample_trade_dataframe, strategy_groups, model_type="max_sharpe"
-    )
-
-    for row in dashboard["strategies"]:
-        assert row["weight_max_sharpe"] == pytest.approx(
-            alloc[row["name"]] * 100.0, abs=1e-4
-        )
-
-    # Verify Croc Setup (2 trades in sample_trade_dataframe) uses monthly-scaled sigma = std * sqrt(t_per_m)
-    croc_row = next(r for r in dashboard["strategies"] if r["name"] == "Croc Setup")
-    croc_df = sample_trade_dataframe[sample_trade_dataframe["strategy"] == "croc_setup"]
-    roi_series = extract_roi_series(croc_df)
-    expected_sigma_monthly = (
-        float(roi_series.std(ddof=1)) * math.sqrt(croc_row["trades_per_month"]) * 100.0
-    )
-    assert croc_row["sigma"] == pytest.approx(expected_sigma_monthly, rel=1e-4)
-    assert croc_row["sharpe"] == pytest.approx(
-        croc_row["mu"] / croc_row["sigma"], rel=1e-4
-    )
-
-
 def test_calculate_concurrent_exposure(sample_trade_dataframe: pd.DataFrame) -> None:
     max_c, p95, p90 = calculate_concurrent_exposure(pd.DataFrame(), [])
     assert max_c == 0
@@ -252,224 +198,13 @@ def test_calculate_monthly_matrix_data(
         assert isinstance(model["weights"], dict)
 
 
-def test_calculate_allocation_recommendation_standard(
-    sample_trade_dataframe: pd.DataFrame, strategy_groups: dict[str, list[object]]
-) -> None:
-    """Verifies allocation recommendation structure and calculation with standard model."""
-    _matrix_rows, _portfolio_row, model_rows = calculate_monthly_matrix_data(
-        sample_trade_dataframe, selected_year=2026, strategy_groups=strategy_groups
-    )
-    best_model = model_rows[0]
-    context = AllocationRecommendationContext(
-        model_key=best_model["key"],
-        model_name=best_model["name"],
-        ytd_return_pct=best_model["gesamt"],
-        weights=best_model["weights"],
-        reference_capital=100_000.0,
-    )
-    payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=sample_trade_dataframe,
-        active_trades=[],
-        strategy_groups=strategy_groups,
-    )
-    assert payload["model_name"] == "Standard (Equal Weight)"
-    assert payload["model_key"] == "standard"
-    assert payload["reference_capital"] == 100_000.0
-    assert len(payload["rows"]) == len(strategy_groups)
-    assert payload["total_slots"] == sum(r["slots"] for r in payload["rows"])
-    assert payload["total_slots_p90"] == sum(r["slots_p90"] for r in payload["rows"])
-    assert payload["satellite_silo_slots"] >= 1
-    assert payload["satellite_silo_slots_p90"] >= 1
-    assert payload["satellite_global_slots"] >= 1
-    assert payload["satellite_budget_per_trade"] > 0.0
-    assert payload["global_slots"] == payload["satellite_global_slots"]
-    assert payload["global_budget_per_trade"] == payload["satellite_budget_per_trade"]
-    assert 0.0 <= payload["efficiency_gain_pct"] <= 100.0
-    for row in payload["rows"]:
-        assert row["name"] in strategy_groups
-        assert row["slots"] >= 1
-        assert row["slots_p90"] >= 1
-        assert 0.0 <= row["share_pct"] <= 100.0
-        assert row["budget_per_trade_dollar"] >= 0.0
-
-
-def test_calculate_allocation_recommendation_core_satellite() -> None:
-    """Verifies that NDX Momentum is identified as core with dedicated slots and budget."""
-    trade_df = pd.DataFrame(
-        [
-            {
-                "strategy": "ndx_momentum",
-                "entry_date": "2026-01-01",
-                "exit_date": "2026-01-30",
-                "realized_pnl": 500.0,
-                "entry_price": 100.0,
-                "initial_size": 10,
-            },
-            {
-                "strategy": "dip_buyer",
-                "entry_date": "2026-01-10",
-                "exit_date": "2026-01-20",
-                "realized_pnl": 200.0,
-                "entry_price": 50.0,
-                "initial_size": 10,
-            },
-        ]
-    )
-    groups = {
-        "NDX Momentum": ["ndx_momentum"],
-        "Dip Buyer": ["dip_buyer"],
-    }
-    context = AllocationRecommendationContext(
-        model_key="standard",
-        model_name="Standard (Equal Weight)",
-        ytd_return_pct=15.0,
-        weights={"NDX Momentum": 0.5, "Dip Buyer": 0.5},
-        reference_capital=100_000.0,
-    )
-    payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=trade_df,
-        active_trades=[],
-        strategy_groups=groups,
-    )
-    assert payload["core_strategy_name"] == "NDX Momentum"
-    assert payload["core_capital"] == 40_000.0
-    assert payload["core_share_pct"] == 40.0
-    assert payload["satellite_capital"] == 60_000.0
-    assert payload["satellite_share_pct"] == 60.0
-    assert payload["satellite_silo_slots"] >= 1
-    assert payload["satellite_global_slots"] >= 1
-    core_row = next(r for r in payload["rows"] if r["name"] == "NDX Momentum")
-    assert core_row["is_core"] is True
-    assert core_row["share_pct"] == 40.0
-    sat_row = next(r for r in payload["rows"] if r["name"] == "Dip Buyer")
-    assert sat_row["is_core"] is False
-    assert sat_row["share_pct"] == 60.0
-
-    # Also test explicit core_share override (e.g., 50%)
-    custom_payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=trade_df,
-        active_trades=[],
-        strategy_groups=groups,
-        core_share=0.50,
-    )
-    assert custom_payload["core_capital"] == 50_000.0
-    assert custom_payload["core_share_pct"] == 50.0
-    assert custom_payload["satellite_capital"] == 50_000.0
-    assert custom_payload["satellite_share_pct"] == 50.0
-
-
-def test_calculate_allocation_recommendation_global_concurrency_staggered() -> None:
-    """Verifies that time-staggered strategies result in lower global slots and positive efficiency gain."""
-    staggered_df = pd.DataFrame(
-        [
-            {
-                "strategy": "dip_buyer",
-                "entry_date": "2026-01-01",
-                "exit_date": "2026-01-10",
-                "realized_pnl": 100.0,
-                "entry_price": 50.0,
-                "initial_size": 10,
-            },
-            {
-                "strategy": "turnover_timing",
-                "entry_date": "2026-02-01",
-                "exit_date": "2026-02-10",
-                "realized_pnl": 150.0,
-                "entry_price": 60.0,
-                "initial_size": 10,
-            },
-        ]
-    )
-    strategy_groups = {
-        "Dip Buyer": ["dip_buyer"],
-        "Turnover": ["turnover_timing"],
-    }
-    context = AllocationRecommendationContext(
-        model_key="standard",
-        model_name="Standard",
-        ytd_return_pct=10.0,
-        weights={"Dip Buyer": 0.5, "Turnover": 0.5},
-        reference_capital=100_000.0,
-    )
-    payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=staggered_df,
-        active_trades=[],
-        strategy_groups=strategy_groups,
-    )
-    # Each strategy needs 1 slot -> silo sum = 2
-    assert payload["total_slots"] == 2
-    # At any point in time, only 1 trade is active -> global peak = 1
-    assert payload["global_slots"] == 1
-    assert payload["global_max_concurrent"] == 1
-    assert payload["global_budget_per_trade"] == 100_000.0
-    assert payload["efficiency_gain_pct"] == 50.0
-
-
-def test_calculate_allocation_recommendation_empty_data(
-    strategy_groups: dict[str, list[object]],
-) -> None:
-    """Verifies allocation recommendation handles empty data without error."""
-    context = AllocationRecommendationContext(
-        model_key="standard",
-        model_name="Standard",
-        ytd_return_pct=0.0,
-        weights={"Dip Buyer": 0.5, "Turnover": 0.5},
-        reference_capital=100_000.0,
-    )
-    payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=pd.DataFrame(),
-        active_trades=[],
-        strategy_groups=strategy_groups,
-    )
-    assert payload["model_key"] == "standard"
-    assert payload["total_slots"] == len(strategy_groups)
-    for row in payload["rows"]:
-        assert row["slots"] == 1
-
-
-def test_calculate_allocation_recommendation_with_active_trades(
-    sample_trade_dataframe: pd.DataFrame, strategy_groups: dict[str, list[object]]
-) -> None:
-    """Verifies allocation recommendation includes active trades in slot calculation."""
-    active_trades = [
-        {"strategy": "dip_buyer", "entry_date": "2026-03-01"},
-        {"strategy": "dip_buyer", "entry_date": "2026-03-02"},
-    ]
-    context = AllocationRecommendationContext(
-        model_key="standard",
-        model_name="Standard",
-        ytd_return_pct=15.0,
-        weights={"Dip Buyer": 0.5, "Turnover": 0.5},
-        reference_capital=100_000.0,
-    )
-    payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=sample_trade_dataframe,
-        active_trades=active_trades,
-        strategy_groups=strategy_groups,
-    )
-    dip_row = next(r for r in payload["rows"] if r["name"] == "Dip Buyer")
-    assert dip_row["slots"] >= 1
-    assert dip_row["budget_per_trade_dollar"] > 0.0
-
-
-def test_calculate_kelly_metrics_and_win_loss_rois(
+def test_calculate_win_loss_rois(
     sample_trade_dataframe: pd.DataFrame,
 ) -> None:
-    """Verifies Kelly criterion, win rate, and win/loss ROI calculations."""
+    """Verifies win/loss ROI calculations."""
     croc_trades = sample_trade_dataframe[
         sample_trade_dataframe["strategy"] == "croc_setup"
     ]
-    roi_series = extract_roi_series(croc_trades)
-    win_rate, rrr, kelly = calculate_kelly_metrics(roi_series, [])
-    assert 0.0 <= win_rate <= 100.0
-    assert rrr >= 0.0
-
     win_roi, loss_roi = calculate_win_loss_rois(croc_trades)
     assert win_roi > 0.0
     assert loss_roi < 0.0
@@ -477,40 +212,6 @@ def test_calculate_kelly_metrics_and_win_loss_rois(
     empty_win, empty_loss = calculate_win_loss_rois(pd.DataFrame())
     assert empty_win == 0.0
     assert empty_loss == 0.0
-
-
-def test_apply_depot_and_ev_allocations() -> None:
-    """Verifies Kelly and EV allocation scaling across strategies."""
-    strategies_data: list[dict[str, Any]] = [
-        {
-            "name": "Strategy A",
-            "metrics": {
-                "kelly_criterion": 0.8,
-                "ev_per_month": 500.0,
-            },
-        },
-        {
-            "name": "Strategy B",
-            "metrics": {
-                "kelly_criterion": 0.6,
-                "ev_per_month": 500.0,
-            },
-        },
-    ]
-    result = apply_depot_and_ev_allocations(strategies_data, initial_capital=100_000.0)
-
-    # Pure core contract W3_tools-06: input dicts must NOT be mutated in place
-    assert "suggested_allocation" not in strategies_data[0]["metrics"]
-    assert "ev_allocation" not in strategies_data[0]["metrics"]
-
-    # Total proposed = 1.4 > 1.0, should scale down
-    metrics_a: dict[str, Any] = result[0]["metrics"]
-    metrics_b: dict[str, Any] = result[1]["metrics"]
-    alloc_a = float(metrics_a["suggested_allocation"])
-    alloc_b = float(metrics_b["suggested_allocation"])
-    assert pytest.approx(alloc_a + alloc_b, abs=1e-5) == 1.0
-    assert float(metrics_a["ev_allocation"]) == 0.5
-    assert float(metrics_a["ev_allocation_100k"]) == 50_000.0
 
 
 def test_calculate_benchmark_monthly_returns() -> None:
@@ -778,55 +479,6 @@ def test_collect_trade_events_ignores_null_entry_date() -> None:
     assert len(events) == 2
     assert events[0][1] == 1
     assert events[1][1] == -1
-
-
-def test_calculate_allocation_recommendation_total_global_pool() -> None:
-    """Verifies that calculate_allocation_recommendation includes total global pool metrics."""
-    trade_df = pd.DataFrame(
-        [
-            {
-                "strategy": "ndx_momentum",
-                "entry_date": "2026-01-01",
-                "exit_date": "2026-01-15",
-                "realized_pnl": 500.0,
-                "entry_price": 100.0,
-                "initial_size": 10,
-            },
-            {
-                "strategy": "dip_buyer",
-                "entry_date": "2026-01-16",
-                "exit_date": "2026-01-30",
-                "realized_pnl": 200.0,
-                "entry_price": 50.0,
-                "initial_size": 10,
-            },
-        ]
-    )
-    groups = {
-        "NDX Momentum": ["ndx_momentum"],
-        "Dip Buyer": ["dip_buyer"],
-    }
-    context = AllocationRecommendationContext(
-        model_key="standard",
-        model_name="Standard",
-        ytd_return_pct=15.0,
-        weights={"NDX Momentum": 0.5, "Dip Buyer": 0.5},
-        reference_capital=100_000.0,
-    )
-    payload = calculate_allocation_recommendation(
-        context=context,
-        dataframe=trade_df,
-        active_trades=[],
-        strategy_groups=groups,
-    )
-    assert "total_global_slots" in payload
-    assert "total_global_slots_p90" in payload
-    assert "total_global_max_concurrent" in payload
-    assert "total_efficiency_gain_pct" in payload
-    assert "satellite_global_slots_p90" in payload
-    assert payload["total_global_slots"] >= 1
-    assert payload["total_global_slots_p90"] >= 1
-    assert payload["total_efficiency_gain_pct"] >= 0.0
 
 
 def test_monthly_matrix_excludes_empty_strategies_and_zero_trade_risk_parity() -> None:
@@ -1266,3 +918,117 @@ def test_monthly_matrix_january_unseen_strategy_gets_zero_weight_without_lookahe
     for key in ("evm", "max_sharpe", "risk_parity", "active_vol_10"):
         assert models_by_key[key]["months"][0] == pytest.approx(10.0)
     assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(20.0)
+
+
+def test_rolling_3m_return_matches_window_and_excludes_inactive_prior_year_strategies() -> (
+    None
+):
+    """Regression F4: trade on Jan 20 is included on Apr 15 and inactive 2025 strategies do not dilute."""
+    trades_df = pd.DataFrame(
+        [
+            {
+                "strategy": "turnover_timing_0.5",
+                "entry_date": "2025-05-01",
+                "exit_date": "2025-05-10",
+                "exit_date_dt": pd.Timestamp("2025-05-10"),
+                "realized_pnl": 100.0,
+                "entry_price": 100.0,
+                "initial_size": 10.0,
+            },
+            {
+                "strategy": "dip_buyer",
+                "entry_date": "2026-01-16",
+                "exit_date": "2026-01-20",
+                "exit_date_dt": pd.Timestamp("2026-01-20"),
+                "realized_pnl": 1000.0,
+                "entry_price": 100.0,
+                "initial_size": 100.0,
+            },
+        ]
+    )
+    groups = {
+        "Dip Buyer": ["dip_buyer"],
+        "Turnover": ["turnover_timing_0.5"],
+    }
+    res = calculate_rolling_3m_metrics(
+        trades_df, as_of_date=pd.Timestamp("2026-04-15"), strategy_groups=groups
+    )
+    assert res["trades_count"] == 1
+    assert res["net_pnl"] == pytest.approx(1000.0)
+    # Full +10.0% without 50% dilution by inactive 2025 Turnover strategy
+    assert res["return_pct"] == pytest.approx(10.0)
+
+
+def test_concurrent_exposure_counts_same_day_roundtrips_and_extends_active_to_as_of_date() -> (
+    None
+):
+    """Regression F10: same-day roundtrips count as >= 1 and active trades extend to as_of_date."""
+    roundtrips = pd.DataFrame(
+        [
+            {"entry_date": "2026-01-12", "exit_date": "2026-01-12"},
+            {"entry_date": "2026-01-12", "exit_date": "2026-01-12"},
+        ]
+    )
+    max_c, p95, p90 = calculate_concurrent_exposure(roundtrips, [])
+    assert (max_c, p95, p90) == (2, 2, 2)
+
+    active = [{"entry_date": "2026-01-05"}]
+    max_a, p95_a, p90_a = calculate_concurrent_exposure(
+        pd.DataFrame(), active, as_of_date=pd.Timestamp("2026-01-16")
+    )
+    assert (max_a, p95_a, p90_a) == (1, 1, 1)
+
+
+def test_monthly_drawdown_is_order_independent_for_same_day_exits() -> None:
+    """Regression F8: multiple exits on the same day aggregate before computing drawdown."""
+    trades_loss_first = pd.DataFrame(
+        [
+            {"exit_date_dt": pd.Timestamp("2026-01-10"), "realized_pnl": -5000.0},
+            {"exit_date_dt": pd.Timestamp("2026-01-10"), "realized_pnl": 6000.0},
+        ]
+    )
+    trades_gain_first = trades_loss_first.iloc[::-1].reset_index(drop=True)
+    eval_date = pd.Timestamp("2026-01-31")
+
+    dd_a = calculate_monthly_drawdown_max_intramonth(
+        trades_loss_first, 100_000.0, eval_date
+    )
+    dd_b = calculate_monthly_drawdown_max_intramonth(
+        trades_gain_first, 100_000.0, eval_date
+    )
+    assert dd_a["aggregate"] == dd_b["aggregate"] == [0.0]
+
+
+def test_monthly_matrix_active_vol_20_floors_at_minus_100_and_supports_price_history() -> (
+    None
+):
+    """Regression F11: 2.0x Active-Vol monthly return is floored at -100% and accepts price_history."""
+    trades_df = pd.DataFrame(
+        [
+            {
+                "strategy": "dip_buyer",
+                "symbol": "AAPL",
+                "entry_date": "2026-01-05",
+                "exit_date": "2026-01-10",
+                "exit_date_dt": pd.Timestamp("2026-01-10"),
+                "realized_pnl": -600.0,
+                "entry_price": 100.0,
+                "initial_size": 10.0,
+            }
+        ]
+    )
+    price_history = pd.DataFrame(
+        [
+            {"symbol": "AAPL", "date": "2026-01-05", "close": 90.0},
+            {"symbol": "AAPL", "date": "2026-01-10", "close": 40.0},
+        ]
+    )
+    _, _, model_rows = calculate_monthly_matrix_data(
+        trades_df,
+        selected_year=2026,
+        strategy_groups={"Dip Buyer": ["dip_buyer"]},
+        price_history=price_history,
+    )
+    av_20 = next(row for row in model_rows if row["key"] == "active_vol_20")
+    assert av_20["months"][0] == pytest.approx(-100.0)
+    assert av_20["gesamt"] == pytest.approx(-100.0)

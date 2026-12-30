@@ -15,6 +15,7 @@ import pandas as pd
 from scipy.optimize import minimize
 
 EPSILON: float = 1e-6
+VARIANCE_EPSILON: float = 1e-12
 
 MIN_RETURN_SERIES_LEN: int = 2
 
@@ -95,7 +96,7 @@ def calculate_risk_contributions(
         return empty, empty, empty
 
     portfolio_variance = float(np.dot(weights.T, np.dot(cov_matrix, weights)))
-    portfolio_volatility = np.sqrt(max(portfolio_variance, EPSILON))
+    portfolio_volatility = np.sqrt(max(portfolio_variance, VARIANCE_EPSILON))
 
     cov_times_w = np.dot(cov_matrix, weights)
     mcr = cov_times_w / portfolio_volatility
@@ -143,7 +144,7 @@ def optimize_max_sharpe_weights(
     def negative_sharpe_objective(weights: np.ndarray) -> float:
         port_return = float(np.dot(weights, expected_returns)) - risk_free_rate
         port_var = float(np.dot(weights.T, np.dot(cov_matrix, weights)))
-        port_vol = float(np.sqrt(max(port_var, EPSILON)))
+        port_vol = float(np.sqrt(max(port_var, VARIANCE_EPSILON)))
         return float(-port_return / port_vol)
 
     constraints = [{"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0)}]
@@ -232,24 +233,3 @@ def optimize_risk_parity_weights(
         return cast(np.ndarray, optimized_weights / total_weight)
 
     return default_weights
-
-
-def compute_downside_deviation(
-    returns_series: pd.Series,
-    target_return: float = 0.0,
-) -> float:
-    """Calculates downside deviation (semi-deviation) for Sortino ratio calculation.
-
-    Args:
-        returns_series: Series of returns.
-        target_return: Minimum acceptable return benchmark.
-
-    Returns:
-        float: Downside deviation.
-    """
-    if returns_series.empty:
-        return 0.0
-
-    underperformance = np.minimum(0.0, returns_series.to_numpy() - target_return)
-    squared_downside = underperformance**2
-    return float(np.sqrt(np.mean(squared_downside)))

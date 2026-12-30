@@ -7,7 +7,6 @@ import pytest
 from app.tools.portfolio_optimization import (
     build_covariance_matrix,
     calculate_risk_contributions,
-    compute_downside_deviation,
     optimize_max_sharpe_weights,
     optimize_risk_parity_weights,
 )
@@ -98,11 +97,18 @@ def test_calculate_risk_contributions() -> None:
     assert pytest.approx(np.sum(prc), abs=1e-3) == 100.0
 
 
-def test_compute_downside_deviation() -> None:
-    """Verifies downside deviation calculation for negative returns only."""
-    returns = pd.Series([0.05, -0.02, 0.03, -0.04, 0.01])
-    d_dev = compute_downside_deviation(returns)
-    assert d_dev > 0.0
+def test_optimize_max_sharpe_and_prc_with_small_daily_variances() -> None:
+    """Regression F5: daily variances < 1e-6 must not degenerate Max-Sharpe or distort PRC."""
+    mu = np.array([0.0005, 0.0004])
+    # Strat 2 has much lower variance (SR = 1.33 vs 0.625) so must receive dominant weight
+    cov = np.array([[6.4e-7, 0.0], [0.0, 9.0e-8]])
+
+    weights = optimize_max_sharpe_weights(mu, cov)
+    assert weights[1] > weights[0]
+    assert pytest.approx(np.sum(weights), abs=1e-6) == 1.0
+
+    _, _, prc = calculate_risk_contributions(weights, cov)
+    assert pytest.approx(np.sum(prc), abs=1e-3) == 100.0
 
 
 def test_optimize_risk_parity_weights_multi_asset_exact_erc() -> None:

@@ -37,6 +37,7 @@ DEFAULT_SLIPPAGE_ROUND_TRIP_BPS: float = 5.0
 INDEX_GAP_SHOCK: float = 0.10
 STOCK_GAP_SHOCK: float = 0.15
 REG_T_MAINTENANCE_RATIO: float = 0.25
+REG_T_SHORT_MAINTENANCE_RATIO: float = 0.30
 SLOT_USD_ROUNDING_STEP: float = 100.0
 REFERENCE_CAPITAL_ROUNDING_STEP: Decimal = Decimal("10000")
 SCENARIO_FACTOR_15: float = 1.5
@@ -203,6 +204,7 @@ def calculate_active_vol_sizing_dashboard(
     initial_capital: float = 100_000.0,
     *,
     configured_slot_budgets: dict[Strategies, float] | None = None,
+    precomputed_price_pivot: pd.DataFrame | None = None,
 ) -> ActiveVolSizingDashboardData:
     """Computes the formula-based 1/Active-Vol sizing recommendation and MTM KPIs.
 
@@ -231,7 +233,10 @@ def calculate_active_vol_sizing_dashboard(
         return empty_payload
 
     calendar = _build_trading_calendar(eligible)
-    price_pivot = _build_price_pivot(price_history, calendar)
+    if precomputed_price_pivot is not None and not precomputed_price_pivot.empty:
+        price_pivot = precomputed_price_pivot.reindex(calendar).ffill()
+    else:
+        price_pivot = _build_price_pivot(price_history, calendar)
     is_mtm = not price_pivot.empty
 
     strategies_present = sorted(
@@ -301,6 +306,8 @@ def calculate_active_vol_sizing_dashboard(
 def calculate_active_vol_group_allocations(
     closed_trades_dataframe: pd.DataFrame,
     strategy_groups: StrategyGroups,
+    *,
+    precomputed_price_pivot: pd.DataFrame | None = None,
 ) -> dict[str, float]:
     """Computes normalized 1/Active-Vol weights mapped to UI strategy_groups keys.
 
@@ -311,6 +318,8 @@ def calculate_active_vol_group_allocations(
     Args:
         closed_trades_dataframe: Historical closed trades up to the cutoff date.
         strategy_groups: Mapping of group display names to strategy enum filters.
+        precomputed_price_pivot: Optional pre-pivoted daily close price matrix
+            to avoid repeated pivot_table calls inside walk-forward loops.
 
     Returns:
         Dictionary mapping every strategy group name to a weight summing to 1.0.
@@ -322,7 +331,9 @@ def calculate_active_vol_group_allocations(
         return equal_fallback
 
     dashboard = calculate_active_vol_sizing_dashboard(
-        closed_trades_dataframe, price_history=None
+        closed_trades_dataframe,
+        price_history=None,
+        precomputed_price_pivot=precomputed_price_pivot,
     )
     if not dashboard["has_data"]:
         return equal_fallback
@@ -495,10 +506,8 @@ def _build_trading_calendar(eligible: pd.DataFrame) -> pd.DatetimeIndex:
     return business_days.union(trade_dates.difference(business_days)).sort_values()
 
 
-def _build_price_pivot(
-    price_history: pd.DataFrame | None, calendar: pd.DatetimeIndex
-) -> pd.DataFrame:
-    """Pivots daily close prices onto the trading calendar with forward-fill."""
+def pivot_raw_price_history(price_history: pd.DataFrame | None) -> pd.DataFrame:
+    """Pivots raw daily close prices once for reuse across walk-forward slices."""
     if price_history is None or price_history.empty:
         return pd.DataFrame()
     required = {"symbol", "date", "close"}
@@ -512,10 +521,23 @@ def _build_price_pivot(
     if frame.empty:
         return pd.DataFrame()
 
-    pivoted = frame.pivot_table(
-        index="date", columns="symbol", values="close", aggfunc="last"
-    ).sort_index()
-    return pivoted.ffill().reindex(calendar).ffill()
+    return (
+        frame.pivot_table(
+            index="date", columns="symbol", values="close", aggfunc="last"
+        )
+        .sort_index()
+        .ffill()
+    )
+
+
+def _build_price_pivot(
+    price_history: pd.DataFrame | None, calendar: pd.DatetimeIndex
+) -> pd.DataFrame:
+    """Pivots daily close prices onto the trading calendar with forward-fill."""
+    pivoted = pivot_raw_price_history(price_history)
+    if pivoted.empty:
+        return pivoted
+    return pivoted.reindex(calendar).ffill()
 
 
 def _build_daily_mtm_and_exposure(
@@ -768,8 +790,9 @@ def _calculate_dynamic_core_cap(core_count: int) -> float:
 def _apply_upper_cap(weights: np.ndarray, upper_cap: float) -> np.ndarray:
     """Redistributes weight exceeding upper_cap proportionally to uncapped entries."""
     capped = weights.copy()
-    if len(capped) * upper_cap < float(capped.sum()):
-        return capped
+    total_weight = float(capped.sum())
+    if len(capped) > 0 and len(capped) * upper_cap < total_weight:
+        return np.full(len(capped), total_weight / len(capped), dtype=float)
     pinned = np.zeros(len(capped), dtype=bool)
     for _ in range(len(capped) + 1):
         over = (~pinned) & (capped > upper_cap)
@@ -881,6 +904,46 @@ def _build_strategy_rows(
     return rows
 
 
+def _compute_reg_t_gap_stress(
+    strategies: list[Strategies],
+    exposure_matrix: np.ndarray,
+) -> tuple[float, float]:
+    """Computes worst adverse gap drawdown and minimum Reg-T buffer across all days."""
+    if exposure_matrix.size == 0 or exposure_matrix.shape[0] == 0:
+        return 0.0, 100.0
+
+    shock_vector = np.array(
+        [
+            INDEX_GAP_SHOCK if item in INDEX_CLUSTER_STRATEGIES else STOCK_GAP_SHOCK
+            for item in strategies
+        ],
+        dtype=float,
+    )
+    short_mask = np.array([item in SHORT_STRATEGIES for item in strategies], dtype=bool)
+    long_mask = ~short_mask
+
+    long_exposure = exposure_matrix[:, long_mask]
+    short_exposure = exposure_matrix[:, short_mask]
+
+    long_gap_losses = long_exposure @ shock_vector[long_mask]
+    short_gap_losses = short_exposure @ shock_vector[short_mask]
+    total_gap_losses = long_gap_losses + short_gap_losses
+
+    long_market_value_after = np.maximum(
+        long_exposure.sum(axis=1) - long_gap_losses, 0.0
+    )
+    short_market_value_after = short_exposure.sum(axis=1) + short_gap_losses
+    maintenance_requirement = (
+        REG_T_MAINTENANCE_RATIO * long_market_value_after
+        + REG_T_SHORT_MAINTENANCE_RATIO * short_market_value_after
+    )
+    reg_t_buffers = (1.0 - total_gap_losses) - maintenance_requirement
+
+    worst_gap_drawdown_pct = -float(np.max(total_gap_losses)) * 100.0
+    min_reg_t_buffer_pct = float(np.min(reg_t_buffers)) * 100.0
+    return worst_gap_drawdown_pct, min_reg_t_buffer_pct
+
+
 def _evaluate_scenario_kpis(
     strategies: list[Strategies],
     daily_returns: pd.DataFrame,
@@ -894,7 +957,9 @@ def _evaluate_scenario_kpis(
     weight_vector = np.array([base_weights[item] * factor for item in strategies])
 
     portfolio_returns = daily_returns[columns].values @ weight_vector
-    equity_curve = np.cumprod(1.0 + portfolio_returns)
+    equity_curve = np.concatenate(
+        ([1.0], np.cumprod(np.maximum(0.0, 1.0 + portfolio_returns)))
+    )
     running_peak = np.maximum.accumulate(equity_curve)
     drawdowns = np.where(running_peak > 0.0, (equity_curve / running_peak) - 1.0, 0.0)
     max_drawdown_pct = float(np.min(drawdowns)) * 100.0 if len(drawdowns) > 0 else 0.0
@@ -904,29 +969,17 @@ def _evaluate_scenario_kpis(
     p90_exposure = (
         float(np.quantile(total_exposure, 0.90)) if len(total_exposure) else 0.0
     )
-    peak_idx = int(np.argmax(total_exposure)) if len(total_exposure) else 0
-    peak_exposure = float(total_exposure[peak_idx]) if len(total_exposure) else 0.0
-
-    shock_vector = np.array(
-        [
-            INDEX_GAP_SHOCK if item in INDEX_CLUSTER_STRATEGIES else STOCK_GAP_SHOCK
-            for item in strategies
-        ]
+    peak_exposure = float(np.max(total_exposure)) if len(total_exposure) else 0.0
+    gap_drawdown_pct, gap_buffer_reg_t_pct = _compute_reg_t_gap_stress(
+        strategies, exposure_matrix
     )
-    peak_vector = (
-        exposure_matrix[peak_idx] if len(total_exposure) else np.zeros(len(strategies))
-    )
-    gap_loss = float(np.dot(peak_vector, shock_vector))
-    equity_after_gap = 1.0 - gap_loss
-    market_value_after_gap = max(peak_exposure - gap_loss, 0.0)
-    reg_t_buffer = equity_after_gap - REG_T_MAINTENANCE_RATIO * market_value_after_gap
 
     return {
         "factor": factor,
         "mtm_max_drawdown_pct": max_drawdown_pct,
         "exposure_p90_pct": p90_exposure * 100.0,
         "exposure_peak_pct": peak_exposure * 100.0,
-        "gap_drawdown_pct": -gap_loss * 100.0,
-        "gap_buffer_reg_t_pct": reg_t_buffer * 100.0,
+        "gap_drawdown_pct": gap_drawdown_pct,
+        "gap_buffer_reg_t_pct": gap_buffer_reg_t_pct,
         "p90_within_limit": (p90_exposure * 100.0) <= MAX_P90_EXPOSURE_LIMIT_PCT,
     }

@@ -249,10 +249,10 @@ def calculate_sortino_ratio_from_roi(
     underperformance = np.minimum(0.0, clean_roi.to_numpy() - target_return)
     downside_deviation = float(np.sqrt(np.mean(underperformance**2)))
 
-    if downside_deviation < EPSILON:
-        return 0.0
-
     mean_excess_return = float(clean_roi.mean() - target_return)
+    if downside_deviation < EPSILON:
+        return math.inf if mean_excess_return > EPSILON else 0.0
+
     return float((mean_excess_return / downside_deviation) * np.sqrt(trades_per_year))
 
 

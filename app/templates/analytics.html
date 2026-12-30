@@ -16,8 +16,8 @@
 <!-- Top-Navigation -->
 {{ render_header("Strategy", "analytics", show_switcher=False, active_tab='analytics') }}
 
-{% set strategy_colors = {'Dip Buyer': 'bg-indigo-500', 'Turnover': 'bg-amber-500', 'Turnover 0.5': 'bg-amber-400', 'Turnover 1.0': 'bg-amber-600', 'Two Percent': 'bg-purple-500', 'NDX Momentum': 'bg-rose-500', 'TGIM': 'bg-sky-500', 'Bridge Scout': 'bg-teal-500', 'Bounce Bandit': 'bg-violet-500'} %}
-{% set strategy_hex_colors = {'Dip Buyer': '#6366f1', 'Turnover': '#f59e0b', 'Two Percent': '#a855f7', 'NDX Momentum': '#f43f5e', 'TGIM': '#0284c7', 'Bridge Scout': '#0ea5e9', 'Bounce Bandit': '#8b5cf6'} %}
+{% set strategy_colors = strategy_colors | default({}) %}
+{% set strategy_hex_colors = strategy_hex_colors | default({}) %}
 
 
 <!-- MAIN CONTENT -->
@@ -95,7 +95,11 @@
                     Sortino
                 </div>
                 <div class="text-2xl md:text-3xl font-bold text-slate-900 leading-none tabular-nums">
-                    {{ sortino_val | de_number(2) }}
+                    {% if sortino_val > 900 %}
+                        &infin;
+                    {% else %}
+                        {{ sortino_val | de_number(2) }}
+                    {% endif %}
                 </div>
                 <div class="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-full text-xs font-bold tabular-nums border w-fit self-start {{ sortino_cls }}">
                     <span>{{ sortino_label }}</span>
@@ -287,7 +291,7 @@
                             <tr class="hover:bg-slate-50/50 transition-colors">
                                 <td class="py-2.5 px-1 text-slate-500 font-medium">Sortino</td>
                                 <td class="py-2.5 px-2 text-right font-bold text-slate-800 tabular-nums whitespace-nowrap">
-                                    {{ r3m_sortino | de_number(2) }}
+                                    {% if r3m_sortino > 900 %}&infin;{% else %}{{ r3m_sortino | de_number(2) }}{% endif %}
                                 </td>
                                 <td class="py-2.5 pl-2 pr-1 text-right w-24 md:w-28 whitespace-nowrap">
                                     <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold border {{ r3m_sortino_cls }}">{{ r3m_sortino_label }}</span>

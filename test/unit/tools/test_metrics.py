@@ -186,4 +186,5 @@ def test_calculate_sortino_ratio_from_roi():
 def test_calculate_sortino_ratio_from_roi_no_downside():
     """Tests Sortino Ratio when there are no negative returns."""
     roi_series = pd.Series([0.05, 0.10, 0.02])
-    assert metrics.calculate_sortino_ratio_from_roi(roi_series) == 0.0
+    assert math.isinf(metrics.calculate_sortino_ratio_from_roi(roi_series))
+    assert metrics.calculate_sortino_ratio_from_roi(pd.Series([0.0, 0.0])) == 0.0

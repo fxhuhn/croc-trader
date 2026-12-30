@@ -9,8 +9,11 @@ from app.const import Strategies, get_strategy_groups
 from app.tools.analytics.active_vol_sizing import (
     MAX_CORE_BASE_WEIGHT,
     PROBATION_BASE_WEIGHT,
+    _apply_upper_cap,
+    _evaluate_scenario_kpis,
     calculate_active_vol_group_allocations,
     calculate_active_vol_sizing_dashboard,
+    pivot_raw_price_history,
     resolve_sizing_reference_capital,
 )
 
@@ -204,8 +207,10 @@ def test_mtm_reconstruction_captures_intratrade_drawdown() -> None:
     assert closed_only["is_mtm"] is False
     assert with_mtm["is_mtm"] is True
     assert closed_only["scenario_15"]["mtm_max_drawdown_pct"] == pytest.approx(0.0)
-    # Intratrade -15% drop scaled by 1.5x should produce a deep negative MTM drawdown
-    assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] < -15.0
+    # Day 1 (-5% * 1.5x = -7.5%) -> Day 2 (-10% * 1.5x = -15%) => 0.925 * 0.85 - 1 = -21.375%
+    assert with_mtm["scenario_15"]["mtm_max_drawdown_pct"] == pytest.approx(
+        -21.375, abs=0.05
+    )
     # Higher budget factors have strictly tighter Reg-T buffer (2.0x < 1.8x < 1.5x)
     assert (
         with_mtm["scenario_20"]["gap_buffer_reg_t_pct"]
@@ -377,3 +382,73 @@ def test_resolve_sizing_reference_capital_rounds_up_to_10k_and_falls_back(
     assert resolve_sizing_reference_capital(net_liquidation) == pytest.approx(
         expected_capital
     )
+
+
+def test_reg_t_gap_stress_finds_minimum_buffer_across_all_days_and_handles_shorts() -> (
+    None
+):
+    """Regression F7: evaluates worst gap loss and minimum Reg-T buffer across all days."""
+    calendar = pd.bdate_range("2026-01-05", periods=2)
+    daily_returns = pd.DataFrame(
+        {"tgim": [0.0, 0.0], "dip_buyer": [0.0, 0.0]}, index=calendar
+    )
+    # Day 0: 200% Index Long (-20% gap, MV=180%, Maint=45%, Buffer=+35.0%)
+    # Day 1: 140% Stock Long (-21% gap, MV=119%, Maint=29.75%, Buffer=+49.25%)
+    overnight_exposure = pd.DataFrame(
+        {"tgim": [2.0, 0.0], "dip_buyer": [0.0, 1.4]}, index=calendar
+    )
+    kpi = _evaluate_scenario_kpis(
+        [Strategies.TGIM, Strategies.DipBuyer],
+        daily_returns,
+        overnight_exposure,
+        {Strategies.TGIM: 1.0, Strategies.DipBuyer: 1.0},
+        factor=1.0,
+    )
+    assert kpi["gap_drawdown_pct"] == pytest.approx(-21.0)
+    assert kpi["gap_buffer_reg_t_pct"] == pytest.approx(35.0)
+
+    # Short strategy (IkarusFade): 100% Short -> adverse +15% gap => MV=115%, 30% Maint=34.5%, Buffer=85-34.5=50.5%
+    short_returns = pd.DataFrame({"ikarus_fade": [0.0]}, index=calendar[:1])
+    short_exposure = pd.DataFrame({"ikarus_fade": [1.0]}, index=calendar[:1])
+    short_kpi = _evaluate_scenario_kpis(
+        [Strategies.IkarusFade],
+        short_returns,
+        short_exposure,
+        {Strategies.IkarusFade: 1.0},
+        factor=1.0,
+    )
+    assert short_kpi["gap_drawdown_pct"] == pytest.approx(-15.0)
+    assert short_kpi["gap_buffer_reg_t_pct"] == pytest.approx(50.5)
+
+
+def test_apply_upper_cap_falls_back_to_equal_weights_when_infeasible() -> None:
+    """Regression F12: infeasible cap (2 * 0.35 < 1.0) distributes equally."""
+    import numpy as np
+
+    capped = _apply_upper_cap(np.array([0.85, 0.15]), 0.35)
+    assert capped.tolist() == pytest.approx([0.5, 0.5])
+
+
+def test_active_vol_group_allocations_accepts_precomputed_price_pivot() -> None:
+    """Regression F11: precomputed_price_pivot produces valid MTM-based group weights."""
+    groups = get_strategy_groups()
+    trades = _make_series_of_trades(
+        Strategies.DipBuyer, "AAPL", 16, pnl_steps=[2.0, -1.0]
+    ) + _make_series_of_trades(
+        Strategies.TurnOverTiming_10, "MSFT", 16, pnl_steps=[3.0, -2.0]
+    )
+    price_history = pd.DataFrame(
+        [
+            {"symbol": "AAPL", "date": "2026-01-05", "close": 100.0},
+            {"symbol": "AAPL", "date": "2026-01-06", "close": 102.0},
+            {"symbol": "MSFT", "date": "2026-01-05", "close": 100.0},
+            {"symbol": "MSFT", "date": "2026-01-06", "close": 103.0},
+        ]
+    )
+    pivot = pivot_raw_price_history(price_history)
+    weights = calculate_active_vol_group_allocations(
+        pd.DataFrame(trades), groups, precomputed_price_pivot=pivot
+    )
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert weights["Dip Buyer"] > 0.0
+    assert weights["Turnover"] > 0.0

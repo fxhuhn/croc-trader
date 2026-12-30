@@ -1747,13 +1747,10 @@ def test_view_analytics_monthly_matrix_benchmarks_and_year_handling(
 
 
 def test_calculate_mean_variance_helpers_empty_and_invalid_inputs() -> None:
-    """Verifies calculate_mean_variance_allocations and dashboard helper edge cases."""
+    """Verifies calculate_mean_variance_allocations edge cases."""
     import pandas as pd
 
-    from app.tools.portfolio_analytics import (
-        calculate_mean_variance_allocations,
-        calculate_mean_variance_dashboard_data,
-    )
+    from app.tools.portfolio_analytics import calculate_mean_variance_allocations
 
     strategy_groups = {"Dip Buyer": ["dip_buyer"], "Croc": ["croc"]}
 
@@ -1762,17 +1759,10 @@ def test_calculate_mean_variance_helpers_empty_and_invalid_inputs() -> None:
     allocs_empty = calculate_mean_variance_allocations(empty_df, strategy_groups)
     assert allocs_empty == {"Dip Buyer": 0.5, "Croc": 0.5}
 
-    dash_empty = calculate_mean_variance_dashboard_data(empty_df, strategy_groups)
-    assert dash_empty["has_low_data"] is True
-    assert len(dash_empty["strategies"]) == 2
-
     # DataFrame missing 'strategy' column
     no_strat_df = pd.DataFrame({"realized_pnl": [10.0, 20.0]})
     allocs_no_strat = calculate_mean_variance_allocations(no_strat_df, strategy_groups)
     assert allocs_no_strat == {"Dip Buyer": 0.5, "Croc": 0.5}
-
-    dash_no_strat = calculate_mean_variance_dashboard_data(no_strat_df, strategy_groups)
-    assert dash_no_strat["has_low_data"] is True
 
     # DataFrame with fewer than 2 return observations per strategy
     single_trade_df = pd.DataFrame(

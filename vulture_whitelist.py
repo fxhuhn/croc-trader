@@ -66,7 +66,6 @@ view_trades_ndx_momentum
 view_trades_twopercent
 on_starting
 calculate_rsi
-calculate_sqn
 
 # Module-level variables & settings keys
 timeout
