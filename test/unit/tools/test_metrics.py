@@ -188,3 +188,23 @@ def test_calculate_sortino_ratio_from_roi_no_downside():
     roi_series = pd.Series([0.05, 0.10, 0.02])
     assert math.isinf(metrics.calculate_sortino_ratio_from_roi(roi_series))
     assert metrics.calculate_sortino_ratio_from_roi(pd.Series([0.0, 0.0])) == 0.0
+
+
+def test_calculate_daily_sharpe_and_sortino_ratios():
+    """Tests calendar daily Sharpe and Sortino ratios annualized by sqrt(252)."""
+    daily = pd.Series([0.01, -0.005, 0.008, 0.0, -0.002])
+    expected_sharpe = (daily.mean() / daily.std(ddof=1)) * (252.0**0.5)
+    assert metrics.calculate_daily_sharpe_ratio(daily) == pytest.approx(expected_sharpe)
+
+    underperformance = [0.0, -0.005, 0.0, 0.0, -0.002]
+    downside_dev = (sum(val**2 for val in underperformance) / 5) ** 0.5
+    expected_sortino = (daily.mean() / downside_dev) * (252.0**0.5)
+    assert metrics.calculate_daily_sortino_ratio(daily) == pytest.approx(
+        expected_sortino
+    )
+
+    assert metrics.calculate_daily_sharpe_ratio(pd.Series([0.01])) == 0.0
+    assert metrics.calculate_daily_sortino_ratio(pd.Series([0.0, 0.0])) == 0.0
+    assert math.isinf(
+        metrics.calculate_daily_sortino_ratio(pd.Series([0.01, 0.02, 0.0]))
+    )

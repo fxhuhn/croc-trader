@@ -1503,9 +1503,9 @@ def test_view_analytics_monthly_matrix_excludes_croc_trades(
         assert b"hold_target" not in response.data
         assert b"split_target" not in response.data
 
-        # Dip Buyer must appear with +10,0% and Portfolio must not be diluted to +1,0% or skewed by Croc (+50,0%)
+        # Dip Buyer (8 slots) +10% trade ROI = +1.25% -> +1,2% and Croc (+50%) is excluded
         assert b"Dip Buyer" in response.data
-        assert b"+10,0%" in response.data
+        assert b"+1,2%" in response.data
         assert b"+50,0%" not in response.data
         assert b"+1,0%" not in response.data
 
@@ -1552,10 +1552,12 @@ def test_view_analytics_monthly_matrix_compounded_return(
 
         response = test_client.get("/analytics/monthly-matrix?year=2026")
         assert response.status_code == 200
-        # Dip Buyer Month 1 cell shows +20,0%
-        assert b"+20,0%" in response.data
-        # Dip Buyer Compounded Gesamt shows +8,0%
-        assert b"+8,0%" in response.data
+        # Dip Buyer (8 slots):
+        # Month 1: +10%/8 (+1.25%) compounded with +30%/8 (+3.75%) = +5.0469% -> +5,0%
+        # Month 2: -10%/8 (-1.25%) -> -1,2%
+        # Compounded Gesamt: (1.05046875 * 0.9875 - 1) = +3.7338% -> +3,7%
+        assert b"+5,0%" in response.data
+        assert b"+3,7%" in response.data
         # Empty strategies must NOT dilute Portfolio Month 1 (+20,0%, not +2,0%)
         assert b"+2,0%" not in response.data
 
@@ -1577,37 +1579,37 @@ def test_view_analytics_monthly_matrix_badge_styles(
             {
                 "exit_date": "2026-01-10",
                 "realized_pnl": 20.0,
-                "strategy": "dip_buyer",
+                "strategy": "tgim",
                 "entry_price": 100.0,
-                "initial_size": 10,  # +2.0%
+                "initial_size": 10,  # +2.0% (1 slot)
             },
             {
                 "exit_date": "2026-02-10",
                 "realized_pnl": 150.0,
-                "strategy": "dip_buyer",
+                "strategy": "tgim",
                 "entry_price": 100.0,
-                "initial_size": 10,  # +15.0%
+                "initial_size": 10,  # +15.0% (1 slot)
             },
             {
                 "exit_date": "2026-03-10",
                 "realized_pnl": 250.0,
-                "strategy": "dip_buyer",
+                "strategy": "tgim",
                 "entry_price": 100.0,
-                "initial_size": 10,  # +25.0%
+                "initial_size": 10,  # +25.0% (1 slot)
             },
             {
                 "exit_date": "2026-04-10",
                 "realized_pnl": -150.0,
-                "strategy": "dip_buyer",
+                "strategy": "tgim",
                 "entry_price": 100.0,
-                "initial_size": 10,  # -15.0%
+                "initial_size": 10,  # -15.0% (1 slot)
             },
             {
                 "exit_date": "2026-05-10",
                 "realized_pnl": -250.0,
-                "strategy": "dip_buyer",
+                "strategy": "tgim",
                 "entry_price": 100.0,
-                "initial_size": 10,  # -25.0%
+                "initial_size": 10,  # -25.0% (1 slot)
             },
         ]
         import pandas as pd
@@ -2284,10 +2286,6 @@ def test_compute_strategy_item_sharpe_closed_win_rate_and_expectancy() -> None:
         _prepare_closed_trades_dataframe,
     )
     from app.tools import metrics
-    from app.tools.portfolio_analytics import (
-        calculate_active_months,
-        extract_roi_series,
-    )
 
     closed_trades = [
         {
@@ -2327,15 +2325,16 @@ def test_compute_strategy_item_sharpe_closed_win_rate_and_expectancy() -> None:
     ]
     dataframe = _prepare_closed_trades_dataframe(closed_trades)
 
+    from app.tools.portfolio_analytics import build_group_daily_mtm_returns
+
     item = _compute_strategy_item("Bridge Scout", dataframe, active_trades, 100_000.0)
     strategy_metrics = item["metrics"]
     assert isinstance(strategy_metrics, dict)
 
-    roi_series = extract_roi_series(dataframe)
-    active_months = calculate_active_months(dataframe)
-    expected_sharpe = metrics.calculate_sharpe_ratio_from_roi(
-        roi_series, trades_per_year=(len(roi_series) / active_months) * 12.0
+    daily_frame = build_group_daily_mtm_returns(
+        dataframe, {"Bridge Scout": [Strategies.BridgeScout]}, include_costs=False
     )
+    expected_sharpe = metrics.calculate_daily_sharpe_ratio(daily_frame["Bridge Scout"])
 
     assert strategy_metrics["sharpe"] == pytest.approx(expected_sharpe)
     assert strategy_metrics["closed_win_rate"] == pytest.approx(2.0 / 3.0)

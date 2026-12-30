@@ -20,6 +20,14 @@ from ...const import (
     resolve_strategy_enum,
 )
 from .models import CALC_EPSILON, StrategyGroups
+from .mtm_returns import (
+    SHORT_STRATEGIES,
+    STRATEGY_MAX_SLOTS,
+    align_price_pivot,
+    build_daily_mtm_and_exposure,
+    build_trading_calendar,
+    prepare_mtm_trade_records,
+)
 
 ANNUALIZATION_FACTOR: float = float(np.sqrt(252.0))
 MIN_ACTIVE_TRADES_FOR_CORE: int = 15
@@ -32,8 +40,6 @@ MAX_CORE_BASE_WEIGHT: float = 0.35
 MIN_CORE_BASE_WEIGHT_CAP: float = 0.20
 CORE_CAP_MULTIPLIER: float = 1.5
 MIN_ACTIVE_VOL_FLOOR: float = 0.003
-DEFAULT_COMMISSION_ROUND_TRIP_USD: float = 4.00
-DEFAULT_SLIPPAGE_ROUND_TRIP_BPS: float = 5.0
 INDEX_GAP_SHOCK: float = 0.10
 STOCK_GAP_SHOCK: float = 0.15
 REG_T_MAINTENANCE_RATIO: float = 0.25
@@ -43,22 +49,6 @@ REFERENCE_CAPITAL_ROUNDING_STEP: Decimal = Decimal("10000")
 SCENARIO_FACTOR_15: float = 1.5
 SCENARIO_FACTOR_18: float = 1.8
 SCENARIO_FACTOR_20: float = 2.0
-
-STRATEGY_MAX_SLOTS: dict[Strategies, int] = {
-    Strategies.AnchorRUI: 15,
-    Strategies.BounceBandit: 1,
-    Strategies.BridgeScout: 1,
-    Strategies.DipBuyer: 8,
-    Strategies.IkarusFade: 8,
-    Strategies.NDXMomentum: 5,
-    Strategies.TGIM: 1,
-    Strategies.TurnOverTiming_05: 5,
-    Strategies.TurnOverTiming_10: 4,
-    Strategies.TwoPercent: 2,
-    Strategies.WoundedBullSprint: 5,
-}
-
-SHORT_STRATEGIES: frozenset[Strategies] = frozenset({Strategies.IkarusFade})
 
 TURNOVER_FAMILY: tuple[Strategies, Strategies] = (
     Strategies.TurnOverTiming_05,
@@ -79,30 +69,6 @@ EXCLUDED_STRATEGY_REASONS: dict[Strategies, str] = {
     Strategies.SplitTarget: "Deprecated / negativer Netto-Erwartungswert",
     Strategies.CrocSetup: "Deprecated",
 }
-
-
-@dataclass(frozen=True)
-class _MtmAccumulationContext:
-    """Immutable lookup context for booking trade MTM returns into a matrix."""
-
-    calendar_positions: dict[pd.Timestamp, int]
-    price_pivot: pd.DataFrame
-    available_symbols: frozenset[str]
-    daily_returns: pd.DataFrame
-
-
-@dataclass(frozen=True)
-class _TradeMtmRecord:
-    """Typed per-trade record extracted from the normalized closed-trades frame."""
-
-    entry_dt: pd.Timestamp
-    exit_dt: pd.Timestamp
-    symbol: str
-    entry_price: float
-    exit_price: float
-    cost_return: float
-    net_return: float
-    direction_sign: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -232,18 +198,20 @@ def calculate_active_vol_sizing_dashboard(
         empty_payload["excluded"] = excluded_rows
         return empty_payload
 
-    calendar = _build_trading_calendar(eligible)
-    if precomputed_price_pivot is not None and not precomputed_price_pivot.empty:
-        price_pivot = precomputed_price_pivot.reindex(calendar).ffill()
-    else:
-        price_pivot = _build_price_pivot(price_history, calendar)
+    calendar = build_trading_calendar(eligible)
+    price_pivot = align_price_pivot(
+        price_history, calendar, precomputed_price_pivot=precomputed_price_pivot
+    )
     is_mtm = not price_pivot.empty
 
     strategies_present = sorted(
         eligible["strategy_enum"].unique().tolist(), key=lambda item: item.value
     )
-    daily_returns, overnight_exposure = _build_daily_mtm_and_exposure(
-        eligible, strategies_present, calendar, price_pivot
+    daily_returns, overnight_exposure = build_daily_mtm_and_exposure(
+        eligible,
+        [item.value for item in strategies_present],
+        calendar,
+        price_pivot,
     )
     strategies_present, turnover_excluded = _select_best_turnover_variant(
         eligible, strategies_present, daily_returns
@@ -399,64 +367,9 @@ def _prepare_trade_records(dataframe: pd.DataFrame) -> pd.DataFrame:
     if any(col not in dataframe.columns for col in required_cols):
         return pd.DataFrame()
 
-    records = dataframe.copy()
-    records["strategy_enum"] = records["strategy"].map(
-        lambda raw: resolve_strategy_enum(str(raw)) if pd.notna(raw) else None
+    return prepare_mtm_trade_records(
+        dataframe, include_costs=True, require_known_strategy=True
     )
-    records = records[records["strategy_enum"].notna()].copy()
-    if records.empty:
-        return pd.DataFrame()
-
-    records["entry_dt"] = _to_naive_date(records["entry_date"])
-    records["exit_dt"] = _to_naive_date(records["exit_date"])
-    records["entry_price_num"] = pd.to_numeric(records["entry_price"], errors="coerce")
-    records["exit_price_num"] = pd.to_numeric(
-        records.get("exit_price", pd.Series(np.nan, index=records.index)),
-        errors="coerce",
-    )
-    records["initial_size_num"] = pd.to_numeric(
-        records["initial_size"], errors="coerce"
-    )
-    records["realized_pnl_num"] = pd.to_numeric(
-        records["realized_pnl"], errors="coerce"
-    ).fillna(0.0)
-
-    valid_mask = (
-        records["entry_dt"].notna()
-        & records["exit_dt"].notna()
-        & (records["entry_price_num"] > 0.0)
-        & (records["initial_size_num"] > 0.0)
-    )
-    records = records[valid_mask].copy()
-    if records.empty:
-        return pd.DataFrame()
-
-    records["notional"] = records["entry_price_num"] * records["initial_size_num"]
-    records["cost_usd"] = (
-        DEFAULT_COMMISSION_ROUND_TRIP_USD
-        + (DEFAULT_SLIPPAGE_ROUND_TRIP_BPS / 10_000.0) * records["notional"]
-    )
-    records["net_return"] = (
-        records["realized_pnl_num"] - records["cost_usd"]
-    ) / records["notional"]
-    records["cost_return"] = records["cost_usd"] / records["notional"]
-    records["direction_sign"] = records["strategy_enum"].map(
-        lambda item: -1.0 if item in SHORT_STRATEGIES else 1.0
-    )
-    records["exit_price_resolved"] = records["exit_price_num"].fillna(
-        records["entry_price_num"]
-        + records["direction_sign"]
-        * (records["realized_pnl_num"] / records["initial_size_num"])
-    )
-    return records
-
-
-def _to_naive_date(series: pd.Series) -> pd.Series:
-    """Parses date/timestamp series to timezone-naive midnight Timestamps."""
-    parsed = pd.to_datetime(series, errors="coerce")
-    if hasattr(parsed.dt, "tz") and parsed.dt.tz is not None:
-        parsed = parsed.dt.tz_localize(None)
-    return parsed.dt.normalize()
 
 
 def _collect_excluded_strategies(prepared: pd.DataFrame) -> list[ExcludedStrategyRow]:
@@ -495,119 +408,6 @@ def _collect_excluded_strategies(prepared: pd.DataFrame) -> list[ExcludedStrateg
     return excluded_rows
 
 
-def _build_trading_calendar(eligible: pd.DataFrame) -> pd.DatetimeIndex:
-    """Builds a synchronous business-day calendar covering all eligible trades."""
-    start_date = eligible["entry_dt"].min()
-    end_date = eligible["exit_dt"].max()
-    business_days = pd.bdate_range(start_date, end_date)
-    trade_dates = pd.DatetimeIndex(
-        sorted(set(eligible["entry_dt"]).union(set(eligible["exit_dt"])))
-    )
-    return business_days.union(trade_dates.difference(business_days)).sort_values()
-
-
-def pivot_raw_price_history(price_history: pd.DataFrame | None) -> pd.DataFrame:
-    """Pivots raw daily close prices once for reuse across walk-forward slices."""
-    if price_history is None or price_history.empty:
-        return pd.DataFrame()
-    required = {"symbol", "date", "close"}
-    if not required.issubset(price_history.columns):
-        return pd.DataFrame()
-
-    frame = price_history[["symbol", "date", "close"]].copy()
-    frame["date"] = _to_naive_date(frame["date"])
-    frame["close"] = pd.to_numeric(frame["close"], errors="coerce")
-    frame = frame.dropna(subset=["symbol", "date", "close"])
-    if frame.empty:
-        return pd.DataFrame()
-
-    return (
-        frame.pivot_table(
-            index="date", columns="symbol", values="close", aggfunc="last"
-        )
-        .sort_index()
-        .ffill()
-    )
-
-
-def _build_price_pivot(
-    price_history: pd.DataFrame | None, calendar: pd.DatetimeIndex
-) -> pd.DataFrame:
-    """Pivots daily close prices onto the trading calendar with forward-fill."""
-    pivoted = pivot_raw_price_history(price_history)
-    if pivoted.empty:
-        return pivoted
-    return pivoted.reindex(calendar).ffill()
-
-
-def _build_daily_mtm_and_exposure(
-    eligible: pd.DataFrame,
-    strategies: list[Strategies],
-    calendar: pd.DatetimeIndex,
-    price_pivot: pd.DataFrame,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Computes synchronized daily MTM returns and overnight exposure matrices."""
-    columns = [item.value for item in strategies]
-    daily_returns = pd.DataFrame(0.0, index=calendar, columns=columns)
-    overnight_exposure = pd.DataFrame(0.0, index=calendar, columns=columns)
-    context = _MtmAccumulationContext(
-        calendar_positions={day: idx for idx, day in enumerate(calendar)},
-        price_pivot=price_pivot,
-        available_symbols=(
-            frozenset(price_pivot.columns) if not price_pivot.empty else frozenset()
-        ),
-        daily_returns=daily_returns,
-    )
-    calendar_values = calendar.values[:, None]
-
-    for strategy_enum in strategies:
-        col_name = strategy_enum.value
-        group = eligible[eligible["strategy_enum"] == strategy_enum]
-        slot_cap = float(STRATEGY_MAX_SLOTS.get(strategy_enum, 1))
-
-        active_overnight = (group["entry_dt"].values <= calendar_values) & (
-            group["exit_dt"].values > calendar_values
-        )
-        overnight_exposure[col_name] = active_overnight.sum(axis=1) / slot_cap
-
-        col_index = int(daily_returns.columns.get_loc(col_name))
-        trade_slice = group[
-            [
-                "entry_dt",
-                "exit_dt",
-                "symbol",
-                "entry_price_num",
-                "exit_price_resolved",
-                "cost_return",
-                "net_return",
-                "direction_sign",
-            ]
-        ]
-        for (
-            entry_dt,
-            exit_dt,
-            symbol,
-            entry_price,
-            exit_price,
-            cost_return,
-            net_return,
-            direction_sign,
-        ) in trade_slice.itertuples(index=False, name=None):
-            record = _TradeMtmRecord(
-                entry_dt=entry_dt,
-                exit_dt=exit_dt,
-                symbol=str(symbol),
-                entry_price=float(entry_price),
-                exit_price=float(exit_price),
-                cost_return=float(cost_return),
-                net_return=float(net_return),
-                direction_sign=float(direction_sign),
-            )
-            _accumulate_trade_daily_returns(record, col_index, slot_cap, context)
-
-    return daily_returns, overnight_exposure
-
-
 def _select_best_turnover_variant(
     eligible: pd.DataFrame,
     strategies: list[Strategies],
@@ -642,39 +442,6 @@ def _compute_series_sharpe(returns: np.ndarray) -> float:
     if std <= CALC_EPSILON:
         return 0.0
     return float(np.mean(returns)) / std * ANNUALIZATION_FACTOR
-
-
-def _accumulate_trade_daily_returns(
-    trade_record: _TradeMtmRecord,
-    col_index: int,
-    slot_cap: float,
-    context: _MtmAccumulationContext,
-) -> None:
-    """Books a single trade's daily MTM path (or closed-trade fallback) into the matrix."""
-    entry_idx = context.calendar_positions[trade_record.entry_dt]
-    exit_idx = context.calendar_positions[trade_record.exit_dt]
-
-    if entry_idx == exit_idx or trade_record.symbol not in context.available_symbols:
-        context.daily_returns.iat[exit_idx, col_index] += (
-            trade_record.net_return / slot_cap
-        )
-        return
-
-    symbol_col = int(context.price_pivot.columns.get_loc(trade_record.symbol))
-    previous_price = trade_record.entry_price
-    sign = trade_record.direction_sign
-    for day_idx in range(entry_idx, exit_idx):
-        close_price = float(context.price_pivot.iat[day_idx, symbol_col])
-        if np.isfinite(close_price) and close_price > 0.0:
-            context.daily_returns.iat[day_idx, col_index] += (
-                sign * ((close_price - previous_price) / trade_record.entry_price)
-            ) / slot_cap
-            previous_price = close_price
-
-    context.daily_returns.iat[exit_idx, col_index] += (
-        sign * ((trade_record.exit_price - previous_price) / trade_record.entry_price)
-        - trade_record.cost_return
-    ) / slot_cap
 
 
 def _compute_active_vol_weights(

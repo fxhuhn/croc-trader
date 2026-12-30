@@ -12,7 +12,6 @@ from .analytics.active_vol_sizing import (
     ExcludedStrategyRow,
     calculate_active_vol_group_allocations,
     calculate_active_vol_sizing_dashboard,
-    pivot_raw_price_history,
 )
 from .analytics.allocations import (
     calculate_evm_allocations,
@@ -47,6 +46,11 @@ from .analytics.monthly import (
     calculate_monthly_trend_data,
     calculate_rolling_3m_metrics,
 )
+from .analytics.mtm_returns import (
+    build_group_daily_mtm_returns,
+    compound_daily_returns_pct,
+    pivot_raw_price_history,
+)
 
 __all__ = [
     "CALC_EPSILON",
@@ -65,6 +69,7 @@ __all__ = [
     "TradeMapping",
     "_calculate_concurrency_percentiles",
     "_collect_trade_events",
+    "build_group_daily_mtm_returns",
     "calculate_active_months",
     "calculate_active_vol_group_allocations",
     "calculate_active_vol_sizing_dashboard",
@@ -78,6 +83,7 @@ __all__ = [
     "calculate_rolling_3m_metrics",
     "calculate_unweighted_monthly_pct",
     "calculate_win_loss_rois",
+    "compound_daily_returns_pct",
     "extract_calendar_daily_returns",
     "extract_roi_series",
     "pivot_raw_price_history",

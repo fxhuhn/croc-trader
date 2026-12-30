@@ -256,6 +256,52 @@ def calculate_sortino_ratio_from_roi(
     return float((mean_excess_return / downside_deviation) * np.sqrt(trades_per_year))
 
 
+def calculate_daily_sharpe_ratio(
+    daily_returns: pd.Series,
+    annualization_factor: float = 252.0,
+) -> float:
+    """Calculates annualized Sharpe Ratio from a calendar daily return series.
+
+    Formula: SR = (Mean(r) / Std(r, ddof=1)) × √252
+    """
+    clean_returns = daily_returns.dropna()
+    if len(clean_returns) < MIN_SAMPLE_SIZE or annualization_factor <= EPSILON:
+        return 0.0
+
+    standard_deviation = float(clean_returns.std(ddof=1))
+    if standard_deviation < EPSILON:
+        return 0.0
+
+    return float(
+        (clean_returns.mean() / standard_deviation) * np.sqrt(annualization_factor)
+    )
+
+
+def calculate_daily_sortino_ratio(
+    daily_returns: pd.Series,
+    annualization_factor: float = 252.0,
+    target_return: float = 0.0,
+) -> float:
+    """Calculates annualized Sortino Ratio from a calendar daily return series.
+
+    Formula: Sortino = ((Mean(r) − Target) / Downside_Deviation) × √252
+    """
+    clean_returns = daily_returns.dropna()
+    if len(clean_returns) < MIN_SAMPLE_SIZE or annualization_factor <= EPSILON:
+        return 0.0
+
+    underperformance = np.minimum(0.0, clean_returns.to_numpy() - target_return)
+    downside_deviation = float(np.sqrt(np.mean(underperformance**2)))
+    mean_excess_return = float(clean_returns.mean() - target_return)
+
+    if downside_deviation < EPSILON:
+        return math.inf if mean_excess_return > EPSILON else 0.0
+
+    return float(
+        (mean_excess_return / downside_deviation) * np.sqrt(annualization_factor)
+    )
+
+
 def calculate_sqn(r_multiples: pd.Series) -> float:
     """Calculates the System Quality Number (SQN).
 

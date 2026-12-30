@@ -13,9 +13,9 @@ from app.tools.analytics.active_vol_sizing import (
     _evaluate_scenario_kpis,
     calculate_active_vol_group_allocations,
     calculate_active_vol_sizing_dashboard,
-    pivot_raw_price_history,
     resolve_sizing_reference_capital,
 )
+from app.tools.analytics.mtm_returns import pivot_raw_price_history
 
 
 def _make_trade(

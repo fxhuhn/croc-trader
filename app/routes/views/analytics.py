@@ -20,15 +20,13 @@ from ...const import (
 from ...database.repositories.market import MarketRepository
 from ...services.trade_manager.view_service import TradeViewService
 from ...tools import metrics
-from ...tools.analytics.active_vol_sizing import (
-    STRATEGY_MAX_SLOTS,
-    resolve_sizing_reference_capital,
-)
+from ...tools.analytics.active_vol_sizing import resolve_sizing_reference_capital
+from ...tools.analytics.mtm_returns import STRATEGY_MAX_SLOTS
 from ...tools.portfolio_analytics import (
     GERMAN_MONTH_NAMES,
     ActiveVolSizingDashboardData,
     MonthlyMatrixRow,
-    calculate_active_months,
+    build_group_daily_mtm_returns,
     calculate_active_vol_sizing_dashboard,
     calculate_benchmark_monthly_returns,
     calculate_concurrent_exposure,
@@ -38,6 +36,7 @@ from ...tools.portfolio_analytics import (
     calculate_rolling_3m_metrics,
     calculate_win_loss_rois,
     extract_roi_series,
+    pivot_raw_price_history,
     resolve_strategy_series,
 )
 from ...tools.trading_calendar import (
@@ -123,6 +122,7 @@ class _StrategyDashboardContext:
     service: TradeViewService
     initial_capital: float
     as_of_date: pd.Timestamp | None = None
+    precomputed_price_pivot: pd.DataFrame | None = None
 
 
 _filter_non_croc_trades = filter_non_croc_trades
@@ -148,10 +148,23 @@ def view_analytics_dashboard() -> str:
         return _render_empty_dashboard(current_month_name)
 
     dataframe = _prepare_closed_trades_dataframe(closed_trades)
+    price_history = _load_mtm_price_history(dataframe, service.market_repository)
+    precomputed_price_pivot = pivot_raw_price_history(price_history)
+
     initial_capital = DEFAULT_INITIAL_CAPITAL
-    summary = _calculate_summary_metrics(dataframe, initial_capital, today)
+    summary = _calculate_summary_metrics(
+        dataframe,
+        initial_capital,
+        today,
+        price_history=price_history,
+        precomputed_price_pivot=precomputed_price_pivot,
+    )
     rolling_3m = calculate_rolling_3m_metrics(
-        dataframe, initial_capital, today, strategy_groups=STRATEGY_GROUPS
+        dataframe,
+        initial_capital,
+        today,
+        strategy_groups=STRATEGY_GROUPS,
+        precomputed_price_pivot=precomputed_price_pivot,
     )
 
     dashboard_context = _StrategyDashboardContext(
@@ -160,10 +173,9 @@ def view_analytics_dashboard() -> str:
         service=service,
         initial_capital=initial_capital,
         as_of_date=today,
+        precomputed_price_pivot=precomputed_price_pivot,
     )
-    strategies_data = _build_strategies_dashboard(
-        dataframe, active_trades, service, initial_capital, as_of_date=today
-    )
+    strategies_data = _build_strategies_dashboard_for_context(dashboard_context)
     strategy_breakdown = _build_strategy_breakdown_for_context(
         strategies_data, dashboard_context
     )
@@ -173,7 +185,10 @@ def view_analytics_dashboard() -> str:
     )
     sizing_reference_capital = _resolve_sizing_reference_capital(service)
     active_vol_sizing = _build_active_vol_sizing_data(
-        dataframe, service.market_repository, sizing_reference_capital
+        dataframe,
+        service.market_repository,
+        sizing_reference_capital,
+        precomputed_price_pivot=precomputed_price_pivot,
     )
     weekly_pnl = _build_weekly_pnl_data(dataframe, today, lookback_months=3)
 
@@ -289,8 +304,11 @@ def _calculate_summary_metrics(
     dataframe: pd.DataFrame,
     initial_capital: float,
     as_of_date: pd.Timestamp | None = None,
+    *,
+    price_history: pd.DataFrame | None = None,
+    precomputed_price_pivot: pd.DataFrame | None = None,
 ) -> dict[str, object]:
-    """Calculates top-level summary metrics scoped to YTD on invested capital."""
+    """Calculates top-level summary metrics scoped to YTD on daily Gross MTM returns."""
     current_date = (
         as_of_date if as_of_date is not None else get_current_us_trading_timestamp()
     )
@@ -319,7 +337,11 @@ def _calculate_summary_metrics(
     )
 
     _, portfolio_row, _ = calculate_monthly_matrix_data(
-        dataframe, current_date.year, STRATEGY_GROUPS, include_models=False
+        dataframe,
+        current_date.year,
+        STRATEGY_GROUPS,
+        include_models=False,
+        price_history=price_history,
     )
     return_ytd_pct = float(portfolio_row.get("gesamt", 0.0))
 
@@ -331,18 +353,36 @@ def _calculate_summary_metrics(
     equity_curve = initial_capital + cumulative_pnl
     max_drawdown = metrics.calculate_max_drawdown(equity_curve, initial_capital)
 
-    roi_series = extract_roi_series(ytd_dataframe)
-    active_months = calculate_active_months(ytd_dataframe)
-    trades_per_year = (
-        (len(roi_series) / active_months) * 12.0 if active_months > 0.0 else 252.0
+    resolved_ytd = resolve_strategy_series(ytd_dataframe["strategy"])
+    active_ytd_groups = {
+        name: filters
+        for name, filters in STRATEGY_GROUPS.items()
+        if resolved_ytd.isin(filters).any()
+    }
+    group_daily = build_group_daily_mtm_returns(
+        dataframe,
+        active_ytd_groups or STRATEGY_GROUPS,
+        price_history=price_history if precomputed_price_pivot is None else None,
+        precomputed_price_pivot=precomputed_price_pivot,
+        include_costs=False,
     )
+    if group_daily.empty:
+        portfolio_ytd_daily = pd.Series(dtype=float)
+    else:
+        in_ytd_dates = group_daily.index[
+            (group_daily.index >= start_of_year) & (group_daily.index <= current_date)
+        ]
+        ytd_calendar = (
+            pd.bdate_range(start_of_year, current_date)
+            .union(in_ytd_dates)
+            .sort_values()
+        )
+        portfolio_ytd_daily = group_daily.reindex(ytd_calendar, fill_value=0.0).mean(
+            axis=1
+        )
 
-    sharpe_ratio = metrics.calculate_sharpe_ratio_from_roi(
-        roi_series, trades_per_year=trades_per_year
-    )
-    sortino_ratio = metrics.calculate_sortino_ratio_from_roi(
-        roi_series, trades_per_year=trades_per_year
-    )
+    sharpe_ratio = metrics.calculate_daily_sharpe_ratio(portfolio_ytd_daily)
+    sortino_ratio = metrics.calculate_daily_sortino_ratio(portfolio_ytd_daily)
     profit_factor = metrics.calculate_profit_factor(pnl_series)
 
     return {
@@ -370,6 +410,16 @@ def _compute_strategy_items(
         if not dataframe.empty and "strategy" in dataframe.columns
         else pd.Series(dtype=object)
     )
+    group_daily_returns = (
+        build_group_daily_mtm_returns(
+            dataframe,
+            strategy_groups,
+            precomputed_price_pivot=context.precomputed_price_pivot,
+            include_costs=False,
+        )
+        if not dataframe.empty
+        else pd.DataFrame()
+    )
 
     for name, filters in strategy_groups.items():
         strategy_dataframe = (
@@ -387,15 +437,29 @@ def _compute_strategy_items(
         if strategy_dataframe.empty and not strategy_active_trades:
             continue
 
-        item = _compute_strategy_item(
+        strategy_daily = (
+            group_daily_returns[name]
+            if not group_daily_returns.empty and name in group_daily_returns.columns
+            else pd.Series(dtype=float)
+        )
+        item = _compute_strategy_item_for_context(
             name,
             strategy_dataframe,
             strategy_active_trades,
-            context.initial_capital,
-            as_of_date=context.as_of_date,
+            context,
+            strategy_daily,
         )
         strategies_data.append(item)
 
+    return strategies_data
+
+
+def _build_strategies_dashboard_for_context(
+    context: _StrategyDashboardContext,
+) -> list[dict[str, object]]:
+    """Builds per-strategy performance metrics sorted by realized PnL."""
+    strategies_data = _compute_strategy_items(context, STRATEGY_GROUPS)
+    strategies_data.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
     return strategies_data
 
 
@@ -415,9 +479,7 @@ def _build_strategies_dashboard(
         initial_capital=initial_capital,
         as_of_date=as_of_date,
     )
-    strategies_data = _compute_strategy_items(context, STRATEGY_GROUPS)
-    strategies_data.sort(key=lambda x: float(str(x.get("pnl", 0.0))), reverse=True)
-    return strategies_data
+    return _build_strategies_dashboard_for_context(context)
 
 
 def _build_strategy_breakdown_for_context(
@@ -455,25 +517,52 @@ def _build_strategy_breakdown(
     return _build_strategy_breakdown_for_context(strategies_data, context)
 
 
+@dataclass(frozen=True)
+class _StrategyItemOptions:
+    """Optional precomputed inputs for _compute_strategy_item."""
+
+    strategy_daily_returns: pd.Series | None = None
+    as_of_date: pd.Timestamp | None = None
+
+
+def _compute_strategy_item_for_context(
+    name: str,
+    strategy_dataframe: pd.DataFrame,
+    strategy_active_trades: Sequence[dict[str, object]],
+    context: _StrategyDashboardContext,
+    strategy_daily_returns: pd.Series,
+) -> dict[str, object]:
+    """Calculates all displayed metrics for a single strategy using precomputed MTM returns."""
+    return _compute_strategy_item(
+        name,
+        strategy_dataframe,
+        strategy_active_trades,
+        context.initial_capital,
+        options=_StrategyItemOptions(
+            strategy_daily_returns=strategy_daily_returns,
+            as_of_date=context.as_of_date,
+        ),
+    )
+
+
 def _compute_strategy_item(
     name: str,
     strategy_dataframe: pd.DataFrame,
     strategy_active_trades: Sequence[dict[str, object]],
     initial_capital: float,
     *,
-    as_of_date: pd.Timestamp | None = None,
+    options: _StrategyItemOptions | None = None,
 ) -> dict[str, object]:
     """Calculates all displayed metrics for a single strategy."""
+    resolved_options = options if options is not None else _StrategyItemOptions()
+    strategy_daily_returns = resolved_options.strategy_daily_returns
+    as_of_date = resolved_options.as_of_date
     open_pnl = sum(
         float(str(trade.get("unrealized_pnl") or 0.0))
         for trade in strategy_active_trades
     )
     roi_series = extract_roi_series(strategy_dataframe)
     average_roi = float(roi_series.mean()) if not roi_series.empty else 0.0
-    active_months = calculate_active_months(strategy_dataframe)
-    trades_per_year = (
-        (len(roi_series) / active_months) * 12.0 if active_months > 0.0 else 0.0
-    )
     max_concurrent, percentile_95, percentile_90 = calculate_concurrent_exposure(
         strategy_dataframe, strategy_active_trades, as_of_date=as_of_date
     )
@@ -488,9 +577,27 @@ def _compute_strategy_item(
         if not strategy_dataframe.empty
         else 0.0
     )
-    sharpe_ratio = metrics.calculate_sharpe_ratio_from_roi(
-        roi_series, trades_per_year=trades_per_year
-    )
+    if strategy_daily_returns is None and not strategy_dataframe.empty:
+        unique_strategies = [
+            str(val) for val in strategy_dataframe["strategy"].dropna().unique()
+        ]
+        daily_frame = build_group_daily_mtm_returns(
+            strategy_dataframe,
+            {name: unique_strategies} if unique_strategies else {name: [name]},
+            include_costs=False,
+        )
+        effective_daily = (
+            daily_frame[name]
+            if not daily_frame.empty and name in daily_frame.columns
+            else pd.Series(dtype=float)
+        )
+    else:
+        effective_daily = (
+            strategy_daily_returns
+            if strategy_daily_returns is not None
+            else pd.Series(dtype=float)
+        )
+    sharpe_ratio = metrics.calculate_daily_sharpe_ratio(effective_daily)
     average_win_roi, average_loss_roi = calculate_win_loss_rois(strategy_dataframe)
 
     pnl = (
@@ -756,6 +863,8 @@ def _build_active_vol_sizing_data(
     dataframe: pd.DataFrame,
     market_repository: MarketRepository,
     initial_capital: float,
+    *,
+    precomputed_price_pivot: pd.DataFrame | None = None,
 ) -> ActiveVolSizingDashboardData:
     """Loads daily market prices for MTM reconstruction and delegates sizing logic."""
     if dataframe.empty or "symbol" not in dataframe.columns:
@@ -763,7 +872,11 @@ def _build_active_vol_sizing_data(
             dataframe, price_history=None, initial_capital=initial_capital
         )
 
-    price_history = _load_mtm_price_history(dataframe, market_repository)
+    price_history = (
+        None
+        if precomputed_price_pivot is not None
+        else _load_mtm_price_history(dataframe, market_repository)
+    )
 
     configured_slot_budgets = {
         strategy_enum: float(settings.app.portfolio.get_budget(strategy_enum.value))
@@ -774,4 +887,5 @@ def _build_active_vol_sizing_data(
         price_history=price_history,
         initial_capital=initial_capital,
         configured_slot_budgets=configured_slot_budgets,
+        precomputed_price_pivot=precomputed_price_pivot,
     )

@@ -6,10 +6,7 @@ import pandas as pd
 
 from .. import metrics
 from ..trading_calendar import get_current_us_trading_timestamp
-from .active_vol_sizing import (
-    calculate_active_vol_group_allocations,
-    pivot_raw_price_history,
-)
+from .active_vol_sizing import calculate_active_vol_group_allocations
 from .allocations import (
     calculate_evm_allocations,
     calculate_mean_variance_allocations,
@@ -21,10 +18,13 @@ from .models import (
     MonthlyTrendData,
     PortfolioModelMatrixRow,
     StrategyGroups,
-    calculate_active_months,
-    calculate_unweighted_monthly_pct,
     extract_roi_series,
     resolve_strategy_series,
+)
+from .mtm_returns import (
+    build_group_daily_mtm_returns,
+    compound_daily_returns_pct,
+    pivot_raw_price_history,
 )
 
 
@@ -87,8 +87,23 @@ def calculate_monthly_matrix_data(
         year_df, resolved_strategies, strategy_groups
     )
 
+    precomputed_pivot = (
+        pivot_raw_price_history(price_history) if price_history is not None else None
+    )
+    group_daily_returns = build_group_daily_mtm_returns(
+        dataframe,
+        effective_groups,
+        precomputed_price_pivot=precomputed_pivot,
+        include_costs=False,
+    )
+    year_daily_returns = (
+        group_daily_returns[group_daily_returns.index.year == selected_year]
+        if not group_daily_returns.empty
+        else pd.DataFrame(columns=list(effective_groups.keys()))
+    )
+
     matrix_rows, raw_strategy_months = _build_strategy_matrix_rows(
-        year_df, resolved_strategies, effective_groups
+        year_daily_returns, effective_groups
     )
     portfolio_row, raw_portfolio_months = _build_portfolio_matrix_row(
         raw_strategy_months
@@ -96,9 +111,6 @@ def calculate_monthly_matrix_data(
     if not include_models:
         return matrix_rows, portfolio_row, []
 
-    precomputed_pivot = (
-        pivot_raw_price_history(price_history) if price_history is not None else None
-    )
     models_context = _MonthlyModelsContext(
         dataframe=dataframe,
         selected_year=selected_year,
@@ -112,27 +124,26 @@ def calculate_monthly_matrix_data(
 
 
 def _build_strategy_matrix_rows(
-    year_df: pd.DataFrame,
-    resolved_strategies: pd.Series,
+    year_daily_returns: pd.DataFrame,
     strategy_groups: StrategyGroups,
 ) -> tuple[list[MonthlyMatrixRow], dict[str, list[float]]]:
-    """Builds monthly matrix rows and unrounded monthly series for individual strategies."""
+    """Builds monthly matrix rows and unrounded slot-normalized MTM monthly series."""
     matrix_rows: list[MonthlyMatrixRow] = []
     raw_strategy_months: dict[str, list[float]] = {}
-    for name, filters in strategy_groups.items():
-        strat_df = (
-            year_df[resolved_strategies.isin(filters)].copy()
-            if not year_df.empty
-            else pd.DataFrame()
+    for name in strategy_groups:
+        strategy_series = (
+            year_daily_returns[name]
+            if not year_daily_returns.empty and name in year_daily_returns.columns
+            else pd.Series(dtype=float)
         )
         raw_monthly_pcts: list[float] = []
         for month in range(1, 13):
-            month_df = (
-                strat_df[strat_df["exit_date_dt"].dt.month == month]
-                if not strat_df.empty
-                else pd.DataFrame()
+            month_series = (
+                strategy_series[strategy_series.index.month == month]
+                if not strategy_series.empty
+                else pd.Series(dtype=float)
             )
-            raw_monthly_pcts.append(calculate_unweighted_monthly_pct(month_df))
+            raw_monthly_pcts.append(compound_daily_returns_pct(month_series))
 
         raw_strategy_months[name] = raw_monthly_pcts
         gesamt_pct = _compound_monthly_pcts(raw_monthly_pcts)
@@ -550,62 +561,53 @@ def calculate_monthly_drawdown_max_intramonth(
     }
 
 
-def _calculate_rolling_compounded_return(
+def _build_window_portfolio_daily_returns(
+    dataframe: pd.DataFrame,
     period_dataframe: pd.DataFrame,
-    current_date: pd.Timestamp,
+    window: tuple[pd.Timestamp, pd.Timestamp],
+    *,
     strategy_groups: StrategyGroups | None = None,
-) -> float:
-    """Calculates compounded return over 3 rolling 1-month buckets inside period_dataframe."""
-    if period_dataframe.empty or "exit_date_dt" not in period_dataframe.columns:
-        return 0.0
+    precomputed_price_pivot: pd.DataFrame | None = None,
+) -> pd.Series:
+    """Builds equal-weighted daily Gross MTM portfolio returns over [start_date, current_date]."""
+    start_date, current_date = window
+    if period_dataframe.empty:
+        return pd.Series(dtype=float)
 
-    effective_groups: StrategyGroups | None = None
     if strategy_groups and "strategy" in period_dataframe.columns:
         resolved_period = resolve_strategy_series(period_dataframe["strategy"])
         effective_groups = _filter_active_strategy_groups(
             period_dataframe, resolved_period, strategy_groups
         )
+    elif "strategy" in period_dataframe.columns:
+        unique_strategies = [
+            str(val) for val in period_dataframe["strategy"].dropna().unique()
+        ]
+        effective_groups = (
+            {name: [name] for name in unique_strategies}
+            if unique_strategies
+            else {"Portfolio": ["__portfolio__"]}
+        )
+    else:
+        effective_groups = {"Portfolio": ["__portfolio__"]}
 
-    boundaries = [
-        (current_date - pd.DateOffset(months=offset)).normalize()
-        for offset in (3, 2, 1, 0)
+    group_daily = build_group_daily_mtm_returns(
+        dataframe,
+        effective_groups,
+        precomputed_price_pivot=precomputed_price_pivot,
+        include_costs=False,
+    )
+    if group_daily.empty:
+        return pd.Series(dtype=float)
+
+    in_window_dates = group_daily.index[
+        (group_daily.index >= start_date) & (group_daily.index <= current_date)
     ]
-    last_bucket_index = len(boundaries) - 2
-    monthly_pcts: list[float] = []
-    for bucket_index in range(len(boundaries) - 1):
-        bucket_start = boundaries[bucket_index]
-        bucket_end = boundaries[bucket_index + 1]
-        if bucket_index < last_bucket_index:
-            bucket_mask = (period_dataframe["exit_date_dt"] >= bucket_start) & (
-                period_dataframe["exit_date_dt"] < bucket_end
-            )
-        else:
-            bucket_mask = (period_dataframe["exit_date_dt"] >= bucket_start) & (
-                period_dataframe["exit_date_dt"] <= current_date
-            )
-
-        bucket_dataframe = period_dataframe[bucket_mask]
-        if bucket_dataframe.empty:
-            monthly_pcts.append(0.0)
-            continue
-
-        if effective_groups and "strategy" in bucket_dataframe.columns:
-            resolved_bucket = resolve_strategy_series(bucket_dataframe["strategy"])
-            strategy_pcts = [
-                calculate_unweighted_monthly_pct(
-                    bucket_dataframe[resolved_bucket.isin(filters)]
-                )
-                for filters in effective_groups.values()
-            ]
-            bucket_pct = (
-                sum(strategy_pcts) / len(strategy_pcts) if strategy_pcts else 0.0
-            )
-        else:
-            bucket_pct = calculate_unweighted_monthly_pct(bucket_dataframe)
-
-        monthly_pcts.append(bucket_pct)
-
-    return round(_compound_monthly_pcts(monthly_pcts), 2)
+    window_calendar = (
+        pd.bdate_range(start_date, current_date).union(in_window_dates).sort_values()
+    )
+    window_daily = group_daily.reindex(window_calendar, fill_value=0.0)
+    return window_daily.mean(axis=1)
 
 
 def calculate_rolling_3m_metrics(
@@ -613,6 +615,8 @@ def calculate_rolling_3m_metrics(
     initial_capital: float = 100_000.0,
     as_of_date: pd.Timestamp | None = None,
     strategy_groups: StrategyGroups | None = None,
+    *,
+    precomputed_price_pivot: pd.DataFrame | None = None,
 ) -> dict[str, object]:
     """Calculates summary performance KPIs for the rolling 3-month period."""
     del initial_capital
@@ -651,24 +655,20 @@ def calculate_rolling_3m_metrics(
 
     pnl_series = pd.to_numeric(period_df["realized_pnl"], errors="coerce").fillna(0.0)
     net_pnl = float(pnl_series.sum())
-    return_pct = _calculate_rolling_compounded_return(
-        period_df, current_date, strategy_groups
+    portfolio_daily = _build_window_portfolio_daily_returns(
+        dataframe,
+        period_df,
+        (start_date, current_date),
+        strategy_groups=strategy_groups,
+        precomputed_price_pivot=precomputed_price_pivot,
     )
+    return_pct = round(compound_daily_returns_pct(portfolio_daily), 2)
 
     roi_series = extract_roi_series(period_df)
     avg_roi = float(roi_series.mean() * 100.0) if not roi_series.empty else 0.0
 
-    active_months = calculate_active_months(period_df)
-    trades_per_year = (
-        (len(roi_series) / active_months) * 12.0 if active_months > 0.0 else 252.0
-    )
-
-    sharpe_ratio = metrics.calculate_sharpe_ratio_from_roi(
-        roi_series, trades_per_year=trades_per_year
-    )
-    sortino_ratio = metrics.calculate_sortino_ratio_from_roi(
-        roi_series, trades_per_year=trades_per_year
-    )
+    sharpe_ratio = metrics.calculate_daily_sharpe_ratio(portfolio_daily)
+    sortino_ratio = metrics.calculate_daily_sortino_ratio(portfolio_daily)
     profit_factor = metrics.calculate_profit_factor(pnl_series)
 
     win_count = int((pnl_series > 0.0).sum())

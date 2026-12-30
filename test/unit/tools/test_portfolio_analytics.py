@@ -525,8 +525,8 @@ def test_monthly_matrix_excludes_empty_strategies_and_zero_trade_risk_parity() -
     )
 
     assert [row["name"] for row in matrix_rows] == ["Dip Buyer", "Turnover"]
-    # Month 1: Dip Buyer +10.0%, Turnover +6.0% -> Portfolio average = +8.0% (not diluted by Anchor RUI)
-    assert portfolio_row["months"][0] == pytest.approx(8.0)
+    # Month 1 (slot-normalized): Dip Buyer +10%/8 = +1.25%, Turnover 0.5 +6%/5 = +1.20% -> Portfolio = +1.225% -> +1.2%
+    assert portfolio_row["months"][0] == pytest.approx(1.2)
 
     rp_weights = calculate_mean_variance_allocations(
         trade_df, groups, model_type="risk_parity"
@@ -558,10 +558,10 @@ def test_benchmark_monthly_returns_close_to_close_preserves_overnight_gaps() -> 
 
 def test_monthly_matrix_compounds_unrounded_monthly_returns() -> None:
     """Verifies gesamt compounds unrounded monthly returns without 0.1% rounding drift."""
-    # Each of 10 months has +0.04% (rounds to 0.0% for display, but unrounded compounds to +0.4%)
+    # Each of 10 months on 1-slot TGIM has +0.04% (rounds to 0.0% for display, compounds to +0.4%)
     rows = [
         {
-            "strategy": "dip_buyer",
+            "strategy": "tgim",
             "entry_date": f"2026-{month:02d}-05",
             "exit_date": f"2026-{month:02d}-10",
             "exit_date_dt": pd.Timestamp(f"2026-{month:02d}-10"),
@@ -572,7 +572,7 @@ def test_monthly_matrix_compounds_unrounded_monthly_returns() -> None:
         for month in range(1, 11)
     ]
     trade_df = pd.DataFrame(rows)
-    groups = {"Dip Buyer": ["dip_buyer"]}
+    groups = {"TGIM": ["tgim"]}
 
     matrix_rows, _portfolio_row, _model_rows = calculate_monthly_matrix_data(
         trade_df, selected_year=2026, strategy_groups=groups
@@ -714,11 +714,12 @@ def test_monthly_matrix_january_uses_prior_year_walk_forward_weights() -> None:
     )
     models_by_key = {row["key"]: row for row in model_rows}
 
-    # Equal Weight: (10.0 + (-2.0)) / 2 = +4.0%
-    assert models_by_key["standard"]["months"][0] == pytest.approx(4.0)
-    # EV/M assigns 100% weight to Dip Buyer (positive EV in 2026) -> +10.0%
-    assert models_by_key["evm"]["months"][0] == pytest.approx(10.0)
-    assert models_by_key["evm"]["gesamt"] == pytest.approx(10.0)
+    # Slot-normalized Jan 2027: Dip Buyer +10%/8 = +1.25%, Turnover 0.5 -2%/5 = -0.40%
+    # Equal Weight: (1.25 - 0.40) / 2 = +0.425% -> +0.4%
+    assert models_by_key["standard"]["months"][0] == pytest.approx(0.4)
+    # EV/M assigns 100% weight to Dip Buyer (positive EV in 2026) -> +1.25% -> +1.2%
+    assert models_by_key["evm"]["months"][0] == pytest.approx(1.2)
+    assert models_by_key["evm"]["gesamt"] == pytest.approx(1.2)
     # Max-Sharpe favors positive-mean Dip Buyer over negative-mean Turnover
     assert (
         models_by_key["max_sharpe"]["months"][0]
@@ -799,8 +800,8 @@ def test_monthly_matrix_january_includes_year_end_intraday_timestamp_and_blocks_
     baseline_by_key = {row["key"]: row for row in baseline_models}
     perturbed_by_key = {row["key"]: row for row in perturbed_models}
 
-    # Dec 31 16:00 trade must be included -> EV/M gives 100% to Dip Buyer (+10.0%)
-    assert baseline_by_key["evm"]["months"][0] == pytest.approx(10.0)
+    # Dec 31 16:00 trade must be included -> EV/M gives 100% to Dip Buyer (+10%/8 = +1.25% -> +1.2%)
+    assert baseline_by_key["evm"]["months"][0] == pytest.approx(1.2)
     # Future Feb 2027 outlier must not alter any model's January 2027 return
     for key in (
         "standard",
@@ -851,10 +852,11 @@ def test_monthly_matrix_january_falls_back_to_equal_weight_without_prior_history
     )
     models_by_key = {row["key"]: row for row in model_rows}
 
-    assert models_by_key["standard"]["months"][0] == pytest.approx(4.0)
+    # Slot-normalized: Dip Buyer +1.25%, Turnover 0.5 -0.40% -> Equal Weight = +0.425% -> +0.4%, 2.0x = +0.85% -> +0.8%
+    assert models_by_key["standard"]["months"][0] == pytest.approx(0.4)
     for key in ("evm", "max_sharpe", "risk_parity", "active_vol_10"):
-        assert models_by_key[key]["months"][0] == pytest.approx(4.0)
-    assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(8.0)
+        assert models_by_key[key]["months"][0] == pytest.approx(0.4)
+    assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(0.8)
 
 
 def test_monthly_matrix_january_unseen_strategy_gets_zero_weight_without_lookahead() -> (
@@ -914,10 +916,12 @@ def test_monthly_matrix_january_unseen_strategy_gets_zero_weight_without_lookahe
     )
     models_by_key = {row["key"]: row for row in model_rows}
 
-    assert models_by_key["standard"]["months"][0] == pytest.approx(2.0)
+    # Slot-normalized Jan 2027: Dip Buyer +10%/8 = +1.25%, Anchor RUI -6%/15 = -0.40%
+    # Equal Weight: (1.25 - 0.40) / 2 = +0.425% -> +0.4%
+    assert models_by_key["standard"]["months"][0] == pytest.approx(0.4)
     for key in ("evm", "max_sharpe", "risk_parity", "active_vol_10"):
-        assert models_by_key[key]["months"][0] == pytest.approx(10.0)
-    assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(20.0)
+        assert models_by_key[key]["months"][0] == pytest.approx(1.2)
+    assert models_by_key["active_vol_20"]["months"][0] == pytest.approx(2.5)
 
 
 def test_rolling_3m_return_matches_window_and_excludes_inactive_prior_year_strategies() -> (
@@ -955,8 +959,8 @@ def test_rolling_3m_return_matches_window_and_excludes_inactive_prior_year_strat
     )
     assert res["trades_count"] == 1
     assert res["net_pnl"] == pytest.approx(1000.0)
-    # Full +10.0% without 50% dilution by inactive 2025 Turnover strategy
-    assert res["return_pct"] == pytest.approx(10.0)
+    # Full slot-normalized Dip Buyer return (+10%/8 = +1.25%) without 50% dilution by inactive 2025 Turnover
+    assert res["return_pct"] == pytest.approx(1.25)
 
 
 def test_concurrent_exposure_counts_same_day_roundtrips_and_extends_active_to_as_of_date() -> (
@@ -1006,7 +1010,7 @@ def test_monthly_matrix_active_vol_20_floors_at_minus_100_and_supports_price_his
     trades_df = pd.DataFrame(
         [
             {
-                "strategy": "dip_buyer",
+                "strategy": "tgim",  # 1 slot -> -60% -> 2.0x = -120% floored at -100%
                 "symbol": "AAPL",
                 "entry_date": "2026-01-05",
                 "exit_date": "2026-01-10",
@@ -1026,7 +1030,7 @@ def test_monthly_matrix_active_vol_20_floors_at_minus_100_and_supports_price_his
     _, _, model_rows = calculate_monthly_matrix_data(
         trades_df,
         selected_year=2026,
-        strategy_groups={"Dip Buyer": ["dip_buyer"]},
+        strategy_groups={"TGIM": ["tgim"]},
         price_history=price_history,
     )
     av_20 = next(row for row in model_rows if row["key"] == "active_vol_20")
