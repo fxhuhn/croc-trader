@@ -435,13 +435,10 @@ def test_entry_not_allowed_on_setup_day(
     candle = create_candle(setup_date, 980.0)  # Price hit on Friday
 
     # Act
-    result = manager_strategy.check_entry(
-        trade, candle, pd.DataFrame([candle]), mock_trade_repository
-    )
+    result = manager_strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
     # Assert
     assert result is None
-    mock_trade_repository.update_trade.assert_not_called()
 
 
 def test_entry_on_monday_fill_at_limit(
@@ -465,16 +462,12 @@ def test_entry_on_monday_fill_at_limit(
     )
 
     # Act
-    result = manager_strategy.check_entry(
-        trade, candle, pd.DataFrame([candle]), mock_trade_repository
-    )
+    result = manager_strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
     # Assert
     assert result is not None
-    assert "FILLED" in result
-    mock_trade_repository.update_trade.assert_called_once()
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["entry_price"] == 990.0
+    assert "FILLED" in result.message
+    assert result.updates["entry_price"] == 990.0
 
 
 def test_entry_gap_down_fill_at_open(
@@ -496,15 +489,12 @@ def test_entry_gap_down_fill_at_open(
     candle = create_candle(monday_date, 990.0, open_price=980.0, high=995.0, low=975.0)
 
     # Act
-    result = manager_strategy.check_entry(
-        trade, candle, pd.DataFrame([candle]), mock_trade_repository
-    )
+    result = manager_strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
     # Assert
     assert result is not None
-    assert "FILLED" in result
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["entry_price"] == 980.0
+    assert "FILLED" in result.message
+    assert result.updates["entry_price"] == 980.0
 
 
 def test_entry_invalidated_if_no_fill_on_day_one(
@@ -528,16 +518,12 @@ def test_entry_invalidated_if_no_fill_on_day_one(
     )
 
     # Act
-    result = manager_strategy.check_entry(
-        trade, candle, pd.DataFrame([candle]), mock_trade_repository
-    )
+    result = manager_strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
     # Assert
     assert result is not None
-    assert "REJECTED" in result or "INVALIDATED" in result
-    mock_trade_repository.update_trade.assert_called_once()
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["status"] == TradeStatus.INVALIDATED
+    assert "REJECTED" in result.message or "INVALIDATED" in result.message
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 # --- TRADE MANAGER EXIT TESTS ---
@@ -563,14 +549,13 @@ def test_exit_on_friday_time_stop(
     history = pd.DataFrame([candle])
 
     # Act
-    result = manager_strategy.manage_active_trade(trade, history, mock_trade_repository)
+    result = manager_strategy.manage_active_trade(trade, history)
 
     # Assert
     assert result is not None
-    assert "TIME_STOP" in result
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["exit_reason"] == ExitReason.TIME_STOP
-    assert call_args[1]["exit_price"] == 1005.0
+    assert "TIME_STOP" in result.message
+    assert result.updates["exit_reason"] == ExitReason.TIME_STOP
+    assert result.updates["exit_price"] == 1005.0
 
 
 def test_exit_on_thursday_if_friday_holiday(
@@ -599,13 +584,12 @@ def test_exit_on_thursday_if_friday_holiday(
     history = pd.DataFrame([candle])
 
     # Act
-    result = manager_strategy.manage_active_trade(trade, history, mock_trade_repository)
+    result = manager_strategy.manage_active_trade(trade, history)
 
     # Assert
     assert result is not None
-    assert "TIME_STOP" in result
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["exit_reason"] == ExitReason.TIME_STOP
+    assert "TIME_STOP" in result.message
+    assert result.updates["exit_reason"] == ExitReason.TIME_STOP
 
 
 def test_target_hit_only_allowed_from_day_plus_one(
@@ -628,11 +612,10 @@ def test_target_hit_only_allowed_from_day_plus_one(
     history = pd.DataFrame([candle])
 
     # Act
-    result = manager_strategy.manage_active_trade(trade, history, mock_trade_repository)
+    result = manager_strategy.manage_active_trade(trade, history)
 
     # Assert
     assert result is None
-    mock_trade_repository.update_trade.assert_not_called()
 
 
 def test_target_hit_on_day_plus_one_success(
@@ -656,13 +639,12 @@ def test_target_hit_on_day_plus_one_success(
     history = pd.DataFrame([candle])
 
     # Act
-    result = manager_strategy.manage_active_trade(trade, history, mock_trade_repository)
+    result = manager_strategy.manage_active_trade(trade, history)
 
     # Assert
     assert result is not None
-    assert "TARGET_HIT" in result
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["exit_price"] == 1020.0
+    assert "TARGET_HIT" in result.message
+    assert result.updates["exit_price"] == 1020.0
 
 
 def test_regression_feb_2026_entry_exit(
@@ -715,12 +697,10 @@ def test_regression_feb_2026_entry_exit(
     with patch.object(
         manager_strategy, "_get_trading_days_post_signal", return_value=1
     ):
-        result_entry = manager_strategy.check_entry(
-            trade, candle_mon, history_mon, mock_trade_repository
-        )
+        result_entry = manager_strategy.check_entry(trade, candle_mon, history_mon)
 
     assert result_entry is not None
-    assert "FILLED" in result_entry
+    assert "FILLED" in result_entry.message
 
     # 3. Simulate Entry Update in Trade Repo
     trade["status"] = TradeStatus.ACTIVE
@@ -734,9 +714,7 @@ def test_regression_feb_2026_entry_exit(
     candle_tue = create_candle("2026-02-10", 100.0, high=100.5)
     history_tue = pd.DataFrame([candle_fri, candle_mon, candle_tue])
 
-    result_manage_tue = manager_strategy.manage_active_trade(
-        trade, history_tue, mock_trade_repository
-    )
+    result_manage_tue = manager_strategy.manage_active_trade(trade, history_tue)
     assert result_manage_tue is None  # No exit
 
     # 5. Wednesday Feb 11: Manage Active (Target Hit)
@@ -744,18 +722,13 @@ def test_regression_feb_2026_entry_exit(
     candle_wed = create_candle("2026-02-11", 101.5, high=102.0)
     history_wed = pd.DataFrame([candle_fri, candle_mon, candle_tue, candle_wed])
 
-    result_manage_wed = manager_strategy.manage_active_trade(
-        trade, history_wed, mock_trade_repository
-    )
+    result_manage_wed = manager_strategy.manage_active_trade(trade, history_wed)
 
     assert result_manage_wed is not None
-    assert "TARGET_HIT" in result_manage_wed
+    assert "TARGET_HIT" in result_manage_wed.message
 
     # Verify Exit Price logic (max of Open/Target)
-    # If Open was 100.0, Target 100.98. Exit at Target.
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    # The last call should be the exit
-    assert call_args[1]["exit_reason"] == ExitReason.TARGET_HIT
+    assert result_manage_wed.updates["exit_reason"] == ExitReason.TARGET_HIT
 
 
 def test_monday_holiday_check_but_no_kill(
@@ -787,13 +760,10 @@ def test_monday_holiday_check_but_no_kill(
     with patch.object(
         manager_strategy, "_get_trading_days_post_signal", return_value=1
     ):
-        result = manager_strategy.check_entry(
-            trade, candle, history, mock_trade_repository
-        )
+        result = manager_strategy.check_entry(trade, candle, history)
 
     # Assert
     assert result is None  # Still CREATED, no rejection
-    mock_trade_repository.update_trade.assert_not_called()
 
 
 def test_tuesday_fill_after_monday_holiday(
@@ -834,18 +804,13 @@ def test_tuesday_fill_after_monday_holiday(
     with patch.object(
         manager_strategy, "_get_trading_days_post_signal", return_value=2
     ):
-        result = manager_strategy.check_entry(
-            trade, candle_tue, history, mock_trade_repository
-        )
+        result = manager_strategy.check_entry(trade, candle_tue, history)
 
     # Assert
     assert result is not None
-    assert "FILLED" in result
-
-    # Verify reason in Repository call
-    call_args = mock_trade_repository.update_trade.call_args
-    assert "Tuesday-after-Holiday" in call_args[1]["reason"]
-    assert call_args[0][1]["entry_price"] == 990.0
+    assert "FILLED" in result.message
+    assert "Tuesday-after-Holiday" in result.reason
+    assert result.updates["entry_price"] == 990.0
 
 
 def test_tuesday_gap_down_after_monday_holiday(
@@ -886,18 +851,13 @@ def test_tuesday_gap_down_after_monday_holiday(
     with patch.object(
         manager_strategy, "_get_trading_days_post_signal", return_value=2
     ):
-        result = manager_strategy.check_entry(
-            trade, candle_tue, history, mock_trade_repository
-        )
+        result = manager_strategy.check_entry(trade, candle_tue, history)
 
     # Assert
     assert result is not None
-    assert "FILLED" in result
-
-    # Verify reason in Repository call
-    call_args = mock_trade_repository.update_trade.call_args
-    assert "Gap Down" in call_args[1]["reason"]
-    assert call_args[0][1]["entry_price"] == 980.0
+    assert "FILLED" in result.message
+    assert "Gap Down" in result.reason
+    assert result.updates["entry_price"] == 980.0
 
 
 def test_monday_no_fill_no_holiday_invalidation(
@@ -926,18 +886,12 @@ def test_monday_no_fill_no_holiday_invalidation(
     with patch.object(
         manager_strategy, "_get_trading_days_post_signal", return_value=1
     ):
-        result = manager_strategy.check_entry(
-            trade, candle, history, mock_trade_repository
-        )
+        result = manager_strategy.check_entry(trade, candle, history)
 
     # Assert
-    # Assert
     assert result is not None
-    assert (
-        "REJECTED" in result or "INVALIDATED" in result
-    )  # Base Strategy might return REJECTED
-    call_args = mock_trade_repository.update_trade.call_args[0]
-    assert call_args[1]["status"] == TradeStatus.INVALIDATED
+    assert "REJECTED" in result.message or "INVALIDATED" in result.message
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 def test_two_percent_calculate_target_price_zero(
@@ -994,9 +948,7 @@ def test_two_percent_check_entry_missing_signal_date_or_stale(
     trade_no_signal = {"symbol": "AAPL", "entry_price": 100.0, "signal_context": "{}"}
     candle = create_candle("2026-02-09", 100.0)
     assert (
-        manager_strategy.check_entry(
-            trade_no_signal, candle, pd.DataFrame([candle]), mock_trade_repository
-        )
+        manager_strategy.check_entry(trade_no_signal, candle, pd.DataFrame([candle]))
         is None
     )
 
@@ -1010,10 +962,10 @@ def test_two_percent_check_entry_missing_signal_date_or_stale(
         manager_strategy, "_get_trading_days_post_signal", return_value=3
     ):
         result = manager_strategy.check_entry(
-            trade_stale, candle, pd.DataFrame([candle]), mock_trade_repository
+            trade_stale, candle, pd.DataFrame([candle])
         )
         assert result is not None
-        assert "REJECTED" in result or "INVALIDATED" in result
+        assert "REJECTED" in result.message or "INVALIDATED" in result.message
 
 
 def test_two_percent_process_day_two_entry_no_fill(

@@ -1,6 +1,7 @@
 """Unit tests for MCP portfolio inspection tools."""
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -26,7 +27,7 @@ def mock_app(tmp_path: Path) -> Flask:
     trading_db = str(tmp_path / "trading.db")
 
     # Initialize test schema in signals.db
-    with sqlite3.connect(signals_db) as conn:
+    with closing(sqlite3.connect(signals_db)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE trades (
@@ -81,11 +82,11 @@ def mock_app(tmp_path: Path) -> Flask:
         )
 
     # Initialize stocks.db and trading.db dummy tables
-    with sqlite3.connect(stocks_db) as conn:
+    with closing(sqlite3.connect(stocks_db)) as conn, conn:
         conn.execute(
             "CREATE TABLE market_prices (symbol TEXT, date TEXT, open REAL, high REAL, low REAL, close REAL, volume INTEGER, provider TEXT, timeframe TEXT, updated_at TIMESTAMP, PRIMARY KEY (symbol, date, timeframe, provider))"
         )
-    with sqlite3.connect(trading_db) as conn:
+    with closing(sqlite3.connect(trading_db)) as conn, conn:
         conn.execute(
             "CREATE TABLE orders (order_id INTEGER PRIMARY KEY, trade_group_id TEXT, account_id TEXT, symbol TEXT, action TEXT, quantity REAL, order_type TEXT, target_price REAL, strategy_name TEXT, status TEXT)"
         )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from app.services.trade_manager.reality_check_core.matching import (
 
 def _create_trading_db(db_path: Path) -> None:
     """Creates a minimal trading.db schema for BrokerRepository Short tests."""
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection, connection:
         connection.executescript(
             """
             CREATE TABLE orders (

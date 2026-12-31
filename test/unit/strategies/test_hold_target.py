@@ -41,14 +41,11 @@ def test_check_entry_breakout_fill(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        assert "BREAKOUT" in result or "FILLED" in result
-        mock_trade_repo.update_trade.assert_called_once()
-        assert mock_trade_repo.update_trade.call_args[0][1]["entry_price"] == 150.0
+        assert "BREAKOUT" in result.message or "FILLED" in result.message
+        assert result.updates["entry_price"] == 150.0
 
 
 def test_check_entry_day_one_turnaround(strategy, mock_trade_repo):
@@ -72,11 +69,9 @@ def test_check_entry_day_one_turnaround(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
         assert result is not None
-        assert mock_trade_repo.update_trade.call_args[0][1]["entry_price"] == 150.0
+        assert result.updates["entry_price"] == 150.0
 
 
 def test_check_entry_expiration(strategy, mock_trade_repo):
@@ -92,21 +87,12 @@ def test_check_entry_expiration(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=6):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        assert "EXPIRED" in result
-        mock_trade_repo.update_trade.assert_called_once()
-        assert (
-            mock_trade_repo.update_trade.call_args[0][1]["status"]
-            == TradeStatus.INVALIDATED
-        )
-        assert (
-            mock_trade_repo.update_trade.call_args[0][1]["exit_reason"]
-            == ExitReason.INVALIDATED
-        )
+        assert "EXPIRED" in result.message
+        assert result.updates["status"] == TradeStatus.INVALIDATED
+        assert result.updates["exit_reason"] == ExitReason.INVALIDATED
 
 
 def test_manage_active_stop_loss_hit(strategy, mock_trade_repo):
@@ -130,13 +116,11 @@ def test_manage_active_stop_loss_hit(strategy, mock_trade_repo):
         name=pd.Timestamp("2026-02-19"),
     )
 
-    result = strategy.manage_active_trade(
-        trade, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.manage_active_trade(trade, pd.DataFrame([candle]))
 
     assert result is not None
-    assert "STOP_LOSS" in result
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 140.0
+    assert "STOP_LOSS" in result.message
+    assert result.updates["exit_price"] == 140.0
 
 
 def test_manage_active_target_hit(strategy, mock_trade_repo):
@@ -160,13 +144,11 @@ def test_manage_active_target_hit(strategy, mock_trade_repo):
         name=pd.Timestamp("2026-02-20"),
     )
 
-    result = strategy.manage_active_trade(
-        trade, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.manage_active_trade(trade, pd.DataFrame([candle]))
 
     assert result is not None
-    assert "TARGET_HIT" in result
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 130.0
+    assert "TARGET_HIT" in result.message
+    assert result.updates["exit_price"] == 130.0
 
 
 def test_generate_orders(strategy, mock_trade_repo):
@@ -178,7 +160,7 @@ def test_generate_orders(strategy, mock_trade_repo):
         "current_size": 10,
     }
 
-    orders = strategy.generate_orders(trade, pd.DataFrame(), 2000.0, mock_trade_repo)
+    orders = strategy.generate_orders(trade, pd.DataFrame(), 2000.0)
 
     assert orders is not None
     assert orders.entry.type == "STP"
@@ -207,12 +189,9 @@ def test_hold_target_no_breakeven(strategy, mock_trade_repo):
         name=pd.Timestamp("2026-02-20"),
     )
 
-    result = strategy.manage_active_trade(
-        trade, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.manage_active_trade(trade, pd.DataFrame([candle]))
 
     assert result is None  # Should return None, no breakeven trigger
-    mock_trade_repo.update_trade.assert_not_called()
 
 
 def test_hold_target_check_entry_zero_price_or_early_date(
@@ -223,9 +202,7 @@ def test_hold_target_check_entry_zero_price_or_early_date(
         {"date": pd.Timestamp("2026-02-18"), "open": 100.0, "high": 105.0, "low": 95.0}
     )
     assert (
-        strategy.check_entry(
-            {"entry_price": 0.0}, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        strategy.check_entry({"entry_price": 0.0}, candle, pd.DataFrame([candle]))
         is None
     )
 
@@ -233,12 +210,7 @@ def test_hold_target_check_entry_zero_price_or_early_date(
         "entry_price": 100.0,
         "signal_context": '{"date": "2026-02-18"}',
     }
-    assert (
-        strategy.check_entry(
-            trade_early, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
-        is None
-    )
+    assert strategy.check_entry(trade_early, candle, pd.DataFrame([candle])) is None
 
 
 def test_hold_target_day_one_turnaround(strategy, mock_trade_repo) -> None:
@@ -255,11 +227,9 @@ def test_hold_target_day_one_turnaround(strategy, mock_trade_repo) -> None:
         {"date": pd.Timestamp("2026-02-18"), "open": 102.0, "high": 105.0, "low": 85.0},
         name=pd.Timestamp("2026-02-18"),
     )
-    result = strategy.check_entry(
-        trade, candle, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
     assert result is not None
-    assert "STOPPED" in result
+    assert "STOPPED" in result.message
 
 
 def test_hold_target_manage_active_gap_down_stop_and_gap_up_target(
@@ -284,10 +254,9 @@ def test_hold_target_manage_active_gap_down_stop_and_gap_up_target(
         },
         name=pd.Timestamp("2026-02-19"),
     )
-    strategy.manage_active_trade(
-        trade_stop, pd.DataFrame([gap_down_candle]), mock_trade_repo
-    )
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 130.0
+    res_stop = strategy.manage_active_trade(trade_stop, pd.DataFrame([gap_down_candle]))
+    assert res_stop is not None
+    assert res_stop.updates["exit_price"] == 130.0
 
     # Gap up target
     trade_target = {
@@ -307,10 +276,11 @@ def test_hold_target_manage_active_gap_down_stop_and_gap_up_target(
         },
         name=pd.Timestamp("2026-02-20"),
     )
-    strategy.manage_active_trade(
-        trade_target, pd.DataFrame([gap_up_candle]), mock_trade_repo
+    res_target = strategy.manage_active_trade(
+        trade_target, pd.DataFrame([gap_up_candle])
     )
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 135.0
+    assert res_target is not None
+    assert res_target.updates["exit_price"] == 135.0
 
 
 def test_generate_orders_with_target(strategy, mock_trade_repo) -> None:

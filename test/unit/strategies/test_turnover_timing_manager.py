@@ -38,15 +38,11 @@ def test_check_entry_limit_hit_and_green_count(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        assert "FILLED" in result
-        mock_trade_repo.update_trade.assert_called_once()
-        payload = mock_trade_repo.update_trade.call_args[0][1]
-        assert json.loads(payload["signal_context"])["green_candle_count"] == 1
+        assert "FILLED" in result.message
+        assert json.loads(result.updates["signal_context"])["green_candle_count"] == 1
 
 
 def test_check_entry_limit_hit_inherits_setup_green_state(strategy, mock_trade_repo):
@@ -70,15 +66,11 @@ def test_check_entry_limit_hit_inherits_setup_green_state(strategy, mock_trade_r
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        assert "FILLED" in result
-        mock_trade_repo.update_trade.assert_called_once()
-        payload = mock_trade_repo.update_trade.call_args[0][1]
-        assert json.loads(payload["signal_context"])["green_candle_count"] == 2
+        assert "FILLED" in result.message
+        assert json.loads(result.updates["signal_context"])["green_candle_count"] == 2
 
 
 def test_check_entry_expired(strategy, mock_trade_repo):
@@ -95,14 +87,10 @@ def test_check_entry_expired(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
-        assert "EXPIRED" in result
-        assert (
-            mock_trade_repo.update_trade.call_args[0][1]["status"]
-            == TradeStatus.INVALIDATED
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
+        assert result is not None
+        assert "EXPIRED" in result.message
+        assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 def test_manage_active_green_sequence_exit(strategy, mock_trade_repo):
@@ -119,13 +107,11 @@ def test_manage_active_green_sequence_exit(strategy, mock_trade_repo):
         name=pd.Timestamp("2026-02-18"),
     )
 
-    result = strategy.manage_active_trade(
-        trade, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.manage_active_trade(trade, pd.DataFrame([candle]))
 
     assert result is not None
-    assert "GREEN_SEQUENCE" in result
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 110.0
+    assert "GREEN_SEQUENCE" in result.message
+    assert result.updates["exit_price"] == 110.0
 
 
 def test_manage_active_friday_time_stop(strategy, mock_trade_repo):
@@ -141,20 +127,18 @@ def test_manage_active_friday_time_stop(strategy, mock_trade_repo):
         name=pd.Timestamp("2026-02-20"),
     )
 
-    result = strategy.manage_active_trade(
-        trade, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.manage_active_trade(trade, pd.DataFrame([candle]))
 
     assert result is not None
-    assert "TIME_STOP" in result
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 102.0
+    assert "TIME_STOP" in result.message
+    assert result.updates["exit_price"] == 102.0
 
 
 def test_generate_orders_entry(strategy, mock_trade_repo):
     """Tests entry order generation."""
     trade = {"symbol": "AAPL", "status": "CREATED", "entry_price": 100.0}
 
-    order = strategy.generate_orders(trade, pd.DataFrame(), 2000.0, mock_trade_repo)
+    order = strategy.generate_orders(trade, pd.DataFrame(), 2000.0)
     assert order is not None
     assert order.mode == "Entry"
     assert order.entry.price == 100.0
@@ -172,7 +156,7 @@ def test_generate_orders_active_friday_time_stop(strategy, mock_trade_repo):
     df_hist = pd.DataFrame([{"date": pd.Timestamp("2026-02-19")}])
 
     with patch.object(strategy, "_is_end_of_trading_week", return_value=True):
-        order = strategy.generate_orders(trade, df_hist, 2000.0, mock_trade_repo)
+        order = strategy.generate_orders(trade, df_hist, 2000.0)
         assert order is not None
         assert order.mode == "Exit"
         assert len(order.exits) == 1

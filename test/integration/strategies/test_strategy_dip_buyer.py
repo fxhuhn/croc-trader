@@ -93,15 +93,12 @@ def test_entry_standard_fill(
     # Act
     # We must ensure signal_date is set in trade data for date validation
     base_trade_data["signal_context"] = '{"setup_date": "2026-01-01", "atr5": 5.0}'
-    result = strategy.check_entry(base_trade_data, candle, df_history, mock_repository)
+    result = strategy.check_entry(base_trade_data, candle, df_history)
 
     # Assert
     assert result is not None
-    assert "FILLED @ 100.00" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    data = args[1]
+    assert "FILLED @ 100.00" in result.message
+    data = result.updates
     assert data["entry_price"] == 100.0
     assert data["status"] == TradeStatus.ACTIVE
     assert data["current_target"] == 104.0  # 100.0 + (0.8 * 5.0)
@@ -117,16 +114,13 @@ def test_entry_gap_down_fill(
 
     # Act
     base_trade_data["signal_context"] = '{"date": "2026-01-01", "atr5": 5.0}'
-    result = strategy.check_entry(base_trade_data, candle, df_history, mock_repository)
+    result = strategy.check_entry(base_trade_data, candle, df_history)
 
     # Assert
     assert result is not None
-    assert "FILLED @ 95.00" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    assert args[1]["entry_price"] == 95.0
-    assert args[1]["current_target"] == 99.0  # 95.0 + (0.8 * 5.0)
+    assert "FILLED @ 95.00" in result.message
+    assert result.updates["entry_price"] == 95.0
+    assert result.updates["current_target"] == 99.0  # 95.0 + (0.8 * 5.0)
 
 
 def test_entry_no_fill_high_above_limit(
@@ -139,13 +133,12 @@ def test_entry_no_fill_high_above_limit(
 
     # Act
     base_trade_data["signal_context"] = '{"date": "2026-01-01"}'
-    result = strategy.check_entry(base_trade_data, candle, df_history, mock_repository)
+    result = strategy.check_entry(base_trade_data, candle, df_history)
 
     # Assert
     # Logic now rejects if not hit on the first day
     assert result is not None
-    assert "Missed Entry Window" in result
-    mock_repository.update_trade.assert_called_once()
+    assert "Missed Entry Window" in result.reason
 
 
 # --- EXIT LOGIC TESTS (LOC) ---
@@ -174,16 +167,13 @@ def test_exit_loc_triggered_on_active_day(
     df_history = create_history(dates, opens, highs, lows, closes)
 
     # Act
-    result = strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
     assert result is not None
-    assert "LOC_HIT" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    assert args[1]["status"] == TradeStatus.CLOSED
-    assert args[1]["exit_price"] == 106.0
+    assert "LOC_HIT" in result.message
+    assert result.updates["status"] == TradeStatus.CLOSED
+    assert result.updates["exit_price"] == 106.0
 
 
 # --- TAKE PROFIT & PRIORITY TESTS ---
@@ -219,15 +209,12 @@ def test_take_profit_priority_over_loc(
     )
 
     # Act
-    result = strategy.manage_active_trade(trade, df_history, mock_repository)
+    result = strategy.manage_active_trade(trade, df_history)
 
     # Assert
     assert result is not None
-    assert "TARGET_HIT" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    update_data = args[1]
+    assert "TARGET_HIT" in result.message
+    update_data = result.updates
     assert update_data["exit_reason"] == ExitReason.TARGET_HIT
     assert update_data["exit_price"] == 149.50
 
@@ -257,11 +244,10 @@ def test_take_profit_disallowed_on_entry_day(
     )
 
     # Act
-    result = strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
     assert result is None
-    mock_repository.update_trade.assert_not_called()
 
 
 def test_loc_allowed_on_entry_day(
@@ -288,12 +274,11 @@ def test_loc_allowed_on_entry_day(
     )
 
     # Act
-    result = strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
     assert result is not None
-    assert "LOC_HIT" in result
-    mock_repository.update_trade.assert_called_once()
+    assert "LOC_HIT" in result.message
 
 
 def test_stop_loss_ignored(
@@ -317,11 +302,10 @@ def test_stop_loss_ignored(
     )
 
     # Act
-    result = strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
     assert result is None
-    mock_repository.update_trade.assert_not_called()
 
 
 def test_time_stop_triggered_on_day_8(
@@ -345,14 +329,12 @@ def test_time_stop_triggered_on_day_8(
     df_history = create_history(dates, prices, prices, prices, prices)
 
     # Act
-    result = strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
     assert result is not None
-    assert "TIME_STOP" in result
-
-    args, _ = mock_repository.update_trade.call_args
-    assert args[1]["exit_reason"] == ExitReason.TIME_STOP
+    assert "TIME_STOP" in result.message
+    assert result.updates["exit_reason"] == ExitReason.TIME_STOP
 
 
 def test_entry_rejected_if_missed_on_next_day(
@@ -370,15 +352,12 @@ def test_entry_rejected_if_missed_on_next_day(
     df_history = pd.DataFrame([candle])
 
     # Act
-    result = strategy.check_entry(base_trade_data, candle, df_history, mock_repository)
+    result = strategy.check_entry(base_trade_data, candle, df_history)
 
     # Assert
     assert result is not None
-    assert "Missed Entry Window" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    assert args[1]["status"] == TradeStatus.INVALIDATED
+    assert "Missed Entry Window" in result.reason
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 def test_entry_rejected_on_day_plus_two_even_if_price_hit(
@@ -404,12 +383,10 @@ def test_entry_rejected_on_day_plus_two_even_if_price_hit(
     # Act
     # Process the Jan 03 candle
     candle = df_history.iloc[-1]
-    result = strategy.check_entry(base_trade_data, candle, df_history, mock_repository)
+    result = strategy.check_entry(base_trade_data, candle, df_history)
 
     # Assert
     assert result is not None
-    assert "REJECTED" in result  # Should be too late
-    assert "Missed Entry Window" in result
-
-    args, _ = mock_repository.update_trade.call_args
-    assert args[1]["status"] == TradeStatus.INVALIDATED
+    assert "REJECTED" in result.message  # Should be too late
+    assert "Missed Entry Window" in result.reason
+    assert result.updates["status"] == TradeStatus.INVALIDATED

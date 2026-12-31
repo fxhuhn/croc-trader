@@ -66,6 +66,25 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Enforce mutation score threshold (>= 85%)
+        if: steps.mutmut.outcome == 'success'
+        run: |
+          python - <<'PY'
+          import subprocess, sys
+          out = subprocess.check_output(["mutmut", "results", "--all", "true"], text=True)
+          killed = sum(1 for line in out.splitlines() if line.strip().endswith(": killed"))
+          survived = sum(1 for line in out.splitlines() if line.strip().endswith(": survived"))
+          checked = killed + survived
+          if checked == 0:
+              print("No checked mutants found.")
+              sys.exit(0)
+          score = (killed / checked) * 100.0
+          print(f"Mutation Score: {score:.2f}% ({killed} killed / {survived} survived / {checked} checked)")
+          if score < 85.0:
+              print("ERROR: Mutation score below 85.0% threshold.")
+              sys.exit(1)
+          PY
+
       - name: Fail if mutmut execution errored
         if: steps.mutmut.outcome == 'failure'
         run: exit 1

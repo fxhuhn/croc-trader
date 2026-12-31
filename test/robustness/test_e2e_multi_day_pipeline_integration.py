@@ -10,6 +10,8 @@ Verifies:
    - Month-end (EoM) window entry and exit transitions.
 """
 
+import csv
+import datetime
 import json
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -18,7 +20,10 @@ import pandas as pd
 import pytest
 from flask import Flask
 
+from app.config import settings
 from app.const import Strategies, TradeStatus
+from app.database.repositories.market import MarketRepository
+from app.database.repositories.market_data_provider import MarketDataProvider
 from app.database.repositories.signal import SignalRepository
 from app.database.repositories.trade import TradeRepository
 from app.database.session import DatabaseSession
@@ -27,6 +32,7 @@ from app.services.screener.strategies.bounce_bandit import BounceBanditStrategy
 from app.services.screener.strategies.bridge_scout import BridgeScoutStrategy
 from app.services.screener.strategies.tgim import TGIMStrategy
 from app.services.screener.strategies.two_percent_strategy import TwoPercentStrategy
+from app.services.trade_manager.manager import TradeManager
 from app.tasks import run_daily_eod_pipeline
 from app.tools.market_holidays import MarketHolidayChecker
 
@@ -399,3 +405,117 @@ def test_e2e_full_pipeline_orchestrator_multi_day_sequence(
     # 3. Order generation executed third
     assert results["orders"] == "data/orders/orders_2026_08_28.csv"
     assert results["status"] == "success"
+
+
+@pytest.mark.tier3
+def test_e2e_full_pipeline_stocks_to_order_csv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """True E2E: stocks.db -> ScreenerEngine -> signals.db -> real TradeManager -> CSV file."""
+    stocks_db = tmp_path / "stocks.db"
+    signals_db = tmp_path / "signals.db"
+    orders_dir = tmp_path / "orders"
+
+    # Seed real stocks.db with QQQ EoM setup history ending 2026-08-27
+    stocks_session = DatabaseSession(str(stocks_db))
+    market_repo = MarketRepository(stocks_session)
+    market_repo.init_schema()
+    qqq_df = _generate_synthetic_qqq_history("2026-08-27")
+    market_rows = [
+        (
+            "QQQ",
+            row.date.strftime("%Y-%m-%d"),
+            float(row.open),
+            float(row.high),
+            float(row.low),
+            float(row.close),
+            int(row.volume),
+            "yahoo",
+            "1D",
+        )
+        for row in qqq_df.itertuples(index=False)
+    ]
+    market_repo.save_bulk_prices(market_rows)
+
+    # Initialize real signals.db
+    signals_session = DatabaseSession(str(signals_db))
+    trade_repo = TradeRepository(signals_session)
+    trade_repo.init_schema()
+    signal_repo = SignalRepository(signals_session)
+    signal_repo.init_schema()
+
+    # Isolate orders folder, lock path, and deterministic trading dates
+    monkeypatch.setitem(settings.app.database.folders, "orders", str(orders_dir))
+    monkeypatch.setattr(
+        "app.tasks.get_last_completed_us_trading_date",
+        lambda holiday_checker=None: datetime.date(2026, 8, 27),
+    )
+    monkeypatch.setattr(
+        "app.services.trade_manager.manager.get_current_us_trading_date",
+        lambda: datetime.date(2026, 8, 28),
+    )
+
+    data_provider = MarketDataProvider(stocks_session)
+    holiday_checker = MarketHolidayChecker()
+    bridge_scout = BridgeScoutStrategy(
+        trade_repository=trade_repo,
+        data_provider=data_provider,
+        holiday_checker=holiday_checker,
+    )
+    screener_engine = ScreenerEngine(
+        trade_repository=trade_repo,
+        signal_repository=signal_repo,
+        data_provider=data_provider,
+        strategies=[bridge_scout],
+    )
+    trade_manager = TradeManager(db_path=signals_db, stocks_db_path=stocks_db)
+
+    app = Flask(__name__)
+    app.config["TESTING"] = True
+    mock_app_config = MagicMock()
+    mock_app_config.get_db_path.side_effect = lambda name: (
+        str(signals_db) if name == "signals" else str(stocks_db)
+    )
+    app.config["APP_CONFIG"] = mock_app_config
+    app.extensions["market_data_provider"] = data_provider
+    app.extensions["screener_engine"] = screener_engine
+    app.extensions["trade_manager"] = trade_manager
+    app.extensions["holiday_checker"] = holiday_checker
+
+    # First run: Screener creates QQQ trade, TradeManager exports atomic order CSV
+    first_result = run_daily_eod_pipeline(
+        app, run_screener_and_orders=True, include_preflight=False
+    )
+    assert first_result["status"] == "success"
+    assert first_result["trade_manager"] == "completed"
+    assert first_result["screener"] == {"bridge_scout": 1}
+    assert (tmp_path / ".eod_pipeline.lock").exists()
+
+    created_trades = trade_repo.get_by_status(TradeStatus.CREATED)
+    assert len(created_trades) == 1
+    assert created_trades[0]["symbol"] == "QQQ"
+
+    expected_csv = orders_dir / "orders_2026_08_28.csv"
+    assert expected_csv.exists()
+    assert [p.name for p in orders_dir.iterdir()] == ["orders_2026_08_28.csv"]
+
+    with expected_csv.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "QQQ"
+    assert rows[0]["action"] == "BUY"
+    assert rows[0]["sec_type"] == "STK"
+    assert rows[0]["exchange"] == "SMART"
+    assert int(rows[0]["quantity"]) > 0
+    assert rows[0]["strategy_name"] == Strategies.BridgeScout.name
+
+    # Idempotency check: re-running pipeline on the same date creates no duplicates
+    second_result = run_daily_eod_pipeline(
+        app, run_screener_and_orders=True, include_preflight=False
+    )
+    assert second_result["status"] == "success"
+    assert len(trade_repo.get_by_status(TradeStatus.CREATED)) == 1
+    with expected_csv.open(encoding="utf-8", newline="") as handle:
+        rows_after_rerun = list(csv.DictReader(handle))
+    assert rows_after_rerun == rows

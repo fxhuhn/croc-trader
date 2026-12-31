@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -22,7 +23,7 @@ def mcp_decimal_app(tmp_path: Path) -> Flask:
     stocks_db = str(tmp_path / "stocks.db")
     trading_db = str(tmp_path / "trading.db")
 
-    with sqlite3.connect(signals_db) as conn:
+    with closing(sqlite3.connect(signals_db)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE trades (
@@ -80,7 +81,7 @@ def mcp_decimal_app(tmp_path: Path) -> Flask:
             """
         )
 
-    with sqlite3.connect(stocks_db) as conn:
+    with closing(sqlite3.connect(stocks_db)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE market_prices (
@@ -98,7 +99,7 @@ def mcp_decimal_app(tmp_path: Path) -> Flask:
             """
         )
 
-    with sqlite3.connect(trading_db) as conn:
+    with closing(sqlite3.connect(trading_db)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE orders (

@@ -55,21 +55,16 @@ def test_pinning_trade_manager_rejects_bull_qqq_when_breadth_is_bear() -> None:
         ]
     )
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())
 
     assert result is not None
     assert "Combined Regime: QQQ=BULL, Breadth=BEAR" in result.reason
-    mock_trade_repo.update_trade.assert_called_once()
-    assert (
-        mock_trade_repo.update_trade.call_args[0][1]["status"]
-        == TradeStatus.INVALIDATED
-    )
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 @pytest.mark.tier1
 def test_pinning_trade_manager_rejects_bear_qqq_even_with_bull_breadth() -> None:
     """Pins combined default behavior: TradeManager rejects when QQQ is BEAR, even with bull breadth."""
-    mock_trade_repo = MagicMock(spec=TradeRepository)
     strategy = NDXMomentumTradeStrategy()
 
     signal_date = pd.Timestamp("2026-01-30")
@@ -92,15 +87,11 @@ def test_pinning_trade_manager_rejects_bear_qqq_even_with_bull_breadth() -> None
         ]
     )
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())
 
     assert result is not None
     assert "Combined Regime: QQQ=BEAR, Breadth=BULL" in result.reason
-    mock_trade_repo.update_trade.assert_called_once()
-    assert (
-        mock_trade_repo.update_trade.call_args[0][1]["status"]
-        == TradeStatus.INVALIDATED
-    )
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 # ==============================================================================
@@ -196,7 +187,6 @@ def test_pinning_screener_default_initialization() -> None:
 @pytest.mark.tier1
 def test_trade_manager_combined_regime_rejects_when_breadth_is_bear() -> None:
     """Verifies that combined regime mode rejects setup when breadth is BEAR even if QQQ is BULL."""
-    mock_trade_repo = MagicMock(spec=TradeRepository)
     config = NDXMomentumConfiguration(regime_mode="combined")
     strategy = NDXMomentumTradeStrategy(configuration=config)
 
@@ -220,15 +210,11 @@ def test_trade_manager_combined_regime_rejects_when_breadth_is_bear() -> None:
         ]
     )
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())
 
     assert result is not None
     assert "Combined Regime: QQQ=BULL, Breadth=BEAR" in result.reason
-    mock_trade_repo.update_trade.assert_called_once()
-    assert (
-        mock_trade_repo.update_trade.call_args[0][1]["status"]
-        == TradeStatus.INVALIDATED
-    )
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 @pytest.mark.tier1
@@ -259,12 +245,11 @@ def test_trade_manager_combined_regime_accepts_when_both_bull() -> None:
         ]
     )
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())
 
     assert result is not None
-    assert "FILLED" in result.reason
-    mock_trade_repo.update_trade.assert_called_once()
-    assert mock_trade_repo.update_trade.call_args[0][1]["status"] == TradeStatus.ACTIVE
+    assert "FILLED" in result.message
+    assert result.updates["status"] == TradeStatus.ACTIVE
 
 
 @pytest.mark.tier1
@@ -296,10 +281,10 @@ def test_trade_manager_breadth_only_mode() -> None:
         ]
     )
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())
 
     assert result is not None
-    assert "FILLED" in result.reason
+    assert "FILLED" in result.message
 
 
 @pytest.mark.tier1

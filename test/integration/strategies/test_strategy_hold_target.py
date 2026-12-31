@@ -129,24 +129,18 @@ def test_check_entry_success_scenarios(
     candle = create_candle(open_price, high, low, 100.0)
 
     # Act
-    result = strategy.check_entry(
-        base_trade_data, candle, pd.DataFrame(), mock_repository
-    )
+    result = strategy.check_entry(base_trade_data, candle, pd.DataFrame())
 
     # Assert
     if expected_fill:
         assert result is not None
-        assert f"FILLED @ {expected_fill:.2f}" in result
-
-        mock_repository.update_trade.assert_called_once()
-        args, _ = mock_repository.update_trade.call_args
-        data = args[1]
+        assert f"FILLED @ {expected_fill:.2f}" in result.message
+        data = result.updates
 
         assert data["status"] == TradeStatus.ACTIVE
         assert data["entry_price"] == expected_fill
     else:
         assert result is None
-        mock_repository.update_trade.assert_not_called()
 
 
 def test_check_entry_day_one_turnaround(
@@ -157,17 +151,12 @@ def test_check_entry_day_one_turnaround(
     candle = create_candle(95.0, 105.0, 89.0, 95.0)
 
     # Act
-    result = strategy.check_entry(
-        base_trade_data, candle, pd.DataFrame(), mock_repository
-    )
+    result = strategy.check_entry(base_trade_data, candle, pd.DataFrame())
 
     # Assert
     assert result is not None
-    assert "FILLED" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    data = args[1]
+    assert "FILLED" in result.message
+    data = result.updates
 
     assert data["status"] == TradeStatus.CLOSED
     assert data["exit_reason"] == ExitReason.STOP_LOSS
@@ -183,17 +172,12 @@ def test_check_entry_invalidation_no_trigger(
     candle = create_candle(95.0, 99.0, 89.0, 95.0)
 
     # Act
-    result = strategy.check_entry(
-        base_trade_data, candle, pd.DataFrame(), mock_repository
-    )
+    result = strategy.check_entry(base_trade_data, candle, pd.DataFrame())
 
     # Assert
     assert result is not None
-    assert "INVALID" in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    data = args[1]
+    assert "INVALID" in result.message
+    data = result.updates
 
     assert data["status"] == TradeStatus.INVALIDATED
     assert data["exit_reason"] == ExitReason.INVALIDATED
@@ -210,12 +194,11 @@ def test_check_entry_risk_calculation(
     candle = create_candle(95.0, 101.0, 95.0, 100.0)
 
     # Act
-    strategy.check_entry(base_trade_data, candle, pd.DataFrame(), mock_repository)
+    result = strategy.check_entry(base_trade_data, candle, pd.DataFrame())
 
     # Assert
-    args, _ = mock_repository.update_trade.call_args
-    data = args[1]
-    assert data["initial_size"] == 10
+    assert result is not None
+    assert result.updates["initial_size"] == 10
 
 
 # --- EXIT LOGIC TESTS ---
@@ -255,15 +238,12 @@ def test_manage_active_trade_scenarios(
     df_history = create_history(open_price, high, low, 100)
 
     # Act
-    result = strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
     assert result is not None
-    assert expected_reason in result
-
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    data = args[1]
+    assert expected_reason in result.message
+    data = result.updates
 
     assert data["status"] == TradeStatus.CLOSED
     assert data["exit_reason"] == expected_reason
@@ -287,11 +267,11 @@ def test_manage_active_trade_stop_priority(
     df_history = create_history(100, 115, 85, 100)
 
     # Act
-    strategy.manage_active_trade(base_trade_data, df_history, mock_repository)
+    result = strategy.manage_active_trade(base_trade_data, df_history)
 
     # Assert
-    args, _ = mock_repository.update_trade.call_args
-    data = args[1]
+    assert result is not None
+    data = result.updates
     assert data["exit_reason"] == ExitReason.STOP_LOSS
     assert data["exit_price"] == 90.0
 
@@ -306,13 +286,10 @@ def test_check_expiration(
     candle = create_candle(95.0, 99.0, 95.0, 95.0, date_str="2025-01-07")
 
     # Act
-    result = strategy.check_entry(
-        base_trade_data, candle, pd.DataFrame(), mock_repository
-    )
+    result = strategy.check_entry(base_trade_data, candle, pd.DataFrame())
 
     # Assert
-    assert result == "EXPIRED"
-    mock_repository.update_trade.assert_called_once()
-    args, _ = mock_repository.update_trade.call_args
-    assert args[1]["status"] == TradeStatus.INVALIDATED
-    assert args[1]["exit_reason"] == ExitReason.INVALIDATED
+    assert result is not None
+    assert result.message == "EXPIRED"
+    assert result.updates["status"] == TradeStatus.INVALIDATED
+    assert result.updates["exit_reason"] == ExitReason.INVALIDATED

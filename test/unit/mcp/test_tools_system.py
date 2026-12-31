@@ -1,6 +1,7 @@
 """Unit tests for MCP system health and strategy registry tools."""
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -26,7 +27,7 @@ def system_app(tmp_path: Path) -> Flask:
 
     TradeRepository(DatabaseSession(signals_db)).init_schema()
     MarketRepository(DatabaseSession(stocks_db)).init_schema()
-    with sqlite3.connect(trading_db) as conn:
+    with closing(sqlite3.connect(trading_db)) as conn, conn:
         conn.execute("CREATE TABLE dummy (id INT)")
 
     with open(log_file, "w", encoding="utf-8") as f:

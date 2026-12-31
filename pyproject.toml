@@ -138,6 +138,8 @@ only_mutate = [
     "app/services/market/quality.py",
     "app/services/market/tv_provider.py",
     "app/services/market/updater.py",
+    "app/services/portfolio/allocator.py",
+    "app/services/screener/strategies/anchor_rui.py",
     "app/services/screener/strategies/bounce_bandit.py",
     "app/services/screener/strategies/bridge_scout.py",
     "app/services/screener/strategies/croc_setup.py",
@@ -150,7 +152,10 @@ only_mutate = [
     "app/services/screener/strategies/wounded_bull_sprint.py",
     "app/services/trade_manager/order_export.py",
     "app/services/trade_manager/reality_check.py",
+    "app/services/trade_manager/reality_check_core/matching.py",
+    "app/services/trade_manager/reality_check_core/metrics.py",
     "app/services/trade_manager/strategies/abstract.py",
+    "app/services/trade_manager/strategies/anchor_rui.py",
     "app/services/trade_manager/strategies/bounce_bandit.py",
     "app/services/trade_manager/strategies/bridge_scout.py",
     "app/services/trade_manager/strategies/dip_buyer.py",
@@ -161,6 +166,7 @@ only_mutate = [
     "app/services/trade_manager/strategies/two_percent_strategy.py",
     "app/services/trade_manager/strategies/wounded_bull_sprint.py",
     "app/tools/indicators.py",
+    "app/tools/trading_calendar.py",
 ]
 
 

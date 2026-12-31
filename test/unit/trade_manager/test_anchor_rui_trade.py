@@ -246,3 +246,141 @@ class TestAnchorRUITradeLifecycle:
         )
         assert exported_path is None
         assert list(tmp_path.glob("*.csv")) == []
+
+    def test_sort_key_handles_corrupt_rank_and_volatility(self) -> None:
+        from app.services.trade_manager.strategies.anchor_rui import (
+            anchor_rui_created_trade_sort_key,
+        )
+
+        corrupt_trade = {
+            "symbol": "BAD",
+            "signal_context": json.dumps(
+                {"rank": "not-an-int", "daily_volatility": "not-a-float"}
+            ),
+        }
+        assert anchor_rui_created_trade_sort_key(corrupt_trade) == (
+            10_000,
+            float("inf"),
+            "BAD",
+        )
+
+    def test_check_entry_guards_and_invalid_open(self) -> None:
+        strategy = AnchorRUITradeStrategy()
+        trade = _make_trade(
+            symbol="KO", signal_date="2026-01-30", market_regime="INVEST"
+        )
+        history = _make_history(["2026-01-30", "2026-02-02"], [60.0, 61.0], [59.5, 0.0])
+
+        # Active symbol guard rejects duplicate
+        dup_res = strategy.check_entry(
+            trade, history.iloc[-1], history, active_symbols={"KO"}
+        )
+        assert dup_res is not None
+        assert "Position already exists" in dup_res.reason
+
+        # Invalid open price (0.0) returns None
+        assert (
+            strategy.check_entry(trade, history.iloc[-1], history, active_symbols=set())
+            is None
+        )
+
+    def test_exit_and_entry_order_edge_cases(self) -> None:
+        strategy = AnchorRUITradeStrategy()
+        active_trade = _make_trade(
+            symbol="KO",
+            signal_date="2026-01-30",
+            market_regime="INVEST",
+            status=TradeStatus.ACTIVE,
+        )
+        active_trade["current_size"] = 10
+        month_switch_history = _make_history(
+            ["2026-01-30", "2026-02-02"], [60.0, 61.0], [59.5, 60.5]
+        )
+        same_month_history = _make_history(
+            ["2026-01-29", "2026-01-30"], [60.0, 60.5], [59.5, 60.0]
+        )
+
+        # Not month switch -> no exit order
+        assert (
+            strategy.generate_orders(
+                active_trade,
+                same_month_history,
+                budget=5000.0,
+                created_symbols=set(),
+                reference_date="2026-01-30",
+            )
+            is None
+        )
+        # Month switch order (history ends Jan 30, reference_date is Feb 2) -> MKT/OPG exit
+        exit_order = strategy.generate_orders(
+            active_trade,
+            same_month_history,
+            budget=5000.0,
+            created_symbols={"PEP"},
+            reference_date="2026-02-02",
+        )
+        assert exit_order is not None
+        assert len(exit_order.exits) == 1
+        assert exit_order.exits[0].type == "MKT"
+        assert exit_order.exits[0].time_in_force == "OPG"
+        assert exit_order.quantity == 10
+
+        # Still in leaders -> no exit order
+        assert (
+            strategy.generate_orders(
+                active_trade,
+                same_month_history,
+                budget=5000.0,
+                created_symbols={"KO"},
+                reference_date="2026-02-02",
+            )
+            is None
+        )
+
+        # Zero size -> no exit order
+        active_trade["current_size"] = 0
+        assert (
+            strategy.generate_orders(
+                active_trade,
+                same_month_history,
+                budget=5000.0,
+                created_symbols=set(),
+                reference_date="2026-02-02",
+            )
+            is None
+        )
+
+        # Entry order skipped in CASH regime, empty df, non-positive close, or tiny budget
+        cash_trade = _make_trade(
+            symbol="KO", signal_date="2026-01-30", market_regime="CASH"
+        )
+        assert (
+            strategy.generate_orders(cash_trade, month_switch_history, budget=5000.0)
+            is None
+        )
+        invest_trade = _make_trade(
+            symbol="KO", signal_date="2026-01-30", market_regime="INVEST"
+        )
+        assert (
+            strategy.generate_orders(invest_trade, pd.DataFrame(), budget=5000.0)
+            is None
+        )
+        zero_close_df = _make_history(["2026-01-30"], [0.0], [0.0])
+        assert (
+            strategy.generate_orders(invest_trade, zero_close_df, budget=5000.0) is None
+        )
+        assert (
+            strategy.generate_orders(invest_trade, month_switch_history, budget=10.0)
+            is None
+        )
+
+        # Active trade with invalid open on month switch returns None
+        bad_open_hist = _make_history(
+            ["2026-01-30", "2026-02-02"], [60.0, 61.0], [59.5, 0.0]
+        )
+        assert (
+            strategy.manage_active_trade(
+                active_trade, bad_open_hist, latest_leaders=set()
+            )
+            is None
+        )

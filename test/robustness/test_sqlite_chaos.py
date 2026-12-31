@@ -5,10 +5,14 @@ on transaction failure, and read-only isolation.
 """
 
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
 
+from app.database.repositories.market import MarketRepository
+from app.database.repositories.market_data_provider import MarketDataProvider
+from app.database.repositories.trade import TradeRepository
 from app.database.session import DatabaseSession
 
 
@@ -95,3 +99,88 @@ def test_read_only_mode_rejects_writes(temp_db_path: str) -> None:
             conn.execute(
                 "INSERT INTO test_data (key, val) VALUES ('forbidden', 500.0);"
             )
+
+
+@pytest.mark.tier2
+def test_concurrent_multithread_writers_respect_busy_timeout(temp_db_path: str) -> None:
+    """Chaos: Concurrent writer threads on a WAL DB complete without lost writes."""
+    thread_count = 8
+    writes_per_thread = 15
+    errors: list[BaseException] = []
+
+    def _worker(worker_index: int) -> None:
+        session = DatabaseSession(temp_db_path)
+        try:
+            for item_index in range(writes_per_thread):
+                with session.connect() as conn:
+                    conn.execute(
+                        "INSERT INTO test_data (key, val) VALUES (?, ?);",
+                        (f"w{worker_index}_{item_index}", float(item_index)),
+                    )
+        except BaseException as exc:  # pragma: no cover - captured for assertion
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=_worker, args=(idx,)) for idx in range(thread_count)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    verify_session = DatabaseSession(temp_db_path, read_only=True)
+    with verify_session.connect() as conn:
+        inserted = conn.execute(
+            "SELECT COUNT(*) FROM test_data WHERE key LIKE 'w%';"
+        ).fetchone()[0]
+    assert inserted == thread_count * writes_per_thread
+
+
+@pytest.mark.tier2
+def test_corrupt_sqlite_file_raises_database_error(tmp_path: Path) -> None:
+    """Chaos: A corrupt SQLite file fails closed with sqlite3.DatabaseError."""
+    corrupt_file = tmp_path / "corrupt.db"
+    corrupt_file.write_bytes(b"not a valid sqlite3 database file header")
+
+    session = DatabaseSession(str(corrupt_file))
+    repo = TradeRepository(session)
+    with pytest.raises(sqlite3.DatabaseError):
+        repo.get_by_status("ACTIVE")
+
+
+@pytest.mark.tier3
+def test_large_universe_batch_query_stress(tmp_path: Path) -> None:
+    """Stress: Full 500-symbol universe batch query returns deterministic, complete data."""
+    stocks_db = tmp_path / "stress_stocks.db"
+    session = DatabaseSession(str(stocks_db))
+    market_repo = MarketRepository(session)
+    market_repo.init_schema()
+
+    symbol_count = 500
+    dates = ["2026-08-24", "2026-08-25", "2026-08-26", "2026-08-27", "2026-08-28"]
+    symbols = [f"SYM{idx:04d}" for idx in range(symbol_count)]
+    rows = [
+        (
+            sym,
+            date_str,
+            100.0 + idx * 0.1,
+            101.0 + idx * 0.1,
+            99.0 + idx * 0.1,
+            100.5 + idx * 0.1,
+            1_000_000 + idx,
+            "yahoo",
+            "1D",
+        )
+        for idx, sym in enumerate(symbols)
+        for date_str in dates
+    ]
+    market_repo.save_bulk_prices(rows)
+
+    provider = MarketDataProvider(session)
+    batch_result = provider.get_batch_history(symbols, days=10, end_date="2026-08-28")
+
+    assert len(batch_result) == symbol_count
+    assert set(batch_result.keys()) == set(symbols)
+    for sym in ("SYM0000", "SYM0250", "SYM0499"):
+        assert len(batch_result[sym]) == len(dates)

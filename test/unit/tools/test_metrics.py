@@ -208,3 +208,22 @@ def test_calculate_daily_sharpe_and_sortino_ratios():
     assert math.isinf(
         metrics.calculate_daily_sortino_ratio(pd.Series([0.01, 0.02, 0.0]))
     )
+
+
+def test_metrics_edge_and_boundary_cases() -> None:
+    """Covers empty, all-win, all-loss, constant, and zero-capital boundary branches."""
+    empty = pd.Series([], dtype=float)
+    assert metrics.calculate_expectancy(empty) == 0.0
+    assert metrics.calculate_risk_reward_ratio(empty) == 0.0
+    assert metrics.calculate_risk_reward_ratio(pd.Series([-10.0, -5.0])) == 0.0
+    assert math.isinf(metrics.calculate_risk_reward_ratio(pd.Series([10.0, 20.0])))
+    assert metrics.calculate_risk_reward_ratio(
+        pd.Series([30.0, -10.0])
+    ) == pytest.approx(3.0)
+    assert metrics.calculate_max_drawdown(empty) == 0.0
+    assert metrics.calculate_sharpe_ratio(empty, 10000.0) == 0.0
+    assert metrics.calculate_sharpe_ratio(pd.Series([10.0, 20.0]), 0.0) == 0.0
+    assert metrics.calculate_sharpe_ratio(pd.Series([10.0, 10.0]), 10000.0) == 0.0
+    assert metrics.calculate_sharpe_ratio_from_roi(pd.Series([0.02, 0.02])) == 0.0
+    assert metrics.calculate_daily_sharpe_ratio(pd.Series([0.01, 0.01])) == 0.0
+    assert metrics.calculate_daily_sortino_ratio(empty) == 0.0

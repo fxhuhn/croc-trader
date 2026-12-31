@@ -625,3 +625,122 @@ class TestAnchorRUIScreenerShell:
         assert status["triggered"] is False
         assert status["error"] == "No Yahoo market data"
         assert status["leaders"] == []
+
+    def test_load_yahoo_universe_and_effective_date_error_paths(
+        self, tmp_path: Path
+    ) -> None:
+        mock_provider = MagicMock(spec=MarketDataProvider)
+        signals_session = DatabaseSession(str(tmp_path / "signals.db"))
+        trade_repo = TradeRepository(signals_session)
+        trade_repo.init_schema()
+
+        with patch(
+            "app.services.screener.strategies.base.ExchangeSymbol"
+        ) as mock_exchange_cls:
+            mock_exchange_cls.return_value.russell_1000 = []
+            screener = AnchorRUIScreener(
+                trade_repository=trade_repo,
+                data_provider=mock_provider,
+            )
+            empty_uni = screener._load_yahoo_universe_data("2025-02-28")
+            assert isinstance(empty_uni, dict)
+            assert empty_uni["error"] == "Empty Russell 1000 universe"
+
+            # Missing SPY column in loaded data
+            mock_exchange_cls.return_value.russell_1000 = ["KO"]
+            screener_no_spy = AnchorRUIScreener(
+                trade_repository=trade_repo,
+                data_provider=mock_provider,
+            )
+            idx = pd.to_datetime(["2025-02-28"])
+            mock_provider.get_universe_daily_data.return_value = {
+                "close": pd.DataFrame({"KO": [60.0]}, index=idx),
+                "volume": pd.DataFrame({"KO": [1_000_000]}, index=idx),
+            }
+            missing_spy = screener_no_spy._load_yahoo_universe_data("2025-02-28")
+            assert isinstance(missing_spy, dict)
+            assert missing_spy["error"] == "Missing SPY benchmark history"
+
+            # Effective date resolution edge cases
+            assert (
+                screener_no_spy._resolve_effective_date(
+                    pd.DatetimeIndex([]), "2025-02-28", force_run=False
+                )
+                is None
+            )
+            assert (
+                screener_no_spy._resolve_effective_date(
+                    pd.to_datetime(["2025-03-03"]), "2025-02-28", force_run=False
+                )
+                is None
+            )
+            assert (
+                screener_no_spy._resolve_effective_date(
+                    pd.to_datetime(["2025-02-27"]), "2025-02-28", force_run=False
+                )
+                is None
+            )
+
+    def test_persist_created_trades_db_error_and_telegram_report(
+        self, tmp_path: Path
+    ) -> None:
+        import sqlite3
+
+        from app.services.screener.strategies.anchor_rui import (
+            AnchorRUICandidate,
+            MarketFilterStatus,
+        )
+
+        mock_repo = MagicMock(spec=TradeRepository)
+        mock_provider = MagicMock(spec=MarketDataProvider)
+        mock_telegram = MagicMock()
+        mock_telegram.enabled = True
+
+        with patch(
+            "app.services.screener.strategies.base.ExchangeSymbol"
+        ) as mock_exchange_cls:
+            mock_exchange_cls.return_value.russell_1000 = ["KO"]
+            screener = AnchorRUIScreener(
+                trade_repository=mock_repo,
+                data_provider=mock_provider,
+                telegram_bot=mock_telegram,
+            )
+
+        candidate = AnchorRUICandidate(
+            symbol="KO",
+            daily_volatility=0.008,
+            annualized_volatility=0.127,
+            close_price=60.0,
+            volume=2_000_000.0,
+            dollar_volume=120_000_000.0,
+            rank=1,
+        )
+        market_filter = MarketFilterStatus(
+            regime="INVEST",
+            spy_close=550.0,
+            spy_sma_200=520.0,
+            filter_enabled=True,
+        )
+
+        # Data error on single candidate logs warning and continues
+        mock_repo.create_trade.side_effect = ValueError("bad value")
+        assert (
+            screener._persist_created_trades([candidate], market_filter, "2025-02-28")
+            == 0
+        )
+
+        # SQLite OperationalError fails closed with RuntimeError
+        mock_repo.create_trade.side_effect = sqlite3.OperationalError(
+            "database is locked"
+        )
+        with pytest.raises(RuntimeError, match="Database unavailable saving trade"):
+            screener._persist_created_trades([candidate], market_filter, "2025-02-28")
+
+        # Happy path dispatches Telegram report
+        mock_repo.create_trade.side_effect = None
+        mock_repo.create_trade.return_value = 1
+        assert (
+            screener._persist_created_trades([candidate], market_filter, "2025-02-28")
+            == 1
+        )
+        mock_telegram.send_dataframe.assert_called_once()

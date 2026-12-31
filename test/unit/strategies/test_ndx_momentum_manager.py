@@ -46,15 +46,11 @@ def test_check_entry_bull_regime(strategy, mock_trade_repo):
         ]
     )
 
-    # Mock no active positions
-    mock_trade_repo.get_by_status.return_value = []
-
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history, active_symbols=set())
 
     assert result is not None
-    assert "FILLED" in result
-    mock_trade_repo.update_trade.assert_called_once()
-    assert mock_trade_repo.update_trade.call_args[0][1]["status"] == TradeStatus.ACTIVE
+    assert "FILLED" in result.message
+    assert result.updates["status"] == TradeStatus.ACTIVE
 
 
 def test_check_entry_lookahead_rejection(strategy, mock_trade_repo):
@@ -69,7 +65,7 @@ def test_check_entry_lookahead_rejection(strategy, mock_trade_repo):
     candle = pd.Series({"open": 100.0, "date": signal_date}, name=signal_date)
     history = pd.DataFrame([candle])
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history)
 
     assert result is None
 
@@ -90,14 +86,11 @@ def test_check_entry_bear_regime_rejection(strategy, mock_trade_repo):
         ]
     )
 
-    result = strategy.check_entry(trade, candle, history, mock_trade_repo)
+    result = strategy.check_entry(trade, candle, history)
 
     assert result is not None
-    assert "Combined Regime" in result
-    assert (
-        mock_trade_repo.update_trade.call_args[0][1]["status"]
-        == TradeStatus.INVALIDATED
-    )
+    assert "Combined Regime" in result.reason
+    assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 def test_manage_active_same_month_no_action(strategy, mock_trade_repo):
@@ -111,7 +104,7 @@ def test_manage_active_same_month_no_action(strategy, mock_trade_repo):
         }
     )
 
-    result = strategy.manage_active_trade(trade, df, mock_trade_repo)
+    result = strategy.manage_active_trade(trade, df)
     assert result is None
 
 
@@ -126,18 +119,19 @@ def test_manage_active_month_switch_dropped_symbol(strategy, mock_trade_repo):
         }
     )
 
-    # Mock strategy trades: AAPL is from Jan, but new leaders are MSFT and GOOG from Feb 1st
-    mock_trade_repo.get_all_by_strategy.return_value = [
-        {"symbol": "AAPL", "signal_context": '{"date": "2026-01-30"}'},
-        {"symbol": "MSFT", "signal_context": '{"date": "2026-02-01"}'},
-        {"symbol": "GOOG", "signal_context": '{"date": "2026-02-01"}'},
-    ]
+    latest_leaders = NDXMomentumTradeStrategy.extract_latest_leaders(
+        [
+            {"symbol": "AAPL", "signal_context": '{"date": "2026-01-30"}'},
+            {"symbol": "MSFT", "signal_context": '{"date": "2026-02-01"}'},
+            {"symbol": "GOOG", "signal_context": '{"date": "2026-02-01"}'},
+        ]
+    )
 
-    result = strategy.manage_active_trade(trade, df, mock_trade_repo)
+    result = strategy.manage_active_trade(trade, df, latest_leaders=latest_leaders)
 
     assert result is not None
-    assert "REBALANCE_EXIT" in result
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 105.0
+    assert "REBALANCE_EXIT" in result.message
+    assert result.updates["exit_price"] == 105.0
 
 
 def test_manage_active_month_switch_keep_leader(strategy, mock_trade_repo):
@@ -151,20 +145,15 @@ def test_manage_active_month_switch_keep_leader(strategy, mock_trade_repo):
         }
     )
 
-    # Mock strategy trades: AAPL is from Jan, but ALSO a leader in Feb
-    mock_trade_repo.get_all_by_strategy.return_value = [
-        {"symbol": "AAPL", "signal_context": '{"date": "2026-01-30"}'},  # Old
-        {
-            "symbol": "AAPL",
-            "signal_context": '{"date": "2026-02-01"}',
-        },  # New leader entry
-        {
-            "symbol": "MSFT",
-            "signal_context": '{"date": "2026-02-01"}',
-        },  # New leader entry
-    ]
+    latest_leaders = NDXMomentumTradeStrategy.extract_latest_leaders(
+        [
+            {"symbol": "AAPL", "signal_context": '{"date": "2026-01-30"}'},
+            {"symbol": "AAPL", "signal_context": '{"date": "2026-02-01"}'},
+            {"symbol": "MSFT", "signal_context": '{"date": "2026-02-01"}'},
+        ]
+    )
 
-    result = strategy.manage_active_trade(trade, df, mock_trade_repo)
+    result = strategy.manage_active_trade(trade, df, latest_leaders=latest_leaders)
 
     assert result is None  # Should NOT exit
 
@@ -178,7 +167,7 @@ def test_generate_orders(strategy, mock_trade_repo):
     }
     df = pd.DataFrame({"close": [100.0]})
 
-    orders = strategy.generate_orders(trade, df, 2000.0, mock_trade_repo)
+    orders = strategy.generate_orders(trade, df, 2000.0)
 
     assert orders is not None
     assert orders.quantity == 20

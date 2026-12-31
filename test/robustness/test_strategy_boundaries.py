@@ -44,11 +44,10 @@ def test_dip_buyer_entry_boundary_zero_range_candle(mock_trade_repo: MagicMock) 
         name=pd.Timestamp("2026-02-18"),
     )
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
         assert result is not None
-        assert "FILLED" in result
+        assert "FILLED" in result.message
+        assert result.updates["status"] == TradeStatus.ACTIVE
 
 
 @pytest.mark.tier1
@@ -74,13 +73,10 @@ def test_dip_buyer_entry_boundary_huge_gap_down(mock_trade_repo: MagicMock) -> N
         name=pd.Timestamp("2026-02-18"),
     )
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
         assert result is not None
-        assert "FILLED" in result
-        args, _ = mock_trade_repo.update_trade.call_args
-        assert args[1]["entry_price"] == 80.0  # Filled at actual Open price
+        assert "FILLED" in result.message
+        assert result.updates["entry_price"] == 80.0  # Filled at actual Open price
 
 
 @pytest.mark.tier1

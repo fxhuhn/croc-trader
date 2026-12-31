@@ -1,6 +1,7 @@
 """Unit tests for MCP screener and webhook inspection tools."""
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -23,7 +24,7 @@ def screener_app(tmp_path: Path) -> Flask:
 
     signals_db = str(tmp_path / "signals.db")
 
-    with sqlite3.connect(signals_db) as conn:
+    with closing(sqlite3.connect(signals_db)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE trades (

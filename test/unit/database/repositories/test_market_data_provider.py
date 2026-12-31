@@ -326,3 +326,55 @@ def test_get_batch_history_falls_back_to_db_when_request_predates_cache(
     )
     assert "AAPL" in spanning_batch
     assert len(spanning_batch["AAPL"]) == 4
+
+
+def test_run_cache_scope_loads_slices_and_clears_cache(
+    market_data_session: DatabaseSession,
+) -> None:
+    """Verifies run_cache_scope populates warm cache, serves slices, and clears on exit."""
+    provider = MarketDataProvider(market_data_session)
+    with patch(
+        "app.database.repositories.market_data_provider.get_current_us_trading_timestamp",
+        return_value=pd.Timestamp("2026-08-10"),
+    ):
+        with provider.run_cache_scope(days=30):
+            assert provider._in_memory_cache is not None
+            sliced = provider._slice_batch_from_cache(
+                ["AAPL", "UNKNOWN_SYM"], "2026-08-01", "2026-08-10"
+            )
+            assert sliced is not None
+            assert "AAPL" in sliced
+            assert "UNKNOWN_SYM" not in sliced
+
+            # Empty window after cache end returns {}
+            empty_slice = provider._slice_batch_from_cache(
+                ["AAPL"], "2026-08-20", "2026-08-25"
+            )
+            assert empty_slice == {}
+
+        # Cache must be released on context exit
+        assert provider._in_memory_cache is None
+
+
+def test_run_cache_scope_fails_closed_on_db_error(
+    market_data_session: DatabaseSession,
+) -> None:
+    """Verifies run_cache_scope raises MarketDataLoadError on SQLite failure."""
+    provider = MarketDataProvider(market_data_session)
+    with (
+        patch(
+            "pandas.read_sql_query",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ),
+        pytest.raises(MarketDataLoadError, match="Failed to preload daily market data"),
+    ):
+        with provider.run_cache_scope(days=30):
+            pass
+
+
+def test_get_latest_date_returns_none_on_db_error(tmp_path: Path) -> None:
+    """Verifies get_latest_date returns None cleanly when DB query raises OperationalError."""
+    corrupt_db = tmp_path / "corrupt_latest.db"
+    corrupt_db.write_bytes(b"corrupt")
+    provider = MarketDataProvider(DatabaseSession(str(corrupt_db)))
+    assert provider.get_latest_date() is None

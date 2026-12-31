@@ -119,19 +119,12 @@ def test_check_entry_fills_gap_down_on_next_trading_day(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
         # Act
-        result = strategy.check_entry(
-            created_trade_data, current_candle, history, mock_repository
-        )
+        result = strategy.check_entry(created_trade_data, current_candle, history)
 
     # Assert
     assert result is not None
-    assert "FILLED @ 98.00" in result  # Filled at Open because Open < Limit
-    mock_repository.update_trade.assert_called_once()
-
-    # Verify DB update call
-    call_args = mock_repository.update_trade.call_args
-    assert call_args[0][0] == dummy_id
-    payload = call_args[0][1]
+    assert "FILLED @ 98.00" in result.message  # Filled at Open because Open < Limit
+    payload = result.updates
     assert payload["status"] == TradeStatus.ACTIVE
     assert payload["entry_price"] == 98.0
     assert "signal_context" in payload
@@ -157,16 +150,12 @@ def test_check_entry_fills_intraday_limit(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
         # Act
-        result = strategy.check_entry(
-            created_trade_data, current_candle, history, mock_repository
-        )
+        result = strategy.check_entry(created_trade_data, current_candle, history)
 
     # Assert
     assert result is not None
-    assert "FILLED @ 100.00" in result  # Filled at Limit
-    mock_repository.update_trade.assert_called_once()
-    # Payload now includes signal_context
-    args = mock_repository.update_trade.call_args[0][1]
+    assert "FILLED @ 100.00" in result.message  # Filled at Limit
+    args = result.updates
     assert args["entry_price"] == 100.0
     assert "signal_context" in args
 
@@ -193,22 +182,13 @@ def test_check_entry_expires_if_missed_next_day(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
         # Act
-        result = strategy.check_entry(
-            created_trade_data, current_candle, history, mock_repository
-        )
+        result = strategy.check_entry(created_trade_data, current_candle, history)
 
     # Assert
     assert result is not None
-    assert "EXPIRED" in result
-    mock_repository.update_trade.assert_called_once()
-    assert (
-        mock_repository.update_trade.call_args[0][1]["status"]
-        == TradeStatus.INVALIDATED
-    )
-    assert (
-        mock_repository.update_trade.call_args[0][1]["exit_reason"]
-        == ExitReason.INVALIDATED
-    )
+    assert "EXPIRED" in result.message
+    assert result.updates["status"] == TradeStatus.INVALIDATED
+    assert result.updates["exit_reason"] == ExitReason.INVALIDATED
 
 
 def test_check_entry_ignores_same_day_check(
@@ -228,13 +208,10 @@ def test_check_entry_ignores_same_day_check(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
         # Act
-        result = strategy.check_entry(
-            created_trade_data, candle, history, mock_repository
-        )
+        result = strategy.check_entry(created_trade_data, candle, history)
 
     # Assert
     assert result is None  # Should skip waiting for next day
-    mock_repository.update_trade.assert_not_called()
 
 
 def test_check_entry_respects_holidays_checks_next_business_day(
@@ -271,13 +248,11 @@ def test_check_entry_respects_holidays_checks_next_business_day(
         side_effect=mock_is_holiday,
     ):
         # Act
-        result = strategy.check_entry(
-            created_trade_data, current_candle, history, mock_repository
-        )
+        result = strategy.check_entry(created_trade_data, current_candle, history)
 
     # Assert
     assert result is not None
-    assert "FILLED" in result
+    assert "FILLED" in result.message
 
 
 # 2. EXIT LOGIC TESTS (CRITICAL)
@@ -311,18 +286,13 @@ def test_manage_active_trade_exits_on_green_sequence(
     with patch(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
-        result = strategy.manage_active_trade(
-            active_trade_data, df_history, mock_repository
-        )
+        result = strategy.manage_active_trade(active_trade_data, df_history)
 
     # Assert
     assert result is not None
-    assert "GREEN_SEQUENCE" in result
-    assert "105.00" in result  # Must exit at Wed OPEN (105.0)
-
-    # Verify DB
-    mock_repository.update_trade.assert_called_once()
-    args = mock_repository.update_trade.call_args[0][1]
+    assert "GREEN_SEQUENCE" in result.message
+    assert "105.00" in result.message  # Must exit at Wed OPEN (105.0)
+    args = result.updates
     assert args["status"] == TradeStatus.CLOSED
     assert args["exit_date"] == "2026-01-07 00:00:00"
     assert args["exit_price"] == 105.0
@@ -347,11 +317,9 @@ def test_manage_active_trade_holds_if_second_green_is_today(
     with patch(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
-        result = strategy.manage_active_trade(
-            active_trade_data, df_history, mock_repository
-        )
+        result = strategy.manage_active_trade(active_trade_data, df_history)
 
-    assert result is None  # Hold
+    assert result is None or "Update Green Candle Count" in result.reason  # Hold
 
 
 def test_manage_active_trade_exits_friday_close(
@@ -371,13 +339,11 @@ def test_manage_active_trade_exits_friday_close(
     with patch(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
-        result = strategy.manage_active_trade(
-            active_trade_data, df_history, mock_repository
-        )
+        result = strategy.manage_active_trade(active_trade_data, df_history)
 
     assert result is not None
-    assert "TIME_STOP" in result
-    assert "102.00" in result
+    assert "TIME_STOP" in result.message
+    assert "102.00" in result.message
 
 
 def test_manage_active_trade_exits_thursday_if_friday_holiday(
@@ -401,13 +367,11 @@ def test_manage_active_trade_exits_thursday_if_friday_holiday(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday",
         side_effect=mock_is_holiday,
     ):
-        result = strategy.manage_active_trade(
-            active_trade_data, df_history, mock_repository
-        )
+        result = strategy.manage_active_trade(active_trade_data, df_history)
 
     assert result is not None
-    assert "TIME_STOP" in result
-    assert "101.00" in result  # Thu Close
+    assert "TIME_STOP" in result.message
+    assert "101.00" in result.message  # Thu Close
 
 
 def test_green_sequence_resets_on_red_candle(
@@ -430,11 +394,11 @@ def test_green_sequence_resets_on_red_candle(
     with patch(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
-        result = strategy.manage_active_trade(
-            active_trade_data, df_history, mock_repository
-        )
+        result = strategy.manage_active_trade(active_trade_data, df_history)
 
-    assert result is None  # 2 consecutive greens required. We have Red, Green.
+    assert (
+        result is None or "Update Green Candle Count" in result.reason
+    )  # 2 consecutive greens required. We have Red, Green.
 
 
 # 3. EDGE CASES & SAFETY
@@ -452,9 +416,7 @@ def test_check_entry_handles_zero_price_data(
     with patch(
         "app.tools.market_holidays.MarketHolidayChecker.is_holiday", return_value=False
     ):
-        result = strategy.check_entry(
-            created_trade_data, candle, history, mock_repository
-        )
+        result = strategy.check_entry(created_trade_data, candle, history)
 
     assert result is None  # Should be ignored or safe
 
@@ -467,7 +429,5 @@ def test_manage_active_trade_handles_empty_history(
     """Empty history should assume no action."""
     df_history = pd.DataFrame()  # Empty
 
-    result = strategy.manage_active_trade(
-        active_trade_data, df_history, mock_repository
-    )
+    result = strategy.manage_active_trade(active_trade_data, df_history)
     assert result is None

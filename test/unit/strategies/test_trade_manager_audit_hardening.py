@@ -333,100 +333,27 @@ class TestNDXMomentumTypedCache:
         # Assert
         assert strategy._rebalance_cache is None
 
-    def test_rebalance_cache_is_typed_dataclass_after_first_rebalance(
-        self,
-    ) -> None:
-        """Verifies that after a rebalance call, cache is a _RebalanceCache instance."""
-        # Arrange
-        strategy = NDXMomentumTradeStrategy()
-        mock_repo = MagicMock()
-        mock_repo.get_all_by_strategy.return_value = [
+    def test_extract_latest_leaders_returns_latest_date_symbols(self) -> None:
+        """Verifies extract_latest_leaders deterministically selects the latest signal date."""
+        trades = [
+            {
+                "symbol": "OLD",
+                "signal_context": json.dumps({"date": "2025-12-31"}),
+                "strategy": "NDXMomentum",
+            },
             {
                 "symbol": "AAPL",
                 "signal_context": json.dumps({"date": "2026-01-31"}),
                 "strategy": "NDXMomentum",
-            }
-        ]
-        trade = {
-            "id": 1,
-            "symbol": "NVDA",
-            "strategy": "NDXMomentum",
-            "entry_date": "2026-01-15",
-            "current_size": 10,
-            "signal_context": json.dumps({"date": "2026-01-31"}),
-        }
-        history = _make_history(
-            [
-                {
-                    "date": "2026-01-31",
-                    "open": 800.0,
-                    "high": 820.0,
-                    "low": 795.0,
-                    "close": 815.0,
-                },
-                {
-                    "date": "2026-02-03",
-                    "open": 810.0,
-                    "high": 830.0,
-                    "low": 805.0,
-                    "close": 825.0,
-                },
-            ]
-        )
-
-        # Act
-        strategy.manage_active_trade(trade, history, mock_repo)
-
-        # Assert
-        assert isinstance(strategy._rebalance_cache, _RebalanceCache)
-        assert strategy._rebalance_cache.cache_key.startswith("latest_leaders_")
-
-    def test_rebalance_cache_is_reused_on_same_date(self) -> None:
-        """Verifies the DB is only queried once per rebalance date."""
-        # Arrange
-        strategy = NDXMomentumTradeStrategy()
-        mock_repo = MagicMock()
-        mock_repo.get_all_by_strategy.return_value = [
+            },
             {
-                "symbol": "AAPL",
+                "symbol": "MSFT",
                 "signal_context": json.dumps({"date": "2026-01-31"}),
                 "strategy": "NDXMomentum",
-            }
+            },
         ]
-        history = _make_history(
-            [
-                {
-                    "date": "2026-01-31",
-                    "open": 800.0,
-                    "high": 820.0,
-                    "low": 795.0,
-                    "close": 815.0,
-                },
-                {
-                    "date": "2026-02-03",
-                    "open": 810.0,
-                    "high": 830.0,
-                    "low": 805.0,
-                    "close": 825.0,
-                },
-            ]
-        )
-        trade = {
-            "id": 1,
-            "symbol": "NVDA",
-            "strategy": "NDXMomentum",
-            "entry_date": "2026-01-15",
-            "current_size": 10,
-            "signal_context": json.dumps({"date": "2026-01-31"}),
-        }
-        trade_b = dict(trade) | {"id": 2, "symbol": "MSFT"}
-
-        # Act — two calls on the same rebalance date
-        strategy.manage_active_trade(trade, history, mock_repo)
-        strategy.manage_active_trade(trade_b, history, mock_repo)
-
-        # Assert — DB only queried once (cache reused on second call)
-        assert mock_repo.get_all_by_strategy.call_count == 1
+        leaders = NDXMomentumTradeStrategy.extract_latest_leaders(trades)
+        assert leaders == {"AAPL", "MSFT"}
 
     def test_two_strategy_instances_have_independent_caches(self) -> None:
         """Verifies class-level attribute does not create shared state between instances."""

@@ -42,17 +42,13 @@ def test_check_entry_limit_hit(strategy, mock_trade_repo):
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
         # Act
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         # Assert
         assert result is not None
-        assert "FILLED" in result
-        mock_trade_repo.update_trade.assert_called_once()
-        args, kwargs = mock_trade_repo.update_trade.call_args
-        assert args[1]["status"] == TradeStatus.ACTIVE
-        assert args[1]["entry_price"] == 100.0
+        assert "FILLED" in result.message
+        assert result.updates["status"] == TradeStatus.ACTIVE
+        assert result.updates["entry_price"] == 100.0
 
 
 def test_check_entry_gap_down_fill(strategy, mock_trade_repo):
@@ -70,12 +66,10 @@ def test_check_entry_gap_down_fill(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        assert mock_trade_repo.update_trade.call_args[0][1]["entry_price"] == 95.0
+        assert result.updates["entry_price"] == 95.0
 
 
 def test_check_entry_expired(strategy, mock_trade_repo):
@@ -98,16 +92,11 @@ def test_check_entry_expired(strategy, mock_trade_repo):
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        assert "Missed Entry Window" in result
-        assert (
-            mock_trade_repo.update_trade.call_args[0][1]["status"]
-            == TradeStatus.INVALIDATED
-        )
+        assert "Missed Entry Window" in result.reason
+        assert result.updates["status"] == TradeStatus.INVALIDATED
 
 
 def test_manage_active_target_hit(strategy, mock_trade_repo):
@@ -132,13 +121,11 @@ def test_manage_active_target_hit(strategy, mock_trade_repo):
         name=pd.Timestamp("2026-02-19"),
     )
 
-    result = strategy.manage_active_trade(
-        trade, pd.DataFrame([candle]), mock_trade_repo
-    )
+    result = strategy.manage_active_trade(trade, pd.DataFrame([candle]))
 
     assert result is not None
-    assert "TARGET_HIT" in result
-    assert mock_trade_repo.update_trade.call_args[0][1]["exit_price"] == 110.0
+    assert "TARGET_HIT" in result.message
+    assert result.updates["exit_price"] == 110.0
 
 
 def test_manage_active_time_stop(strategy, mock_trade_repo):
@@ -156,14 +143,11 @@ def test_manage_active_time_stop(strategy, mock_trade_repo):
         }
     )
 
-    result = strategy.manage_active_trade(trade, dataframe, mock_trade_repo)
+    result = strategy.manage_active_trade(trade, dataframe)
 
     assert result is not None
-    assert "TIME_STOP" in result
-    assert (
-        mock_trade_repo.update_trade.call_args[0][1]["exit_reason"]
-        == ExitReason.TIME_STOP
-    )
+    assert "TIME_STOP" in result.message
+    assert result.updates["exit_reason"] == ExitReason.TIME_STOP
 
 
 def test_generate_orders(strategy, mock_trade_repo):
@@ -171,7 +155,7 @@ def test_generate_orders(strategy, mock_trade_repo):
     trade = {"symbol": "AAPL", "entry_price": 100.0, "initial_size": 10}
 
     dataframe_history = pd.DataFrame([pd.Series({"high": 98.49})])
-    orders = strategy.generate_orders(trade, dataframe_history, 2000.0, mock_trade_repo)
+    orders = strategy.generate_orders(trade, dataframe_history, 2000.0)
 
     assert orders is not None
     assert orders.symbol == "AAPL"
@@ -191,7 +175,7 @@ def test_generate_orders_active_trade(strategy, mock_trade_repo):
     }
 
     dataframe_history = pd.DataFrame([pd.Series({"high": 98.49})])
-    orders = strategy.generate_orders(trade, dataframe_history, 2000.0, mock_trade_repo)
+    orders = strategy.generate_orders(trade, dataframe_history, 2000.0)
 
     assert orders is not None
     assert orders.symbol == "AAPL"
@@ -229,7 +213,7 @@ def test_generate_orders_active_trade_time_stop(strategy, mock_trade_repo):
         }
     )
 
-    orders = strategy.generate_orders(trade, dataframe_history, 2000.0, mock_trade_repo)
+    orders = strategy.generate_orders(trade, dataframe_history, 2000.0)
 
     assert orders is not None
     assert orders.symbol == "AAPL"
@@ -250,9 +234,7 @@ def test_dip_buyer_check_entry_zero_limit_and_stale(strategy, mock_trade_repo) -
     """Tests check_entry returns None for zero limit price or rejects when stale."""
     candle = pd.Series({"date": pd.Timestamp("2026-02-18"), "open": 100.0, "low": 95.0})
     assert (
-        strategy.check_entry(
-            {"entry_price": 0.0}, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        strategy.check_entry({"entry_price": 0.0}, candle, pd.DataFrame([candle]))
         is None
     )
 
@@ -263,11 +245,9 @@ def test_dip_buyer_check_entry_zero_limit_and_stale(strategy, mock_trade_repo) -
         "signal_context": '{"date": "2026-02-10"}',
     }
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=2):
-        result = strategy.check_entry(
-            trade_stale, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade_stale, candle, pd.DataFrame([candle]))
         assert result is not None
-        assert "REJECTED" in result or "INVALIDATED" in result
+        assert "REJECTED" in result.message or "INVALIDATED" in result.message
 
 
 def test_dip_buyer_manage_active_early_date(strategy, mock_trade_repo) -> None:
@@ -344,13 +324,10 @@ def test_check_entry_standard_fill_with_atr_target(strategy, mock_trade_repo) ->
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        mock_trade_repo.update_trade.assert_called_once()
-        updates = mock_trade_repo.update_trade.call_args[0][1]
+        updates = result.updates
         assert updates["status"] == TradeStatus.ACTIVE
         assert updates["entry_price"] == 95.0
         assert updates["current_target"] == 99.0  # 95.0 + (0.8 * 5.0)
@@ -379,13 +356,10 @@ def test_check_entry_gap_down_fill_calculates_lower_target(
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        mock_trade_repo.update_trade.assert_called_once()
-        updates = mock_trade_repo.update_trade.call_args[0][1]
+        updates = result.updates
         assert updates["status"] == TradeStatus.ACTIVE
         assert updates["entry_price"] == 92.0
         assert updates["current_target"] == 96.0  # 92.0 + (0.8 * 5.0)
@@ -412,13 +386,10 @@ def test_check_entry_nbis_production_gap_down_replay(strategy, mock_trade_repo) 
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        mock_trade_repo.update_trade.assert_called_once()
-        updates = mock_trade_repo.update_trade.call_args[0][1]
+        updates = result.updates
         assert updates["entry_price"] == 204.98
         # 204.98 + (0.8 * 14.57) = 204.98 + 11.656 = 216.636 -> 216.64
         assert updates["current_target"] == 216.64
@@ -445,13 +416,10 @@ def test_check_entry_sndk_production_gap_down_replay(strategy, mock_trade_repo) 
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        mock_trade_repo.update_trade.assert_called_once()
-        updates = mock_trade_repo.update_trade.call_args[0][1]
+        updates = result.updates
         assert updates["entry_price"] == 1521.53
         # 1521.53 + (0.8 * 98.91) = 1521.53 + 79.128 = 1600.658 -> 1600.66 (or 1600.65 depending on exact float)
         assert updates["current_target"] == round(1521.53 + (0.8 * 98.91), 2)
@@ -478,12 +446,10 @@ def test_check_entry_extreme_gap_down_robustness(strategy, mock_trade_repo) -> N
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        updates = mock_trade_repo.update_trade.call_args[0][1]
+        updates = result.updates
         assert updates["entry_price"] == 80.0
         assert updates["current_target"] == 88.0  # 80.0 + (0.8 * 10.0)
 
@@ -509,12 +475,10 @@ def test_check_entry_setup_atr_alias_fallback(strategy, mock_trade_repo) -> None
     )
 
     with patch.object(strategy, "_get_trading_days_post_signal", return_value=1):
-        result = strategy.check_entry(
-            trade, candle, pd.DataFrame([candle]), mock_trade_repo
-        )
+        result = strategy.check_entry(trade, candle, pd.DataFrame([candle]))
 
         assert result is not None
-        updates = mock_trade_repo.update_trade.call_args[0][1]
+        updates = result.updates
         assert updates["entry_price"] == 46.0
         assert updates["current_target"] == 49.2  # 46.0 + (0.8 * 4.0)
 

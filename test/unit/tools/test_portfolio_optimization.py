@@ -157,3 +157,44 @@ def test_build_covariance_matrix_shrinkage_with_nans() -> None:
     assert cov[0, 0] > 0.0
     assert cov[1, 1] > 0.0
     assert pytest.approx(cov[0, 1]) == cov[1, 0]
+
+
+def test_portfolio_optimization_boundary_and_fallback_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Covers empty inputs, single-strategy covariance, zero-variance risk, and SLSQP fallback."""
+    from scipy.optimize import OptimizeResult
+
+    # Empty / short / single-column covariance matrix
+    assert build_covariance_matrix(pd.DataFrame()).shape == (0, 0)
+    short_df = pd.DataFrame({"A": [0.01], "B": [0.02]})
+    assert build_covariance_matrix(short_df).shape == (2, 2)
+    single_df = pd.DataFrame({"A": [0.01, 0.02, -0.01, 0.03, 0.01, 0.02]})
+    single_cov = build_covariance_matrix(single_df, shrinkage_threshold=2)
+    assert single_cov.shape == (1, 1)
+
+    # Risk contributions: empty and zero-variance
+    mcr_e, trc_e, prc_e = calculate_risk_contributions(np.array([]), np.empty((0, 0)))
+    assert len(mcr_e) == len(trc_e) == len(prc_e) == 0
+
+    _, _, prc_zero = calculate_risk_contributions(
+        np.array([0.5, 0.5]), np.zeros((2, 2))
+    )
+    assert np.allclose(prc_zero, [50.0, 50.0])
+
+    # Max-Sharpe: empty and non-positive expected returns
+    assert len(optimize_max_sharpe_weights(np.array([]), np.empty((0, 0)))) == 0
+    neg_w = optimize_max_sharpe_weights(np.array([-0.01, 0.0]), np.eye(2) * 0.01)
+    assert np.allclose(neg_w, [0.5, 0.5])
+
+    # SLSQP failure fallback for both Max-Sharpe and Risk Parity
+    failed_result = OptimizeResult(x=np.array([0.0, 0.0]), success=False)
+    monkeypatch.setattr(
+        "app.tools.portfolio_optimization.minimize",
+        lambda *args, **kwargs: failed_result,
+    )
+    ms_fallback = optimize_max_sharpe_weights(np.array([0.05, 0.08]), np.eye(2) * 0.01)
+    assert np.allclose(ms_fallback, [0.5, 0.5])
+
+    rp_fallback = optimize_risk_parity_weights(np.eye(2) * 0.01)
+    assert np.allclose(rp_fallback, [0.5, 0.5])

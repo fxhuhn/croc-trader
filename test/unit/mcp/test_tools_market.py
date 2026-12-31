@@ -1,6 +1,7 @@
 """Unit tests for MCP market data tools."""
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -22,7 +23,7 @@ def market_app(tmp_path: Path) -> Flask:
 
     stocks_db = str(tmp_path / "stocks.db")
 
-    with sqlite3.connect(stocks_db) as conn:
+    with closing(sqlite3.connect(stocks_db)) as conn, conn:
         conn.execute(
             """
             CREATE TABLE market_prices (
