@@ -151,10 +151,19 @@ jobs:
 
       - name: Push Docker image
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          PUSHED=0
+          while IFS= read -r tag || [ -n "$tag" ]; do
+            [ -z "$tag" ] && continue
+            echo "Pushing ${tag}..."
+            docker push "$tag"
+            PUSHED=$((PUSHED + 1))
+          done <<< "$IMAGE_TAGS"
+
+          if [ "$PUSHED" -eq 0 ]; then
+            echo "::error::No image tags found to push."
+            exit 1
+          fi
