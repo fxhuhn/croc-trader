@@ -3,7 +3,7 @@ import logging
 import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -28,6 +28,7 @@ from app.tools.trading_calendar import (
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 500
+STALE_DELISTING_THRESHOLD_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,21 @@ class _TradingViewFallbackContext:
     today_str: str
     max_completed_date: str | None
     allow_yahoo_discovery: bool = False
+
+
+def is_stale_history(
+    latest_bar_date: str,
+    reference_trading_date: str,
+    *,
+    max_age_days: int = STALE_DELISTING_THRESHOLD_DAYS,
+) -> bool:
+    """Returns True when latest_bar_date is older than reference_trading_date by more than max_age_days."""
+    try:
+        latest = date.fromisoformat(latest_bar_date)
+        reference = date.fromisoformat(reference_trading_date)
+    except ValueError:
+        return False
+    return (reference - latest).days > max_age_days
 
 
 def _is_protected_from_blacklist(symbol: str, traded_symbols: set[str]) -> bool:
@@ -283,13 +299,13 @@ class MarketDataUpdater:
         return symbol_prices, symbol_max_date, has_integrity_error
 
     def _get_protected_traded_symbols(self) -> set[str]:
-        """Returns uppercase traded symbols that must not be auto-blacklisted."""
+        """Returns uppercase active/created trade symbols that must not be auto-blacklisted."""
         if self.trade_repository is None:
             return set()
         return {
-            str(symbol).strip().upper()
-            for symbol in self.trade_repository.get_all_traded_symbols()
-            if symbol
+            str(trade["symbol"]).strip().upper()
+            for trade in self.trade_repository.get_active_trades()
+            if trade.get("symbol")
         }
 
     def _ignore_unprotected_symbols(
@@ -532,12 +548,19 @@ class MarketDataUpdater:
         symbols_without_data: list[str],
         *,
         full_reload: bool,
+        stale_delisted_symbols: list[tuple[str, str]] | None = None,
     ) -> int:
         """Persists collected TradingView fallback prices and blacklist updates in batch."""
         if full_reload:
             self._ignore_unprotected_symbols(
                 symbols_without_data, "No Data (Yahoo & TradingView)"
             )
+        if stale_delisted_symbols:
+            for symbol, latest_bar_date in stale_delisted_symbols:
+                self._ignore_unprotected_symbols(
+                    [symbol],
+                    f"Delisted / Stale (last bar {latest_bar_date})",
+                )
 
         if not collected_prices:
             return 0
@@ -578,6 +601,7 @@ class MarketDataUpdater:
         total_symbols = len(failed_symbols)
         collected_prices: list[MarketPrice] = []
         symbols_without_data: list[str] = []
+        stale_delisted_symbols: list[tuple[str, str]] = []
 
         fallback_context = _TradingViewFallbackContext(
             number_of_bars=number_of_bars,
@@ -609,13 +633,22 @@ class MarketDataUpdater:
                 )
                 continue
 
-            if symbol_prices:
-                collected_prices.extend(symbol_prices)
-            else:
+            if not symbol_prices:
                 symbols_without_data.append(symbol)
+                continue
+
+            latest_bar_date = max(price.date for price in symbol_prices)
+            if not allow_yahoo_discovery and is_stale_history(
+                latest_bar_date, max_completed_date
+            ):
+                stale_delisted_symbols.append((symbol, latest_bar_date))
+                continue
+
+            collected_prices.extend(symbol_prices)
 
         return self._persist_tradingview_batch(
             collected_prices,
             symbols_without_data,
             full_reload=full_reload,
+            stale_delisted_symbols=stale_delisted_symbols,
         )

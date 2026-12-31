@@ -12,6 +12,7 @@ from app.services.market.tv_provider import TradingViewDataProvider
 from app.services.market.updater import (
     MarketDataUpdater,
     _TradingViewFallbackContext,
+    is_stale_history,
 )
 from app.tools.trading_calendar import get_last_completed_us_trading_date
 
@@ -237,6 +238,8 @@ def test_fallback_to_tradingview_batches_persistence_and_isolates_symbol_error()
     updater.repo.delete_superseded_prices.return_value = 2
     updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
 
+    recent_date = get_last_completed_us_trading_date().strftime("%Y-%m-%d")
+
     def fake_tv_history(
         symbol: str,
         number_of_bars: int = 15,
@@ -249,7 +252,7 @@ def test_fallback_to_tradingview_batches_persistence_and_isolates_symbol_error()
             return []
         return [
             {
-                "date": "2026-08-01",
+                "date": recent_date,
                 "open": 100.0,
                 "high": 105.0,
                 "low": 99.0,
@@ -271,7 +274,7 @@ def test_fallback_to_tradingview_batches_persistence_and_isolates_symbol_error()
     persisted_records = updater.repo.save_bulk_prices.call_args[0][0]
     assert [item.symbol for item in persisted_records] == ["AAPL", "MSFT"]
     updater.repo.delete_superseded_prices.assert_called_once_with(
-        [("AAPL", "2026-08-01"), ("MSFT", "2026-08-01")],
+        [("AAPL", recent_date), ("MSFT", recent_date)],
         provider="yahoo",
     )
     updater.repo.ignore_symbol.assert_called_once_with(
@@ -287,10 +290,11 @@ def test_fallback_to_tradingview_propagates_sqlite_operational_error() -> None:
     updater.repo.save_bulk_prices.side_effect = sqlite3.OperationalError(
         "disk I/O error"
     )
+    recent_date = get_last_completed_us_trading_date().strftime("%Y-%m-%d")
     updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
     updater.tv_provider.fetch_symbol_history.return_value = [
         {
-            "date": "2026-08-01",
+            "date": recent_date,
             "open": 100.0,
             "high": 105.0,
             "low": 99.0,
@@ -515,7 +519,7 @@ def test_blacklist_protects_futures_and_traded_symbols_in_full_reload(
     updater = MarketDataUpdater(session)
     updater.repo = MagicMock(spec=MarketRepository)
     updater.trade_repository = MagicMock()
-    updater.trade_repository.get_all_traded_symbols.return_value = ["ACTIVE_POS"]
+    updater.trade_repository.get_active_trades.return_value = [{"symbol": "ACTIVE_POS"}]
     updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
     updater.tv_provider.fetch_symbol_history.return_value = []
 
@@ -530,3 +534,131 @@ def test_blacklist_protects_futures_and_traded_symbols_in_full_reload(
         call.args[0] for call in updater.repo.ignore_symbol.call_args_list
     ]
     assert ignored_symbols == ["DEAD_STOCK"]
+
+
+@pytest.mark.tier1
+@pytest.mark.parametrize(
+    ("latest_bar_date", "reference_date", "expected"),
+    [
+        ("2026-12-30", "2026-12-30", False),
+        ("2026-11-30", "2026-12-30", False),
+        ("2026-11-29", "2026-12-30", True),
+        ("2026-08-04", "2026-12-30", True),
+        ("invalid-date", "2026-12-30", False),
+    ],
+)
+def test_is_stale_history_boundaries(
+    latest_bar_date: str, reference_date: str, expected: bool
+) -> None:
+    assert is_stale_history(latest_bar_date, reference_date) is expected
+
+
+@pytest.mark.tier1
+def test_fallback_blacklists_stale_delisted_symbol_and_persists_fresh_symbol() -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.trade_repository = MagicMock()
+    updater.trade_repository.get_active_trades.return_value = []
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+
+    recent_date = get_last_completed_us_trading_date().strftime("%Y-%m-%d")
+
+    def fake_tv_history(
+        symbol: str,
+        number_of_bars: int = 15,
+        *,
+        allow_yahoo_discovery: bool = True,
+    ) -> list[dict[str, object]]:
+        bar_date = "2026-08-04" if symbol == "EA" else recent_date
+        return [
+            {
+                "date": bar_date,
+                "open": 100.0,
+                "high": 105.0,
+                "low": 99.0,
+                "close": 102.0,
+                "volume": 1000,
+            }
+        ]
+
+    updater.tv_provider.fetch_symbol_history.side_effect = fake_tv_history
+
+    saved = updater._fallback_to_tradingview(
+        ["EA", "EQR"],
+        full_reload=False,
+        ignore_today=False,
+        allow_yahoo_discovery=False,
+    )
+
+    assert saved == 1
+    updater.repo.save_bulk_prices.assert_called_once()
+    persisted_symbols = [
+        item.symbol for item in updater.repo.save_bulk_prices.call_args[0][0]
+    ]
+    assert persisted_symbols == ["EQR"]
+    updater.repo.ignore_symbol.assert_called_once_with(
+        "EA", "Delisted / Stale (last bar 2026-08-04)"
+    )
+
+
+@pytest.mark.tier1
+def test_fallback_stale_delisting_protects_futures_and_active_trades_only() -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.trade_repository = MagicMock()
+    updater.trade_repository.get_active_trades.return_value = [{"symbol": "OPEN_POS"}]
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+    updater.tv_provider.fetch_symbol_history.return_value = [
+        {
+            "date": "2026-08-04",
+            "open": 100.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 102.0,
+            "volume": 1000,
+        }
+    ]
+
+    saved = updater._fallback_to_tradingview(
+        ["MNQ=F", "OPEN_POS", "OLD_CLOSED_EA"],
+        full_reload=False,
+        ignore_today=False,
+        allow_yahoo_discovery=False,
+    )
+
+    assert saved == 0
+    updater.repo.save_bulk_prices.assert_not_called()
+    ignored_symbols = [
+        call.args[0] for call in updater.repo.ignore_symbol.call_args_list
+    ]
+    assert ignored_symbols == ["OLD_CLOSED_EA"]
+
+
+@pytest.mark.tier1
+def test_direct_tradingview_mode_does_not_auto_blacklist_stale_bars() -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+    updater.tv_provider.fetch_symbol_history.return_value = [
+        {
+            "date": "2026-08-04",
+            "open": 100.0,
+            "high": 105.0,
+            "low": 99.0,
+            "close": 102.0,
+            "volume": 1000,
+        }
+    ]
+
+    saved = updater._fallback_to_tradingview(
+        ["EA"],
+        full_reload=False,
+        ignore_today=False,
+        allow_yahoo_discovery=True,
+    )
+
+    assert saved == 1
+    updater.repo.ignore_symbol.assert_not_called()
