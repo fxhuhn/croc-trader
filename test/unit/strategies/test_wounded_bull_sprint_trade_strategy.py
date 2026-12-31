@@ -619,20 +619,36 @@ def test_wbs_entry_blocking_conditions_normalization_reasons_and_filter_injectio
         is None
     )
 
-    # Case/whitespace-normalized duplicate -> exact reason
+    # Case/whitespace-normalized duplicate -> exact reason and exit_date
     dup = strategy._check_entry_blocking_conditions(
         trade, "2026-07-21", history, {"  AAPL  "}
     )
     assert dup is not None
     assert dup.reason == "REJECTED: Position already active"
+    assert dup.updates["exit_date"] == "2026-07-21"
     custom_filter.get_related_symbols.assert_called_with("AAPL")
 
-    # Exact capacity reached -> exact reason
+    # Exact capacity reached -> exact reason and exit_date
     cap = strategy._check_entry_blocking_conditions(
         trade, "2026-07-21", history, {"MSFT", "NVDA"}
     )
     assert cap is not None
     assert cap.reason == "REJECTED: Max positions reached"
+    assert cap.updates["exit_date"] == "2026-07-21"
+
+    # Expired (> 1 trading day post signal) -> exact exit_date
+    expired_history = pd.DataFrame(
+        [
+            {"date": "2026-07-20", "open": 100.0, "close": 100.0},
+            {"date": "2026-07-21", "open": 101.0, "close": 101.0},
+            {"date": "2026-07-22", "open": 102.0, "close": 102.0},
+        ]
+    )
+    exp = strategy._check_entry_blocking_conditions(
+        trade, "2026-07-22", expired_history, set()
+    )
+    assert exp is not None
+    assert exp.updates["exit_date"] == "2026-07-22"
 
     # Under capacity, non-duplicate, exactly 1 trading day post signal -> allowed (None)
     assert (
@@ -646,8 +662,25 @@ def test_wbs_entry_blocking_conditions_normalization_reasons_and_filter_injectio
     default_strategy = WoundedBullSprintTradeStrategy()
     assert default_strategy.max_holding_bars == 6
     assert default_strategy.max_positions == 5
-    # Default evaluate_wbs_exit args
+    # Default evaluate_wbs_exit args (is_setup_today defaults to False -> clexit triggers)
     assert evaluate_wbs_exit(6, 100.0, 105.0) == (True, "TE")
+    assert evaluate_wbs_exit(1, 110.0, 105.0) == (True, "clexit")
+
+    # calculate_wbs_bars_held: entry_date=None with non-empty series AND valid date with empty series
+    import datetime
+
+    from app.services.trade_manager.strategies.wounded_bull_sprint import (
+        calculate_wbs_bars_held,
+    )
+
+    non_empty_dates = pd.Series(pd.to_datetime(["2026-07-20", "2026-07-21"]))
+    assert calculate_wbs_bars_held(None, non_empty_dates) == 0
+    assert (
+        calculate_wbs_bars_held(
+            datetime.date(2026, 7, 20), pd.Series(dtype="datetime64[ns]")
+        )
+        == 0
+    )
 
 
 def test_wbs_build_exit_transition_and_evaluate_wbs_exit_boundaries() -> None:

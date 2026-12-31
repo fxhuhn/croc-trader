@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
@@ -119,3 +119,33 @@ def test_list_order_csv_files(
     finally:
         if test_file.exists():
             test_file.unlink()
+
+
+def test_mcp_orders_missing_db_status_filter_and_error_paths(
+    orders_app: Flask, tmp_path: Path
+) -> None:
+    """Covers status filter, missing trading.db fallback, and exception handling."""
+    with orders_app.app_context():
+        filtered = get_broker_active_orders(status="Submitted")
+        assert len(filtered) == 1
+
+        # Missing trading.db -> empty lists
+        orders_app.config["APP_CONFIG"].get_db_path.side_effect = lambda name: str(
+            tmp_path / "does_not_exist.db"
+        )
+        assert get_broker_active_orders() == []
+        assert get_broker_settlements() == []
+
+    # Exception in _get_broker_repository / list_order_csv_files returns []
+    with (
+        orders_app.app_context(),
+        patch(
+            "app.mcp.tools.orders.get_database_path",
+            side_effect=RuntimeError("config boom"),
+        ),
+    ):
+        assert get_broker_active_orders() == []
+        assert get_broker_settlements() == []
+
+    with patch("app.mcp.tools.orders.Path.exists", side_effect=OSError("disk error")):
+        assert list_order_csv_files() == []

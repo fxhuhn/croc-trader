@@ -393,3 +393,30 @@ def test_get_precheck_candidates_formats_filters_and_limits(
             "status": "QUALIFIED",
         }
     ]
+
+
+def test_dip_buyer_resolve_target_date_and_empty_pipeline_edges(
+    strategy: DipBuyerStrategy,
+) -> None:
+    """Covers days-offset resolution, invalid date string, and empty/missing-date calculation guards."""
+    dates = pd.date_range("2026-01-01", periods=10, freq="B")
+    closes = pd.DataFrame({"AAPL": [100.0 + i for i in range(10)]}, index=dates)
+
+    # days offset resolves historical bar
+    assert (
+        strategy._resolve_target_date(closes, analysis_date=None, days=2) == dates[-3]
+    )
+    # invalid date string returns None
+    assert strategy._resolve_target_date(closes, analysis_date="not-a-date") is None
+
+    # target_date dropped when all NaN on that day
+    nan_closes = closes.copy()
+    nan_closes.iloc[-1] = float("nan")
+    market_data = {
+        "close": nan_closes,
+        "high": nan_closes,
+        "low": nan_closes,
+        "open": nan_closes,
+        "volume": pd.DataFrame({"AAPL": [1_000_000] * 10}, index=dates),
+    }
+    assert strategy._calculate_signals(market_data, dates[-1]).empty

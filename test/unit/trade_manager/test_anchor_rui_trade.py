@@ -264,6 +264,41 @@ class TestAnchorRUITradeLifecycle:
             "BAD",
         )
 
+    def test_sort_key_orders_valid_ranks_volatilities_and_defaults(self) -> None:
+        from app.services.trade_manager.strategies.anchor_rui import (
+            anchor_rui_created_trade_sort_key,
+        )
+
+        trade_rank_2 = {
+            "symbol": "MSFT",
+            "signal_context": json.dumps({"rank": 2, "daily_volatility": 0.009}),
+        }
+        trade_rank_1_high_vol = {
+            "symbol": "AAPL",
+            "signal_context": json.dumps({"rank": 1, "daily_volatility": 0.012}),
+        }
+        trade_rank_1_low_vol = {
+            "symbol": "KO",
+            "signal_context": json.dumps({"rank": 1, "daily_volatility": 0.005}),
+        }
+        trade_missing = {"symbol": "Z", "signal_context": "{}"}
+
+        assert anchor_rui_created_trade_sort_key(trade_rank_1_low_vol) == (
+            1,
+            0.005,
+            "KO",
+        )
+        assert anchor_rui_created_trade_sort_key(trade_missing) == (
+            10_000,
+            float("inf"),
+            "Z",
+        )
+        ordered = sorted(
+            [trade_missing, trade_rank_2, trade_rank_1_high_vol, trade_rank_1_low_vol],
+            key=anchor_rui_created_trade_sort_key,
+        )
+        assert [t["symbol"] for t in ordered] == ["KO", "AAPL", "MSFT", "Z"]
+
     def test_check_entry_guards_and_invalid_open(self) -> None:
         strategy = AnchorRUITradeStrategy()
         trade = _make_trade(

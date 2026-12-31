@@ -471,3 +471,50 @@ def test_pinning_trade_manager_custom_configuration_injection() -> None:
     assert manager.configuration.reward_target_multiplier == 1.05
     # Calculation with custom multiplier: 100 * 1.05 = 105.00
     assert manager._calculate_target_price(Decimal("100.00")) == Decimal("105.00")
+
+
+@pytest.mark.tier1
+def test_two_percent_screener_helper_edge_cases() -> None:
+    """Covers day labels, invalid close extraction, missing date index, and Telegram report branches."""
+    mock_repo = MagicMock(spec=TradeRepository)
+    mock_provider = MagicMock(spec=MarketDataProvider)
+    mock_telegram = MagicMock()
+    screener = TwoPercentScreener(
+        trade_repository=mock_repo,
+        data_provider=mock_provider,
+        telegram_bot=mock_telegram,
+    )
+
+    # _extract_date_series on invalid non-DatetimeIndex without 'date' column
+    assert screener._extract_date_series(pd.DataFrame({"close": [100.0]})) is None
+
+    # _get_last_valid_candle on empty history or history with no date column
+    assert (
+        screener._get_last_valid_candle(pd.DataFrame(), pd.Timestamp("2026-04-03"))
+        is None
+    )
+    assert (
+        screener._get_last_valid_candle(
+            pd.DataFrame({"close": [100.0]}), pd.Timestamp("2026-04-03")
+        )
+        is None
+    )
+
+    # _extract_close_price NaN & KeyError / TypeError
+    assert screener._extract_close_price(pd.Series({"close": float("nan")})) is None
+    assert screener._extract_close_price(pd.Series({"close": "bad"})) is None
+    assert screener._extract_close_price(pd.Series({"open": 100.0})) is None
+
+    # _get_day_label for Friday, Thursday, Wednesday, Monday fallback
+    assert screener._get_day_label(pd.Timestamp("2026-04-03")) == "Friday"
+    assert screener._get_day_label(pd.Timestamp("2026-04-02")) == "Thursday (Fallback)"
+    assert screener._get_day_label(pd.Timestamp("2026-04-01")) == "Wednesday (Fallback)"
+    assert screener._get_day_label(pd.Timestamp("2026-03-30")) == "Fallback"
+
+    # _send_signal_report with no close/entry and no items returns cleanly without sending
+    screener._send_signal_report("2026-04-03")
+    mock_telegram.send_dataframe.assert_not_called()
+
+    # _send_signal_report with close & entry dispatches Telegram report
+    screener._send_signal_report("2026-04-03", close=100.0, entry=99.0, symbol="QQQ")
+    mock_telegram.send_dataframe.assert_called_once()

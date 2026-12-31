@@ -166,3 +166,72 @@ def test_trigger_market_sync_accepted_and_validation(
             assert conflict["status"] == "conflict"
         finally:
             _market_sync_lock.release()
+
+
+def test_mcp_actions_error_and_missing_dependency_paths(actions_app: Flask) -> None:
+    """Covers missing extensions, unknown strategies, multi-symbol debug, and exception fallbacks."""
+    with actions_app.app_context():
+        # Missing ScreenerEngine / TradeManager
+        assert trigger_screener()["status"] == "error"
+        assert trigger_order_generation()["status"] == "error"
+
+        # Unknown strategy and missing engine for single-symbol debug
+        assert (
+            trigger_single_symbol_debug("nonexistent_strat", "AAPL")["status"]
+            == "error"
+        )
+        assert trigger_single_symbol_debug("dip_buyer", "AAPL")["status"] == "error"
+
+        # Strategy missing in engine & missing analyze_single_symbol
+        mock_engine = MagicMock()
+        mock_engine.get_strategy.return_value = None
+        actions_app.extensions["screener_engine"] = mock_engine
+        assert trigger_single_symbol_debug("dip_buyer", "AAPL")["status"] == "error"
+
+        mock_engine.get_strategy.return_value = object()
+        assert trigger_single_symbol_debug("dip_buyer", "AAPL")["status"] == "error"
+
+        # Multi-symbol comma-separated debug & exception path
+        mock_strat = MagicMock()
+        mock_strat.analyze_single_symbol.side_effect = lambda sym: {"symbol": sym}
+        mock_engine.get_strategy.return_value = mock_strat
+        multi = trigger_single_symbol_debug("dip_buyer", "aapl, msft")
+        assert multi == {
+            "status": "success",
+            "analysis": [{"symbol": "AAPL"}, {"symbol": "MSFT"}],
+        }
+
+        mock_engine.run_all.side_effect = RuntimeError("screener boom")
+        assert trigger_screener()["status"] == "error"
+
+        mock_strat.analyze_single_symbol.side_effect = RuntimeError("debug boom")
+        assert trigger_single_symbol_debug("dip_buyer", "AAPL")["status"] == "error"
+
+        # TradeManager returns None (no orders) & raises error
+        mock_tm = MagicMock()
+        mock_tm.generate_daily_orders.return_value = None
+        actions_app.extensions["trade_manager"] = mock_tm
+        no_orders = trigger_order_generation()
+        assert no_orders["status"] == "success"
+        assert no_orders["orders_generated"] is False
+
+        mock_tm.generate_daily_orders.side_effect = RuntimeError("order boom")
+        assert trigger_order_generation()["status"] == "error"
+
+        # Backfill missing APP_CONFIG & exception
+        actions_app.config["APP_CONFIG"] = None
+        assert trigger_strategy_backfill("tgim")["status"] == "error"
+
+    with (
+        actions_app.app_context(),
+        patch(
+            "app.mcp.tools.actions.run_daily_eod_pipeline",
+            side_effect=RuntimeError("pipeline boom"),
+        ),
+        patch(
+            "app.mcp.tools.actions.run_symbol_universe_update",
+            side_effect=RuntimeError("universe boom"),
+        ),
+    ):
+        assert trigger_eod_pipeline()["status"] == "error"
+        assert trigger_symbol_universe_refresh()["status"] == "error"

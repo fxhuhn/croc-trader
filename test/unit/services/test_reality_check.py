@@ -860,3 +860,45 @@ class TestRealityCheckRoute:
             assert b"+45,10&nbsp;$" in response.data
             # Secondary PnL: 150.45 >= 100 -> rounded without decimals (+150 €)
             assert b"+150&nbsp;\xe2\x82\xac" in response.data
+
+
+def test_reality_check_matching_helper_edge_cases() -> None:
+    """Covers PnL percentage fallback, short detection, and strategy resolution helpers."""
+    from app.services.trade_manager.reality_check_core.matching import (
+        _calculate_pnl_percentage,
+        _is_short_trade_record,
+        _resolve_comparison_strategy,
+    )
+
+    # Explicit invalid/bool pnl_percentage skipped, falls back to cost basis or None
+    assert (
+        _calculate_pnl_percentage(
+            {"pnl_percentage": True},
+            {"pnl_percentage": "not-a-float"},
+            Decimal("10.00"),
+            Decimal("100.00"),
+            2.0,
+        )
+        == 5.0
+    )
+    assert (
+        _calculate_pnl_percentage(
+            {},
+            {},
+            Decimal("10.00"),
+            Decimal("0.00"),
+            0.0,
+        )
+        is None
+    )
+
+    # Short detection across context dict, signal_context JSON, broker side, negative size
+    assert _is_short_trade_record({"context": {"direction": "short"}}) is True
+    assert _is_short_trade_record({"signal_context": '{"direction": "SHORT"}'}) is True
+    assert _is_short_trade_record({}, {"side": "SHORT"}) is True
+    assert _is_short_trade_record({}, {"current_size": -5.0}) is True
+    assert _is_short_trade_record({}, {"side": "LONG", "current_size": 5.0}) is False
+
+    # Strategy fallback to trade_group_id when fields missing
+    assert _resolve_comparison_strategy({}, {}, "42_DipBuyer_AAPL") == "DipBuyer"
+    assert _resolve_comparison_strategy({"strategy": "tgim"}, {}, "") == "tgim"
