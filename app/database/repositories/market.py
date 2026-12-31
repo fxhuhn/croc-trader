@@ -5,6 +5,7 @@ Provides database access operations for market_prices and ignored_symbols tables
 
 import logging
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 
 import pandas as pd
@@ -176,15 +177,31 @@ class MarketRepository(BaseRepository):
 
     # --- Data Access Logic (Single Value) ---
 
-    def get_latest_updated_at(self) -> str | None:
+    def get_latest_updated_at(self, *, recent_days: int = 14) -> str | None:
         """Fetches the latest updated_at timestamp from market_prices in stocks.db.
+
+        Queries the recent date window first via idx_market_date to avoid a full
+        table scan on large databases, falling back to an unbounded scan only if
+        no recent rows exist (e.g. historical-only databases).
 
         Returns:
             Formatted timestamp string (YYYY-MM-DD HH:MM), or None if database is empty.
         """
+        recent_cutoff = (
+            get_current_us_trading_date() - timedelta(days=recent_days)
+        ).strftime("%Y-%m-%d")
         latest_timestamp = self.fetch_value(
-            "SELECT updated_at FROM market_prices WHERE updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT 1"
+            """
+            SELECT updated_at FROM market_prices
+            WHERE date >= ? AND updated_at IS NOT NULL
+            ORDER BY updated_at DESC LIMIT 1
+            """,
+            (recent_cutoff,),
         )
+        if not latest_timestamp:
+            latest_timestamp = self.fetch_value(
+                "SELECT updated_at FROM market_prices WHERE updated_at IS NOT NULL ORDER BY updated_at DESC LIMIT 1"
+            )
         if latest_timestamp:
             raw_timestamp = str(latest_timestamp).strip()
             timestamp_parts = raw_timestamp.replace("T", " ").split(" ")

@@ -36,6 +36,15 @@ class MarketQualityService:
         self.holiday_checker = holiday_checker or MarketHolidayChecker()
         self.telegram_bot = telegram_bot
 
+    def _get_active_universe_filter(self) -> set[str] | None:
+        """Returns the active target symbol universe when exposed by the updater."""
+        try:
+            universe = self.updater.get_active_universe_symbols()
+        except Exception as error:
+            logger.debug("Active universe filter unavailable: %s", error)
+            return None
+        return universe if isinstance(universe, set) and universe else None
+
     def perform_gap_check(self) -> None:
         """Executes standard EOD gap checks and triggers repairs if needed."""
         logger.info("Performing gap check...")
@@ -55,10 +64,14 @@ class MarketQualityService:
         )
 
         try:
+            active_universe = self._get_active_universe_filter()
             outdated = self.repo.get_outdated_symbols(thresh_recency, provider=None)
             shallow = self.repo.get_symbols_with_missing_history(
                 thresh_history, max_bar_count=self.DEFAULT_SHALLOW_MAX_BARS
             )
+            if active_universe is not None:
+                outdated = [symbol for symbol in outdated if symbol in active_universe]
+                shallow = [symbol for symbol in shallow if symbol in active_universe]
 
             if not outdated and not shallow:
                 logger.info(
@@ -200,6 +213,20 @@ class MarketQualityService:
             logger.error("Candle Integrity Check Error: %s", error, exc_info=True)
             return []
 
+    def _resolve_completeness_symbol_sets(
+        self, target_date_string: str
+    ) -> tuple[set[str], set[str]]:
+        """Loads outdated and total symbol sets scoped to the active universe when available."""
+        active_universe = self._get_active_universe_filter()
+        outdated_symbols = set(
+            self.repo.get_outdated_symbols(target_date_string, provider=None)
+        )
+        all_symbols = set(self.repo.get_all_known_symbols())
+        if active_universe is not None:
+            outdated_symbols &= active_universe
+            all_symbols &= active_universe
+        return outdated_symbols, all_symbols
+
     def check_last_trading_day_completeness(
         self, max_allowed_missing_ratio: float = 0.05
     ) -> bool:
@@ -221,10 +248,9 @@ class MarketQualityService:
         )
         target_date_string = last_completed_trading_day.strftime("%Y-%m-%d")
 
-        outdated_symbols = set(
-            self.repo.get_outdated_symbols(target_date_string, provider=None)
+        outdated_symbols, all_symbols = self._resolve_completeness_symbol_sets(
+            target_date_string
         )
-        all_symbols = set(self.repo.get_all_known_symbols())
 
         if not all_symbols:
             logger.info("No symbols registered in repository to check.")

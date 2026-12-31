@@ -2,7 +2,7 @@ import gc
 import logging
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import pandas as pd
@@ -53,6 +53,16 @@ class _TradingViewFallbackContext:
     allow_yahoo_discovery: bool = False
 
 
+@dataclass
+class _MarketUpdateMetrics:
+    """Run-scoped counters for structured EOD update summary logging."""
+
+    yahoo_saved: int = 0
+    tv_fallback_saved: int = 0
+    stale_blacklisted: list[str] = field(default_factory=list)
+    unresolved_failures: int = 0
+
+
 def is_stale_history(
     latest_bar_date: str,
     reference_trading_date: str,
@@ -97,6 +107,7 @@ class MarketDataUpdater:
         self.provider = YahooDataProvider()
         self.tv_provider = TradingViewDataProvider()
         self._reconcile_eod: bool = False
+        self._metrics: _MarketUpdateMetrics = _MarketUpdateMetrics()
 
         # Ensure schema exists
         self.repo.init_schema()
@@ -133,6 +144,7 @@ class MarketDataUpdater:
             return
 
         self._reconcile_eod = reconcile_eod
+        self._metrics = _MarketUpdateMetrics()
 
         logger.info(
             "Starting update for %d symbols (Full=%s, Provider=%s, IgnoreToday=%s, Reconcile=%s)...",
@@ -189,27 +201,34 @@ class MarketDataUpdater:
             self._reconcile_eod = False
             gc.collect()
 
-        duration = timedelta(seconds=time.monotonic() - start_time)
+        duration = timedelta(seconds=int(time.monotonic() - start_time))
+        stale_count = len(self._metrics.stale_blacklisted)
+        stale_summary = (
+            f"{stale_count} ({', '.join(sorted(self._metrics.stale_blacklisted))})"
+            if stale_count > 0
+            else "0"
+        )
         logger.info("Update finished: %d records in %s.", total_records, duration)
+        logger.info(
+            "EOD Update Summary: yahoo_saved=%d | tv_fallback_saved=%d | stale_blacklisted=%s | unresolved=%d | duration=%s",
+            self._metrics.yahoo_saved,
+            self._metrics.tv_fallback_saved,
+            stale_summary,
+            self._metrics.unresolved_failures,
+            duration,
+        )
+
+    def get_active_universe_symbols(self) -> set[str]:
+        """Returns the active target symbol universe (index lists + active trades + continuous futures)."""
+        return (
+            set(ExchangeSymbol().all)
+            .union(self._get_protected_traded_symbols())
+            .union(set(CONTINUOUS_FUTURES_SYMBOLS))
+        )
 
     def _get_symbols_to_process(self, specific: list[str] | None) -> list[str]:
         ignored = self.repo.get_ignored_symbols()
-
-        if specific:
-            candidates = set(specific)
-        else:
-            traded_symbols = (
-                set(self.trade_repository.get_all_traded_symbols())
-                if self.trade_repository is not None
-                else set()
-            )
-            # Combine known DB symbols + Exchange Lists + Traded Symbols + Continuous Futures
-            candidates = (
-                set(ExchangeSymbol().all)
-                .union(set(self.repo.get_all_known_symbols()))
-                .union(traded_symbols)
-                .union(set(CONTINUOUS_FUTURES_SYMBOLS))
-            )
+        candidates = set(specific) if specific else self.get_active_universe_symbols()
 
         # Filter Ignored
         final_list = list(candidates - ignored)
@@ -343,8 +362,10 @@ class MarketDataUpdater:
                 ignore_today=ignore_today,
                 allow_yahoo_discovery=False,
             )
-        if provider_mode == "yahoo" and full_reload:
-            self._ignore_unprotected_symbols(failures, "No Data (Full Reload)")
+        if provider_mode == "yahoo":
+            self._metrics.unresolved_failures += len(failures)
+            if full_reload:
+                self._ignore_unprotected_symbols(failures, "No Data (Full Reload)")
             return 0
         return 0
 
@@ -490,6 +511,7 @@ class MarketDataUpdater:
 
         if bulk_data:
             self.repo.save_bulk_prices(bulk_data)
+            self._metrics.yahoo_saved += len(bulk_data)
 
         fallback_count = self._handle_batch_failures(
             failures, provider_mode, full_reload, ignore_today
@@ -555,17 +577,20 @@ class MarketDataUpdater:
             self._ignore_unprotected_symbols(
                 symbols_without_data, "No Data (Yahoo & TradingView)"
             )
+        self._metrics.unresolved_failures += len(symbols_without_data)
         if stale_delisted_symbols:
             for symbol, latest_bar_date in stale_delisted_symbols:
                 self._ignore_unprotected_symbols(
                     [symbol],
                     f"Delisted / Stale (last bar {latest_bar_date})",
                 )
+                self._metrics.stale_blacklisted.append(symbol)
 
         if not collected_prices:
             return 0
 
         self.repo.save_bulk_prices(collected_prices)
+        self._metrics.tv_fallback_saved += len(collected_prices)
         superseded_pairs = [(price.symbol, price.date) for price in collected_prices]
         deleted_count = self.repo.delete_superseded_prices(
             superseded_pairs, provider="yahoo"

@@ -185,6 +185,32 @@ def test_get_latest_updated_at_variations(
     assert repository.get_latest_updated_at() == "2026-07-22"
 
 
+def test_get_latest_updated_at_prefers_recent_window_with_historical_fallback(
+    repository_session: tuple[DatabaseSession, MarketRepository],
+) -> None:
+    """Verifies get_latest_updated_at hits the recent date-indexed window first and falls back when empty."""
+    from app.tools.trading_calendar import get_current_us_trading_date
+
+    session, repository = repository_session
+    recent_date = get_current_us_trading_date().strftime("%Y-%m-%d")
+
+    with session.connect() as connection:
+        connection.execute(
+            "INSERT INTO market_prices (symbol, date, close, updated_at) VALUES (?, ?, ?, ?)",
+            ("OLD_SYM", "2021-01-05", 50.0, "2021-01-05 10:00:00"),
+        )
+    # Historical-only fallback
+    assert repository.get_latest_updated_at() == "2021-01-05 10:00"
+
+    # Insert recent row -> served from indexed 14-day window
+    with session.connect() as connection:
+        connection.execute(
+            "INSERT INTO market_prices (symbol, date, close, updated_at) VALUES (?, ?, ?, ?)",
+            ("SPY", recent_date, 500.0, f"{recent_date} 23:05:12"),
+        )
+    assert repository.get_latest_updated_at() == f"{recent_date} 23:05"
+
+
 def test_get_latest_price_not_found(
     repository_session: tuple[DatabaseSession, MarketRepository],
 ) -> None:

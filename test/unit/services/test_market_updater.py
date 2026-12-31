@@ -429,12 +429,16 @@ def test_market_updater_without_signals_session_leaves_trade_repo_none() -> None
 
     updater.repo = MagicMock(spec=MarketRepository)
     updater.repo.get_ignored_symbols.return_value = set()
-    updater.repo.get_all_known_symbols.return_value = ["AAPL"]
+    updater.repo.get_all_known_symbols.return_value = ["RETIRED_EQR"]
     with patch("app.services.market.updater.ExchangeSymbol") as mock_exchange:
-        mock_exchange.return_value.all = ["MSFT"]
+        mock_exchange.return_value.all = ["MSFT", "SPY", "QQQ", "^VIX"]
         symbols = updater._get_symbols_to_process(None)
-    assert "AAPL" in symbols
     assert "MSFT" in symbols
+    assert "SPY" in symbols
+    assert "^VIX" in symbols
+    assert "MNQ=F" in symbols
+    assert "MES=F" in symbols
+    assert "RETIRED_EQR" not in symbols
 
 
 @pytest.mark.tier1
@@ -662,3 +666,95 @@ def test_direct_tradingview_mode_does_not_auto_blacklist_stale_bars() -> None:
 
     assert saved == 1
     updater.repo.ignore_symbol.assert_not_called()
+
+
+@pytest.mark.tier1
+def test_get_active_universe_symbols_includes_benchmarks_futures_and_active_trades() -> (
+    None
+):
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.trade_repository = MagicMock()
+    updater.trade_repository.get_active_trades.return_value = [{"symbol": "OPEN_TRADE"}]
+
+    with patch("app.services.market.updater.ExchangeSymbol") as mock_exchange:
+        mock_exchange.return_value.all = ["SPY", "QQQ", "^VIX", "VMRK"]
+        universe = updater.get_active_universe_symbols()
+
+    assert {"SPY", "QQQ", "^VIX", "VMRK", "OPEN_TRADE", "MNQ=F", "MES=F"} <= universe
+    assert "EQR" not in universe
+    assert "EA" not in universe
+
+
+@pytest.mark.tier1
+def test_run_update_logs_structured_eod_update_summary(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = MagicMock(spec=DatabaseSession)
+    updater = MarketDataUpdater(session)
+    updater.repo = MagicMock(spec=MarketRepository)
+    updater.repo.get_ignored_symbols.return_value = set()
+    updater.trade_repository = MagicMock()
+    updater.trade_repository.get_active_trades.return_value = []
+    updater.provider = MagicMock(spec=YahooDataProvider)
+    updater.tv_provider = MagicMock(spec=TradingViewDataProvider)
+
+    recent_date = get_last_completed_us_trading_date().strftime("%Y-%m-%d")
+    aapl_df = pd.DataFrame(
+        {
+            "open": [150.0],
+            "high": [155.0],
+            "low": [149.0],
+            "close": [154.0],
+            "volume": [1000],
+        },
+        index=pd.to_datetime([recent_date]),
+    )
+    updater.provider.fetch_batch_raw.return_value = (aapl_df, ["EA", "EQR", "MISSING"])
+    updater.provider.extract_symbol_data.return_value = aapl_df
+
+    def fake_tv_history(
+        symbol: str,
+        number_of_bars: int = 15,
+        *,
+        allow_yahoo_discovery: bool = True,
+    ) -> list[dict[str, object]]:
+        if symbol == "EA":
+            return [
+                {
+                    "date": "2026-08-04",
+                    "open": 209.0,
+                    "high": 210.0,
+                    "low": 208.0,
+                    "close": 209.7,
+                    "volume": 1000,
+                }
+            ]
+        if symbol == "EQR":
+            return [
+                {
+                    "date": recent_date,
+                    "open": 67.0,
+                    "high": 68.0,
+                    "low": 66.5,
+                    "close": 67.5,
+                    "volume": 1000,
+                }
+            ]
+        return []
+
+    updater.tv_provider.fetch_symbol_history.side_effect = fake_tv_history
+
+    with caplog.at_level("INFO", logger="app.services.market.updater"):
+        updater.run_update(specific_symbols=["AAPL", "EA", "EQR", "MISSING"])
+
+    summary_lines = [
+        record.message
+        for record in caplog.records
+        if "EOD Update Summary:" in record.message
+    ]
+    assert len(summary_lines) == 1
+    assert "yahoo_saved=1" in summary_lines[0]
+    assert "tv_fallback_saved=1" in summary_lines[0]
+    assert "stale_blacklisted=1 (EA)" in summary_lines[0]
+    assert "unresolved=1" in summary_lines[0]

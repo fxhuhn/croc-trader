@@ -294,3 +294,19 @@ def test_restore_ignored_symbols_none_restored_and_telegram_error() -> None:
     )
 
     assert service.restore_ignored_symbols() == ["ALIVE"]
+
+
+def test_quality_service_filters_gap_and_completeness_to_active_universe() -> None:
+    """Verifies retired DB-only symbols (e.g. EA, EQR) are ignored by gap and completeness checks."""
+    service, mock_updater, mock_repo = _build_service()
+    mock_updater.get_active_universe_symbols.return_value = {"SPY", "QQQ", "VMRK"}
+    mock_updater.trade_repository.get_by_status.return_value = []
+
+    mock_repo.get_outdated_symbols.return_value = ["EA", "EQR"]
+    mock_repo.get_symbols_with_missing_history.return_value = ["EA"]
+    mock_repo.get_all_known_symbols.return_value = ["SPY", "QQQ", "VMRK", "EA", "EQR"]
+
+    service.perform_gap_check()
+    mock_updater.run_update.assert_not_called()
+
+    assert service.check_last_trading_day_completeness() is True
