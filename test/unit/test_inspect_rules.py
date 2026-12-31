@@ -1,13 +1,15 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 from app.config import settings
 
 
 def test_ranking_yaml_config_loads_valid_rules(tmp_path: Path) -> None:
-    """Verifies ranking_yaml path resolution and validates YAML structure when present."""
-    ranking_path = settings.get_path("ranking_yaml")
+    """Verifies ranking_yaml deprecation warning, path resolution, and YAML structure."""
+    with pytest.warns(DeprecationWarning, match="ranking_yaml"):
+        ranking_path = settings.get_path("ranking_yaml")
     assert isinstance(ranking_path, Path)
     assert ranking_path.suffix in {".yaml", ".yml"}
 

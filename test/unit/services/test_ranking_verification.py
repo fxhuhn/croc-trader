@@ -69,7 +69,10 @@ def test_verify_ranking_system_workflow(
     repo = SignalRepository(session)
     repo.init_schema()
 
-    with caplog.at_level(logging.INFO):
+    with (
+        caplog.at_level(logging.INFO),
+        pytest.warns(DeprecationWarning, match="verify_ranking_system"),
+    ):
         verify_ranking_system(yaml_file, repo)
 
     assert "Ranking check WARNING" in caplog.text or "Ranking check OK" in caplog.text

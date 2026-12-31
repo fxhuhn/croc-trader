@@ -2,6 +2,7 @@ import logging
 import os
 import secrets
 import sys
+import warnings
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -32,7 +33,7 @@ DEFAULT_DB_FILES = {
     "strategy_yaml": "croc-strategie.yaml",
     "exchange_mapping": "symbol_exchange.json",
     "stats_import": "croc_statistik.csv",
-    "ranking_yaml": "ranking_2026.yaml",
+    "ranking_yaml": "ranking_2026.yaml",  # Deprecated: legacy CrocSetupStrategy only
     "holidays_yaml": "holidays.yaml",
     "trading": "../tws/data/trading.db",
 }
@@ -663,6 +664,13 @@ class ConfigManager:
 
     def get_path(self, key: str) -> Path:
         """Retrieves a configured file path with path-traversal protection."""
+        if key == "ranking_yaml":
+            warnings.warn(
+                "Config key 'ranking_yaml' (ranking_2026.yaml) is deprecated and "
+                "scheduled for future removal.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         filename = self.app.database.files.get(key)
         if not filename:
             raise KeyError(f"Missing configured path key: {key}")

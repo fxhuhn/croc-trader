@@ -1,4 +1,5 @@
 import logging
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,18 @@ class RankingVerificationResult:
 def verify_ranking_system(
     ranking_yaml_path: Path, signal_repository: SignalRepository
 ) -> None:
-    """Loads ranking configuration and verifies attributes against the database."""
+    """Loads ranking configuration and verifies attributes against the database.
+
+    .. deprecated::
+        ``verify_ranking_system`` and ``ranking_2026.yaml`` are deprecated and
+        scheduled for future removal alongside legacy CrocSetup strategies.
+    """
+    warnings.warn(
+        "verify_ranking_system (ranking_2026.yaml) is deprecated and scheduled for "
+        "future removal.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     if not ranking_yaml_path.exists():
         logger.warning(
             "Ranking check: Ranking file %s not found.",
